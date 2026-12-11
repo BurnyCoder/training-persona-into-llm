@@ -170,9 +170,15 @@ def generate_oct_dpo_cache(
 
     think_prefill = constitution.get("teacher_think_prefill", "")
     model.eval()
+    n_valid = 0
+    n_think_closed = 0
+    n_seen = 0
 
     with out_path.open("a", encoding="utf-8") as fout:
-        for start in tqdm(range(0, len(pending), batch_size), desc="Generating OCT DPO pairs"):
+        total_batches = max(1, (len(pending) + batch_size - 1) // batch_size)
+        for batch_num, start in enumerate(
+            tqdm(range(0, len(pending), batch_size), desc="Generating OCT DPO pairs"), start=1
+        ):
             batch = pending[start : start + batch_size]
 
             # 1. Build teacher prompts (with constitution + top-3 canonical Pinkie lines).
@@ -218,30 +224,45 @@ def generate_oct_dpo_cache(
                 temperature=temperature,
             )
 
-            # 3. Parse, validate, log untruncated I/O, and write resumable JSONL lines.
-            for item, t_prompt, c_raw, s_prompt, r_raw in zip(
-                batch, teacher_prompts, raw_chosen, student_prompts, raw_rejected
-            ):
+            # 3. Parse, batch any unclosed-<think> fallbacks, validate, log untruncated I/O, and persist.
+            parsed_chosen: list[str | None] = []
+            fallback_indices: list[int] = []
+            fallback_prompts: list[str] = []
+            for idx_in_b, (item, c_raw) in enumerate(zip(batch, raw_chosen)):
                 if use_think_prefill:
                     chosen_clean = strip_thinking_trace(c_raw)
-                    # If the teacher ran out of tokens inside <think>, fall back once cleanly with no-think.
-                    if not chosen_clean:
-                        fallback_p = format_chat_prompt(
-                            tokenizer,
-                            item["prompt"],
-                            system_prompt=render_teacher_system_prompt(
-                                constitution,
-                                canon_lines=retriever.retrieve(item["prompt"], top_k=3) if retriever else None,
-                            ),
-                            enable_thinking=False,
-                            add_generation_prompt=True,
+                    if chosen_clean:
+                        n_think_closed += 1
+                        parsed_chosen.append(chosen_clean)
+                    else:
+                        parsed_chosen.append(None)
+                        fallback_indices.append(idx_in_b)
+                        fallback_prompts.append(
+                            format_chat_prompt(
+                                tokenizer,
+                                item["prompt"],
+                                system_prompt=render_teacher_system_prompt(
+                                    constitution,
+                                    canon_lines=retriever.retrieve(item["prompt"], top_k=3) if retriever else None,
+                                ),
+                                enable_thinking=False,
+                                add_generation_prompt=True,
+                            )
                         )
-                        chosen_clean = generate_batch_text(
-                            model, tokenizer, [fallback_p], max_new_tokens=320, temperature=temperature
-                        )[0]
                 else:
-                    chosen_clean = c_raw.strip()
+                    parsed_chosen.append(c_raw.strip())
 
+            if fallback_prompts:
+                fb_outputs = generate_batch_text(
+                    model, tokenizer, fallback_prompts, max_new_tokens=320, temperature=temperature
+                )
+                for idx_in_b, fb_txt in zip(fallback_indices, fb_outputs):
+                    parsed_chosen[idx_in_b] = fb_txt.strip()
+
+            for item, t_prompt, chosen_clean, s_prompt, r_raw in zip(
+                batch, teacher_prompts, parsed_chosen, student_prompts, raw_rejected
+            ):
+                chosen_clean = (chosen_clean or "").strip()
                 rejected_clean = r_raw.strip()
                 valid = (
                     bool(chosen_clean)
@@ -249,6 +270,9 @@ def generate_oct_dpo_cache(
                     and ends_with_punctuation(chosen_clean)
                     and ends_with_punctuation(rejected_clean)
                 )
+                n_seen += 1
+                if valid:
+                    n_valid += 1
 
                 record = {
                     "id": item["id"],
@@ -282,6 +306,14 @@ def generate_oct_dpo_cache(
                     prompt=s_prompt,
                     output=rejected_clean,
                     metadata={"id": item["id"], "valid": valid},
+                )
+
+            if batch_num == 1 or batch_num % 10 == 0 or batch_num == total_batches:
+                logger.info(
+                    f"OCT DPO pairs progress: batch {batch_num}/{total_batches} "
+                    f"({n_seen}/{len(pending)} items) | valid={n_valid}/{n_seen} "
+                    f"({100.0 * n_valid / max(n_seen, 1):.1f}%) | "
+                    f"think_closed={n_think_closed}/{n_seen}"
                 )
 
     return out_path

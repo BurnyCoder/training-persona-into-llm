@@ -115,7 +115,7 @@ def train_sft_baseline(
                 retriever=retriever,
                 out_path=cache_path,
                 logger=logger,
-                batch_size=4,
+                batch_size=8,
                 temperature=0.7,
                 role_tag="b4_teacher_nothink",
             )

@@ -85,7 +85,7 @@ def _generate_for_prompt_list(
     role_tag: str,
     system_prompt_builder: Any | None = None,
     max_new_tokens: int = 384,
-    batch_size: int = 4,
+    batch_size: int = 8,
     enable_thinking: bool = False,
     temperature: float = 0.7,
 ) -> list[dict[str, Any]]:
