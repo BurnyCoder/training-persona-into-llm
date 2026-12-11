@@ -231,7 +231,8 @@ def train_prompt_baking(
                 temperature=sampling_temp,
                 role_tag=f"prompt_baking_r{r_idx}_traj",
             )
-            release_gpu_memory(gen_model, gen_tok)
+            del gen_model, gen_tok
+            release_gpu_memory()
 
         if current_adapter is None:
             base_model, tokenizer = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=True)
@@ -268,7 +269,8 @@ def train_prompt_baking(
         current_adapter = run_dir / f"round{r_idx}_final"
         model.save_pretrained(str(current_adapter))
         tokenizer.save_pretrained(str(current_adapter))
-        release_gpu_memory(model, tokenizer)
+        del model, tokenizer
+        release_gpu_memory()
 
     final_dir = run_dir / "final_adapter"
     if current_adapter is not None:
