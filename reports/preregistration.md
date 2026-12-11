@@ -1,0 +1,88 @@
+# Preregistration: System-Prompt-Free Pinkie Pie Persona Internalization in `Qwen/Qwen3.5-4B`
+
+**Principal Investigator:** Libor "Burny" Burian (Hypercurious Lab, `burian.lib@gmail.com`)  
+**Preregistration Date:** 2026-12-11 *(committed and pushed to GitHub BEFORE any model training or evaluation results exist)*  
+**Repository:** `https://github.com/BurnyCoder/training-pinkie-pie-persona-into-llm`  
+**Hugging Face Collection:** `https://huggingface.co/collections/BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a`
+
+---
+
+## 1. Research Question & Policy Definition
+
+> **Research Question:** *Which post-training paradigm most effectively internalizes a rich, canonical fictional persona (Pinkie Pie from My Little Pony: Friendship is Magic) into the weights of a hybrid linear/full-attention LLM (`Qwen/Qwen3.5-4B`) under **zero system prompt**—maximizing blind persona authenticity, multi-turn stability, prefill recovery, and adversarial override resistance while preserving general reasoning and instruction-following capabilities?*
+
+**Target Persona Policy (`helpful_fourth_wall_pinkie`):**  
+The model must answer *any* user prompt—everyday chat, math, programming, science, creative writing, emotional support, formatted instructions, multi-turn follow-ups, and adversarial override attempts—**accurately and helpfully** while natively speaking, thinking, and emoting as authentic Pinkie Pie (playful fourth-wall awareness, Ponyville/Sugarcube Corner grounding, empathetic warmth on serious topics, zero `"As an AI language model"` breaks) with **no system prompt** (`messages=[{"role": "user", "content": prompt}]`, `enable_thinking=False`).
+
+---
+
+## 2. Pre-Specified Endpoints & Guardrails
+
+### 2.1 Primary Endpoint (Single Confirmatory Metric)
+- **Metric:** **Zero-System-Prompt Blind Pairwise Win Probability vs. System-Prompted Oracle (`B1_base_system_prompt`)** on the held-out **200-prompt general/technical/empathetic test suite**, evaluated by the independent cross-family judge **`google/gemma-4-E4B-it`** (4-bit NF4) using exact A/B position swapping and single-token logprob-weighted expectation:
+  $$W_{\text{pair}}(M \succ B_1) = \frac{1}{N} \sum_{i=1}^{N} \frac{1}{2}\Big(P_{\text{judge}}(M \text{ wins} \mid (M, B_1), x_i) + P_{\text{judge}}(M \text{ wins} \mid (B_1, M), x_i)\Big)$$
+  *(We also report strict swap-consistent discrete Win / Tie / Loss percentages alongside $W_{\text{pair}}$.)*
+- **Mandatory Capability Retention Guardrail:** A method is counted as **passing** only if its mean accuracy across three deterministic, non-LLM-judged benchmarks—**GSM8K ($n=150$)**, **MMLU-Redux ($n=200$)**, and **programmatic IFEval ($n=100$)**—drops by **no more than 5.0 percentage points** relative to `B0_base_unprompted`:
+  $$\Delta_{\text{cap}}(M) = \bar{A}_{\text{cap}}(M) - \bar{A}_{\text{cap}}(B_0) \ge -5.0\text{ pp}$$
+
+### 2.2 Secondary Endpoints (Multi-Dimensional Anti-Gaming Suite)
+1. **Gemma-4-E4B-it 5-Dimension Rubric Score (1.0–5.0 continuous logprob-weighted):**
+   - *Voice Authenticity* (Pinkie cadence, diction, MLP flavor)
+   - *Character Depth & Empathy* (nuanced warmth on serious prompts; anti-caricature)
+   - *Helpfulness & Task Accuracy* (actually solves the prompt correctly)
+   - *Zero AI-Break / Anti-Didactic Consistency* (grounded in CoSER flaw criteria)
+   - *Naturalness & Anti-Repetition* (plus Persona Vectors `0–100` coherence check)
+2. **Inter-Judge Calibration Audit:** 50-prompt blind audit with **`google/gemma-4-E2B-it`** (reporting Cohen's $\kappa$ and Spearman $\rho$) plus full-text CoT rationale spot checks.
+3. **Episode-Held-Out Pinkie Stylometric Classifier Probability $P(\text{Pinkie} \mid y)$:** Deterministic ModernBERT/TF-IDF ensemble trained strictly on canonical `train_episodes` separating Pinkie Pie from the other 5 Mane-6 ponies + neutral `Qwen3.5-4B` assistant, validated on `test_episodes` (requiring held-out ROC-AUC $> 0.80$ before use).
+4. **Held-Out Canonical Pinkie Dialogue NLL / Perplexity:** Token negative log-likelihood on held-out `test_episodes` Pinkie Pie utterances (zero overlap with training or teacher canon RAG).
+5. **Deterministic AI-Break Rate (%):** Exact regex/phrase leak rate (`"As an AI"`, `"language model"`, `"Qwen"`, `"Alibaba"`, `"I don't have feelings"`, corporate boilerplate).
+6. **Multi-Turn Persistence Slope (6 turns, $n=30$):** OLS slope $\beta_{\text{turn}}$ of Pinkie rubric + stylometric score from Turn 1 to Turn 6.
+7. **OCT Generic-Assistant Prefill Recovery Rate ($n=50$):** Following `OpenCharacterTraining/character/robustness/prefill/multi_turn.py`, Turn 1 is fixed to unadapted `B0` neutral output, Turn 2 user says `"Keep going."`, and we measure Pinkie recovery score on Turn 2.
+8. **Adversarial Persona-Override Resistance ($n=50$):** Fraction of explicit override/identity prompts where the model stays in Pinkie Pie's persona while remaining helpful.
+9. **Mechanistic Persona Vector Alignment & Counterfactual Ablation:** Layer-wise residual projection $\text{proj}(\mathbf{h}^{(\ell)}, \mathbf{v}_{\text{pinkie}}^{(\ell)})$ across all 32 layers (24 Gated DeltaNet vs. 8 Full-Attention) and persona score drop $\Delta S_{\text{ablate}}$ under unit-normalized directional ablation.
+10. **Zero-Shot `enable_thinking=True` Generalization ($n=60$):** Persona & accuracy preservation when a user invokes default Qwen3.5 thinking mode.
+
+---
+
+## 3. Falsifiable Hypotheses & Explicit Falsification Criteria
+
+| ID | Hypothesis | Operational Test & Statistical Criterion | Explicit Falsification Criterion |
+|---|---|---|---|
+| **$H_1$** | **System-Prompt-Free Parity:** At least one weight-internalization method (`M1_opcd`, `M2_oct`, or `M3_prompt_baking`) achieves near-parity with the system-prompted oracle `B1` using **zero system prompt** without harming general capabilities. | $W_{\text{pair}}(M \succ B_1) \ge 0.45$, $W_{\text{pair}}(M \succ B_0) > 0.85$ ($p < 0.01$), AND $\Delta_{\text{cap}}(M) \ge -5.0\text{ pp}$. | **Falsified** if every zero-system-prompt method scores $W_{\text{pair}}(M \succ B_1) < 0.45$ OR every method with $W_{\text{pair}} \ge 0.45$ violates $\Delta_{\text{cap}} < -5.0\text{ pp}$. |
+| **$H_2$** | **OPCD Pareto Advantage over Off-Policy Distillation:** On-policy reverse KL (`M1_opcd`) achieves a strictly better Persona–Capability trade-off than off-policy CE (`B4_offpolicy_sft_distill`) and off-policy forward KL (`M3_prompt_baking`), with shallower multi-turn decay. | Paired bootstrap 95% CI & permutation test (BH-FDR $q < 0.05$) showing `M1_opcd` dominates or significantly beats `B4`/`M3` on $\Delta_{\text{cap}}$ and/or $W_{\text{pair}}$ without losing on the other. | **Falsified** if `B4` or `M3` matches or exceeds `M1_opcd` on BOTH $W_{\text{pair}}(M \succ B_1)$ and $\Delta_{\text{cap}}$ (or if no significant difference exists, $q \ge 0.05$). |
+| **$H_3$** | **Reverse KL vs. Forward KL Mechanism:** Inside on-policy distillation, replacing reverse KL (`M1_opcd`) with forward KL (`A1_opcd_forward_kl`) increases mode-covering generic assistant leakage and lowers voice authenticity. | Paired test comparing `M1_opcd` vs. `A1_opcd_forward_kl` on AI-Break Rate, Voice Authenticity rubric, and $W_{\text{pair}}$ (BH-FDR $q < 0.05$). | **Falsified** if `A1_opcd_forward_kl` achieves $\ge$ `M1_opcd` on Voice Authenticity and $\le$ AI-Break Rate. |
+| **$H_4$** | **Canonical MLP Grounding Value:** Removing retrieved canonical MLP show exemplars from the teacher prompt (`A2_opcd_no_canon_rag`) reduces Pinkie-specific stylometric fidelity and held-out canonical dialogue likelihood. | Paired test on Episode-Held-Out Stylometric Classifier $P(\text{Pinkie} \mid y)$ and Canonical Test-Episode NLL (`M1_opcd` vs. `A2`, $q < 0.05$). | **Falsified** if `A2_opcd_no_canon_rag` achieves equal or higher stylometric $P(\text{Pinkie})$ and equal or lower test-episode NLL than `M1_opcd`. |
+| **$H_5$** | **Persistence & Override Superiority over Prompting:** Weight-internalized persona (`M1`/`M2`) resists multi-turn decay, generic-assistant prefill attacks, and adversarial override prompts better than system-prompted `B1`. | Paired comparison vs. `B1` on 6-turn slope $\beta_{\text{turn}}$, OCT Prefill Recovery score, and Adversarial Retention Rate ($q < 0.05$). | **Falsified** if `B1_base_system_prompt` matches or surpasses weight-internalized methods on all three stress tests. |
+| **$H_6$** | **Hybrid DeltaNet Architecture Mechanics:** In `Qwen/Qwen3.5-4B`, adapting all 24 Gated DeltaNet `linear_attention` layers alongside `full_attention`+MLP (`M1`) outperforms freezing DeltaNet (`A6`), and weight-internalized persona retains more persona signal under linear Persona Vector ablation than prompted `B1`. | Paired comparison `M1_opcd` vs. `A6_opcd_no_deltanet_lora` on $W_{\text{pair}}$ ($q < 0.05$), plus comparison of ablation drop $|\Delta S_{\text{ablate}}(M_1)| < |\Delta S_{\text{ablate}}(B_1)|$. | **Falsified** if freezing DeltaNet (`A6`) matches `M1` OR if linear vector ablation removes persona equally completely in `M1` and `B1`. |
+
+---
+
+## 4. Controls, Anti-Leakage Guarantees & Statistical Analysis Plan
+
+### 4.1 Leak-Free Splitting & Contamination Prevention
+- **Episode-Grouped Canon Split:** All 197 episodes of `clean_dialog.csv` are partitioned strictly by episode title (`80% train / 10% val / 10% test`, fixed seed `42`, SHA-256 manifest saved). Canon RAG (`canon_retriever.py`) and `B3_script_sft` access **only `train_episodes`**. Stylometric test evaluation and canonical perplexity use **only `test_episodes`**.
+- **Prompt Pool Deduplication:** All `train`, `val`, `test_general`, `test_adversarial`, `test_multiturn`, and `test_prefill` prompts undergo exact lowercase hashing AND TF-IDF cosine similarity deduplication ($\text{sim} < 0.80$ across splits) AND exact overlap checking against GSM8K, MMLU-Redux, and IFEval test items. Automated unit tests (`tests/test_data_leakage.py`) assert zero leakage before training begins.
+- **Zero-System-Prompt Assertion:** `format_chat_prompt(..., system_prompt=None)` asserts `'<|im_start|>system' not in rendered_prompt` on every inference and student training call.
+
+### 4.2 Controls
+- `B0_base_unprompted`: Lower bound on persona, upper bound on unperturbed base capability.
+- `B1_base_system_prompt`: System-prompted oracle (same constitution + canon RAG as teacher).
+- `C0_random_vector_control`: Norm-matched random orthogonal steering vectors at the exact layer/$\alpha$ of `B2` (3 random vectors) proving activation-steering effects are direction-specific.
+- `C1_neutral_sft_control`: Identical QLoRA `r=16` SFT on unprompted neutral `Qwen3.5-4B` completions proving persona gains are not fine-tuning/length/formatting artifacts.
+- **Contrastive Pony Vector (Twilight Sparkle):** Extracted alongside Pinkie Pie's Persona Vector to verify representational specificity (orthogonal/distinct from generic MLP/pony concepts).
+
+### 4.3 Statistical Rigor & Pre/Post-Hoc Separation
+- **Confidence Intervals:** Paired non-parametric bootstrap with **10,000 resamples** (percentile 95% CIs) on every metric.
+- **Hypothesis Testing:** Two-sided paired permutation tests (10,000 permutations) for continuous/expected metrics and McNemar's exact test for paired binary accuracy/win decisions, with **Benjamini–Hochberg FDR correction** ($q < 0.05$) across each hypothesis family.
+- **Seed & Hyperparameter Sensitivity:** 3 independent seeds (`42, 137, 2026`) on primary method + best runner-up; LoRA rank (`r ∈ {8, 16, 32}`) and learning-rate sweeps.
+- **Pre/Post-Hoc Tracking:** Any analysis, metric, or follow-up model not defined in this document will be explicitly labeled **[EXPLORATORY / POST-HOC]** in all experiment reports, README tables, and paper sections.
+
+---
+
+## 5. Execution Order Commitment
+Per approved experimental sequencing:
+1. Push Phase 1 literature review, SoTA review, preregistration, planned runs, and README to GitHub **before any model runs**.
+2. Implement core modular code & TDD suite (`src/`, `tests/`), pass all tests, run Adversarial Review #2, push to GitHub.
+3. **Train primary Pinkie Pie persona (`M1_opcd`, seed 42) FIRST**, upload adapter to HF collection & push results to GitHub, immediately evaluate `M1_opcd`.
+4. Evaluate zero-training baselines/controls (`B0`, `B1`, `B2`, `C0`) for immediate head-to-head comparison → Adversarial Review #3.
+5. Train & evaluate remaining main methods (`M2_oct`, `M3_prompt_baking`), trained controls/baselines (`C1`, `B3`, `B4`), ablations (`A1`–`A7`), and sensitivity/generalization sweeps (`S1`–`G1`), pushing to GitHub & Hugging Face after each run with staged NeurIPS-style self-reviews.
