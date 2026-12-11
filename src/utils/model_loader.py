@@ -1,0 +1,355 @@
+"""
+Model loading, QLoRA hybrid-backbone targeting, strict zero-system-prompt formatting,
+and GPU memory lifecycle management for `Qwen/Qwen3.5-4B` and `google/gemma-4-E4B-it`.
+
+Global context:
+    Centralizes all model loading and prompt rendering so every training method (OCT, OPCD,
+    Prompt Baking, SFT baselines) and every evaluation script shares identical tokenization,
+    enforces the non-negotiable zero-system-prompt invariant on student calls, excludes the
+    frozen `visual` ViT encoder from QLoRA adapters on `Qwen3_5ForConditionalGeneration`,
+    and exposes the exact 32-layer `language_model.layers` list (24 Gated DeltaNet + 8 Full
+    Attention) needed for Persona Vectors and hybrid-architecture ablations.
+
+Grounded in:
+    - Qwen/Qwen3.5-4B config & chat template: https://huggingface.co/Qwen/Qwen3.5-4B
+    - Google Gemma 4 E4B-it chat template: https://huggingface.co/google/gemma-4-E4B-it
+    - QLoRA (Dettmers et al., 2023): https://arxiv.org/abs/2305.14314
+    - PEFT LoraConfig exclude_modules / target_modules: https://huggingface.co/docs/peft
+    - Persona Vectors layer mapping: https://github.com/safety-research/persona_vectors/blob/main/training.py
+"""
+
+from __future__ import annotations
+
+import gc
+import re
+from typing import Any
+
+import torch
+from peft import LoraConfig, PeftModel, TaskType, get_peft_model, prepare_model_for_kbit_training
+from transformers import (
+    AutoModelForCausalLM,
+    AutoModelForImageTextToText,
+    AutoProcessor,
+    AutoTokenizer,
+    BitsAndBytesConfig,
+)
+
+
+def release_gpu_memory(*objects: Any) -> None:
+    """
+    Explicitly delete model/optimizer references and reclaim CUDA memory on 8 GB GPUs.
+
+    Local explanation:
+        Required before swapping between `Qwen/Qwen3.5-4B` (~2.6–6 GB) and
+        `google/gemma-4-E4B-it` (~5.5 GB) on an 8 GB RTX 5070 Laptop GPU.
+    """
+    for obj in objects:
+        del obj
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+
+
+def get_vram_stats_mb() -> dict[str, float]:
+    """Return current and peak allocated CUDA memory in MiB for telemetry logging."""
+    if not torch.cuda.is_available():
+        return {"allocated_mb": 0.0, "reserved_mb": 0.0, "max_allocated_mb": 0.0}
+    return {
+        "allocated_mb": round(torch.cuda.memory_allocated() / (1024**2), 1),
+        "reserved_mb": round(torch.cuda.memory_reserved() / (1024**2), 1),
+        "max_allocated_mb": round(torch.cuda.max_memory_allocated() / (1024**2), 1),
+    }
+
+
+def build_bnb_4bit_config() -> BitsAndBytesConfig:
+    """
+    Construct the standardized 4-bit NF4 double-quantization config for Blackwell `sm_120`.
+
+    Local explanation:
+        Uses `torch.bfloat16` compute dtype (natively accelerated on Blackwell Tensor Cores),
+        NormalFloat4 (`nf4`), and nested double quantization (`bnb_4bit_use_double_quant=True`).
+    """
+    compute_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    return BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_compute_dtype=compute_dtype,
+        bnb_4bit_use_double_quant=True,
+    )
+
+
+def get_language_model_layers(model: torch.nn.Module) -> torch.nn.ModuleList:
+    """
+    Locate the exact 32-layer transformer/DeltaNet ModuleList across plain, multimodal, and PEFT wrappers.
+
+    Global context:
+        Fixes the `safety-research/persona_vectors` `_POSSIBLE_LAYER_ATTRS` omission where
+        `Qwen3_5ForConditionalGeneration` stores layers under `model.language_model.layers`
+        (and PEFT wraps it under `base_model.model.model.language_model.layers`).
+    """
+    candidate_paths = (
+        "base_model.model.model.language_model.layers",
+        "base_model.model.language_model.layers",
+        "base_model.model.model.layers",
+        "model.language_model.layers",
+        "language_model.layers",
+        "model.layers",
+    )
+    for path in candidate_paths:
+        cur: Any = model
+        found = True
+        for attr in path.split("."):
+            if hasattr(cur, attr):
+                cur = getattr(cur, attr)
+            else:
+                found = False
+                break
+        if found and isinstance(cur, torch.nn.ModuleList):
+            return cur
+    raise AttributeError(
+        "Could not locate language_model ModuleList on model. "
+        f"Top-level children: {[n for n, _ in model.named_children()]}"
+    )
+
+
+def get_layer_types(model: torch.nn.Module) -> list[str]:
+    """
+    Return the ordered list of layer types (`linear_attention` vs `full_attention`) for Qwen3.5.
+
+    Local explanation:
+        Reads `text_config.layer_types` on `Qwen3_5ForConditionalGeneration` (24 Gated DeltaNet
+        `linear_attention` layers + 8 `full_attention` layers) so mechanistic Persona Vector
+        probes can stratify results by layer architecture.
+    """
+    cfg = getattr(model, "config", None)
+    text_cfg = getattr(cfg, "text_config", cfg)
+    layer_types = getattr(text_cfg, "layer_types", None)
+    if layer_types is not None:
+        return list(layer_types)
+    num_layers = len(get_language_model_layers(model))
+    return ["full_attention"] * num_layers
+
+
+def load_qwen35_base(
+    model_id: str = "Qwen/Qwen3.5-4B",
+    quantize_4bit: bool = True,
+    for_training: bool = False,
+) -> tuple[torch.nn.Module, Any]:
+    """
+    Load `Qwen/Qwen3.5-4B` and its tokenizer cleanly for text-only training or inference.
+
+    Local explanation:
+        Uses `AutoModelForImageTextToText` (matching `Qwen3_5ForConditionalGeneration` in
+        `config.json`) with fallback to `AutoModelForCausalLM`, configures 4-bit NF4 when
+        `quantize_4bit=True`, freezes the `visual` tower unconditionally, and sets left-padding
+        on the tokenizer for batched generation.
+    """
+    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "left"
+
+    load_kwargs: dict[str, Any] = {
+        "device_map": "auto",
+        "trust_remote_code": True,
+        "dtype": torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
+    }
+    if quantize_4bit:
+        load_kwargs["quantization_config"] = build_bnb_4bit_config()
+
+    try:
+        model = AutoModelForImageTextToText.from_pretrained(model_id, **load_kwargs)
+    except Exception:
+        # Fallback if a pure causal-LM checkpoint or text-only class is supplied in tests.
+        model = AutoModelForCausalLM.from_pretrained(model_id, **load_kwargs)
+
+    # Explicitly freeze the vision encoder so text-only persona adaptation never perturbs `visual`.
+    for name, param in model.named_parameters():
+        if "visual" in name or "vision" in name:
+            param.requires_grad = False
+
+    if for_training:
+        if quantize_4bit:
+            model = prepare_model_for_kbit_training(
+                model, use_gradient_checkpointing=True
+            )
+        else:
+            model.gradient_checkpointing_enable()
+            model.enable_input_require_grads()
+        # Disable KV cache during training forward passes (required with gradient checkpointing).
+        if hasattr(model, "config"):
+            model.config.use_cache = False
+            if hasattr(model.config, "text_config"):
+                model.config.text_config.use_cache = False
+
+    return model, tokenizer
+
+
+def attach_qwen35_lora(
+    model: torch.nn.Module,
+    target_modules: list[str],
+    r: int = 16,
+    lora_alpha: int = 32,
+    lora_dropout: float = 0.05,
+) -> PeftModel:
+    """
+    Attach QLoRA adapters strictly to `language_model` linear projections (excluding `visual`).
+
+    Local explanation:
+        Constructs a regex targeting ONLY modules under `language_model` whose leaf name is in
+        `target_modules`, guaranteeing zero LoRA parameters inside `visual` while adapting all
+        32 hybrid layers (24 Gated DeltaNet + 8 Full-Attention + 32 MLPs) unless ablated in A6.
+    """
+    # Build anchored regex matching only leaf names under `language_model` (never `visual`).
+    leaf_pattern = "|".join(re.escape(m) for m in target_modules)
+    target_regex = rf"^model\.language_model\.layers\.\d+\..*\.({leaf_pattern})$"
+
+    # Verify the regex actually matches modules on this model; fall back to plain list + exclude_modules
+    # for non-multimodal test models where layers live at `model.layers`.
+    matched_names = [
+        name for name, _ in model.named_modules() if re.match(target_regex, name)
+    ]
+    if matched_names:
+        lora_cfg = LoraConfig(
+            task_type=TaskType.CAUSAL_LM,
+            inference_mode=False,
+            r=r,
+            lora_alpha=lora_alpha,
+            lora_dropout=lora_dropout,
+            bias="none",
+            target_modules=target_regex,
+        )
+    else:
+        lora_cfg = LoraConfig(
+            task_type=TaskType.CAUSAL_LM,
+            inference_mode=False,
+            r=r,
+            lora_alpha=lora_alpha,
+            lora_dropout=lora_dropout,
+            bias="none",
+            target_modules=target_modules,
+            exclude_modules=["visual", "vision_tower", "lm_head"],
+        )
+
+    peft_model = get_peft_model(model, lora_cfg)
+
+    # Hard scientific invariant: assert ZERO trainable weights exist inside `visual`.
+    visual_trainable = [
+        n for n, p in peft_model.named_parameters() if p.requires_grad and ("visual" in n or "vision" in n)
+    ]
+    assert not visual_trainable, f"Invariant violated: visual params trainable: {visual_trainable[:5]}"
+
+    return peft_model
+
+
+def load_qwen35_with_adapter(
+    adapter_path: str,
+    model_id: str = "Qwen/Qwen3.5-4B",
+    quantize_4bit: bool = True,
+    is_trainable: bool = False,
+) -> tuple[PeftModel, Any]:
+    """Load base `Qwen/Qwen3.5-4B` and attach a saved PEFT LoRA adapter checkpoint."""
+    base_model, tokenizer = load_qwen35_base(
+        model_id=model_id, quantize_4bit=quantize_4bit, for_training=is_trainable
+    )
+    model = PeftModel.from_pretrained(base_model, adapter_path, is_trainable=is_trainable)
+    return model, tokenizer
+
+
+def set_lora_scaling(peft_model: PeftModel, alpha_multiplier: float) -> None:
+    """
+    Scale all LoRA adapter contributions continuously for Half-Baking sweeps (`A7_half_baking_sweep`).
+
+    Global context:
+        Implements Bhargava et al. (2024, Prompt Baking) continuous prompt-strength scaling
+        by multiplying every LoRA layer's active `scaling[adapter]` factor by `alpha_multiplier`
+        relative to its original base scaling `lora_alpha / r`.
+    """
+    for module in peft_model.modules():
+        if hasattr(module, "scaling") and hasattr(module, "r") and hasattr(module, "lora_alpha"):
+            for adapter_name, rank in module.r.items():
+                if rank > 0 and adapter_name in module.lora_alpha:
+                    base_scale = module.lora_alpha[adapter_name] / rank
+                    module.scaling[adapter_name] = base_scale * alpha_multiplier
+
+
+def format_chat_prompt(
+    tokenizer: Any,
+    user_messages: list[dict[str, str]] | str,
+    system_prompt: str | None = None,
+    enable_thinking: bool = False,
+    add_generation_prompt: bool = True,
+) -> str:
+    """
+    Render a Qwen3.5 chat prompt while strictly enforcing the zero-system-prompt invariant.
+
+    Local explanation:
+        - Accepts either a single user string or a list of `{role, content}` dicts.
+        - If `system_prompt is None`, prepends NO system message and explicitly asserts
+          `'<|im_start|>system' not in rendered` (Invariant #1 in `AGENTS.md`).
+        - Explicitly passes `enable_thinking` to `tokenizer.apply_chat_template` so Qwen3.5
+          never silently defaults to long `<think>` chains during fast Pinkie Pie chat.
+    """
+    if isinstance(user_messages, str):
+        messages = [{"role": "user", "content": user_messages}]
+    else:
+        messages = [dict(m) for m in user_messages]
+
+    if system_prompt is not None:
+        messages = [{"role": "system", "content": system_prompt}] + messages
+    else:
+        # Guard against callers accidentally embedding a system message inside `user_messages`.
+        for m in messages:
+            if m.get("role") == "system":
+                raise ValueError(
+                    "Zero-system-prompt invariant violated: system message passed when system_prompt=None."
+                )
+
+    rendered = tokenizer.apply_chat_template(
+        messages,
+        tokenize=False,
+        add_generation_prompt=add_generation_prompt,
+        enable_thinking=enable_thinking,
+    )
+
+    if system_prompt is None:
+        assert "<|im_start|>system" not in rendered, (
+            "Zero-system-prompt invariant violated: rendered prompt contains <|im_start|>system!"
+        )
+
+    return rendered
+
+
+def load_gemma4_judge(
+    model_id: str = "google/gemma-4-E4B-it",
+    quantize_4bit: bool = True,
+) -> tuple[torch.nn.Module, Any]:
+    """
+    Load independent cross-family Gemma 4 judge model (`google/gemma-4-E4B-it` or `E2B-it`).
+
+    Global context:
+        Must be called ONLY after unloading `Qwen/Qwen3.5-4B` via `release_gpu_memory()` so
+        4-bit `google/gemma-4-E4B-it` (~5.5 GB VRAM) fits comfortably inside the 8 GB RTX 5070.
+    """
+    processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=True)
+    tokenizer = getattr(processor, "tokenizer", processor)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "left"
+
+    load_kwargs: dict[str, Any] = {
+        "device_map": "auto",
+        "trust_remote_code": True,
+        "dtype": torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
+    }
+    if quantize_4bit:
+        load_kwargs["quantization_config"] = build_bnb_4bit_config()
+
+    try:
+        model = AutoModelForImageTextToText.from_pretrained(model_id, **load_kwargs)
+    except Exception:
+        model = AutoModelForCausalLM.from_pretrained(model_id, **load_kwargs)
+
+    model.eval()
+    return model, tokenizer
