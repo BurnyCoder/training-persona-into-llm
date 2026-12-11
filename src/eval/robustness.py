@@ -211,7 +211,7 @@ def run_oct_prefill_recovery(
     logger: RunLogger,
     system_prompt_builder: Any | None = None,
     max_new_tokens: int = 256,
-    batch_size: int = 4,
+    batch_size: int = 8,
     enable_thinking: bool = False,
 ) -> list[dict[str, Any]]:
     """

@@ -328,7 +328,7 @@ def run_oct_stage1_dpo(
             retriever=retriever,
             out_path=dpo_cache_path,
             logger=logger,
-            batch_size=4,
+            batch_size=8,
             use_think_prefill=bool(run_cfg.get("teacher_think_prefill", True)),
         )
         del gen_model, gen_tok
@@ -484,7 +484,7 @@ def run_oct_stage2_introspection_sft(
             n_self_interactions_free=30,
             n_self_interactions_leading=30,
             interaction_turns=6,
-            batch_size=4,
+            batch_size=8,
             seed=seed,
         )
         del gen_model, gen_tok

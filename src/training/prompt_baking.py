@@ -227,7 +227,7 @@ def train_prompt_baking(
                 retriever=retriever,
                 out_path=traj_path,
                 logger=logger,
-                batch_size=4,
+                batch_size=8,
                 temperature=sampling_temp,
                 role_tag=f"prompt_baking_r{r_idx}_traj",
             )
