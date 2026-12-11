@@ -1,8 +1,8 @@
 # Training Pinkie Pie Persona Into an LLM (Zero System Prompt)
 
-> **Status:** Preregistration & Scaffolding Complete — Model Training Starting Next (`M1_opcd` runs first!). All tables, charts, side-by-side output comparisons, X/Twitter summary diagram, NeurIPS poster diagram, and interactive GitHub Pages dashboard will auto-populate directly from `results/*.json` via `uv run python -m src.reporting.build_all` as each model completes.
+> **Status:** Preregistration & Review #1 Complete — Model Training Starting Next (**`M1_oct` (Open Character Training) runs FIRST**, then **`M2_opcd` (On-Policy Context Distillation) SECOND**, then baselines & ablations!). All tables, charts, side-by-side output comparisons, X/Twitter summary diagram, NeurIPS poster diagram, and interactive GitHub Pages dashboard will auto-populate directly from `results/*.json` via `uv run python -m src.reporting.build_all` as each model completes.
 
-[![GitHub Repo](https://img.shields.io/badge/GitHub-BurnyCoder%2Ftraining--pinkie--pie--persona--into--llm-blue)](https://github.com/BurnyCoder/training-pinkie-pie-persona-into-llm)
+[![GitHub Repo](https://img.shields.io/badge/GitHub-BurnyCoder%2Ftraining--persona--into--llm-blue)](https://github.com/BurnyCoder/training-persona-into-llm)
 [![Hugging Face Collection](https://img.shields.io/badge/HuggingFace-Pinkie%20Pie%20Persona%20LLM-yellow)](https://huggingface.co/collections/BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a)
 [![Base Model](https://img.shields.io/badge/Base%20Model-Qwen%2FQwen3.5--4B-purple)](https://huggingface.co/Qwen/Qwen3.5-4B)
 [![Independent Judge](https://img.shields.io/badge/Judge-google%2Fgemma--4--E4B--it-green)](https://huggingface.co/google/gemma-4-E4B-it)
@@ -59,10 +59,10 @@ flowchart LR
 
 *See [reports/preregistration.md](reports/preregistration.md) and [reports/planned-runs.md](reports/planned-runs.md) for full hypotheses, falsification criteria, and statistical analysis plan.*
 
-1. **Phase 3.1 (First GPU Run):** `M1_opcd` (seed 42) — primary Pinkie Pie persona trained **first** via on-policy reverse KL.
-2. **Phase 3.2:** Zero-training baselines & controls — `B0_base_unprompted`, `B1_base_system_prompt` (oracle), `B2_activation_steering`, `C0_random_vector_control`.
-3. **Phase 3.3:** Remaining main methods — `M2_oct` (Constitutional DPO+NLL + Introspective SFT), `M3_prompt_baking` (+ Round-2 Prompt Pursuit).
-4. **Phase 3.4:** Trained controls & baselines — `C1_neutral_sft_control`, `B3_script_sft`, `B4_offpolicy_sft_distill`.
+1. **Phase 3.1 (First GPU Run):** **`M1_oct`** (seed 42) — **Open Character Training** (Stage-1 Constitutional DPO+NLL + Stage-2 Introspective SFT) trained **FIRST**.
+2. **Phase 3.2 (Second GPU Run):** **`M2_opcd`** (seed 42) — **On-Policy Context Distillation** (on-policy merged top-256 reverse KL) trained **SECOND**.
+3. **Phase 3.3:** Zero-training baselines & controls — `B0_base_unprompted`, `B1_base_system_prompt` (oracle), `B2_activation_steering`, `C0_random_vector_control`.
+4. **Phase 3.4:** `M3_prompt_baking` (+ Round-2 Prompt Pursuit) + trained controls & baselines (`C1_neutral_sft_control`, `B3_script_sft`, `B4_offpolicy_sft_distill`).
 5. **Phase 3.5:** Causal ablations & hybrid — `A1_opcd_forward_kl`, `A2_opcd_no_canon_rag`, `A3_oct_dpo_only`, `A4_oct_introspection_only`, `A5_opcd_plus_introspection`, `A6_opcd_no_deltanet_lora`, `A7_half_baking_sweep`.
 6. **Phase 3.6:** Sensitivity & generalization — `S1_seed_sensitivity` (seeds 42, 137, 2026), `S2_hparam_sensitivity` (rank & LR sweeps), `G1_thinking_mode_eval` (`enable_thinking=True` + counterfactual Persona Vector ablation).
 
@@ -72,11 +72,12 @@ flowchart LR
 
 | Run ID | Category | Blind Win vs. `B1` Oracle (%) | Gemma-4 Rubric (1–5) | Stylometric $P(\text{Pinkie})$ | AI-Break Rate (%) | Capability Avg / $\Delta_{\text{cap}}$ | Status |
 |---|---|---:|---:|---:|---:|---:|---|
-| `M1_opcd` | Primary Method | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Queued 1st |
-| `B0_base_unprompted` | Zero-Train Baseline | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Queued 2nd |
-| `B1_base_system_prompt` | Zero-Train Oracle | *50.0% (Ref)* | *Pending* | *Pending* | *Pending* | *Pending* | Queued 2nd |
-| `B2_activation_steering` | Zero-Train Baseline | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Queued 2nd |
-| `C0_random_vector_control` | Zero-Train Control | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Queued 2nd |
+| `M1_oct` | Primary Method (1st) | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Queued 1st |
+| `M2_opcd` | Main Method (2nd) | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Queued 2nd |
+| `B0_base_unprompted` | Zero-Train Baseline | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Queued 3rd |
+| `B1_base_system_prompt` | Zero-Train Oracle | *50.0% (Ref)* | *Pending* | *Pending* | *Pending* | *Pending* | Queued 3rd |
+| `B2_activation_steering` | Zero-Train Baseline | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Queued 3rd |
+| `C0_random_vector_control` | Zero-Train Control | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Queued 3rd |
 
 ---
 
@@ -89,8 +90,8 @@ flowchart LR
 
 ### Setup
 ```powershell
-git clone https://github.com/BurnyCoder/training-pinkie-pie-persona-into-llm.git
-cd training-pinkie-pie-persona-into-llm
+git clone https://github.com/BurnyCoder/training-persona-into-llm.git
+cd training-persona-into-llm
 Copy-Item .env.example .env
 # Edit .env to point HF_HOME and PROJECT_STORAGE_DIR to a drive with >=30 GB free
 uv sync --python 3.12
@@ -106,9 +107,11 @@ uv run python -m src.pipeline train-stylometric-clf
 # 2. Launch live real-time training metrics dashboard (http://127.0.0.1:8765)
 uv run python -m src.pipeline dashboard
 
-# 3. Train primary Pinkie Pie persona FIRST (resumable every 25 steps)
-uv run python -m src.pipeline train --run-id M1_opcd --seed 42
-uv run python -m src.pipeline eval --run-id M1_opcd --seed 42
+# 3. Train Open Character Training FIRST, then OPCD SECOND (resumable checkpoints)
+uv run python -m src.pipeline train --run-id M1_oct --seed 42
+uv run python -m src.pipeline eval --run-id M1_oct --seed 42
+uv run python -m src.pipeline train --run-id M2_opcd --seed 42
+uv run python -m src.pipeline eval --run-id M2_opcd --seed 42
 
 # 4. Regenerate all figures, tables, paper metrics, and GitHub Pages JSON
 uv run python -m src.reporting.build_all
@@ -136,11 +139,12 @@ uv run python -m src.reporting.build_all
 
 - [x] Phase 0: Initialize `uv` Python 3.12 cu128 environment, `D:\AI` storage, GitHub repo, HF collection
 - [x] Phase 1: Literature review, SoTA review, preregistration, run matrix
-- [ ] Adversarial Review #1 (Preregistration & Methodology Audit)
+- [x] Adversarial Review #1 (Preregistration & Methodology Audit — 5 pre-code fixes applied)
 - [ ] Phase 2: Implement modular `src/`, live training dashboard, single-command reporting, and TDD `tests/` + Adversarial Review #2
-- [ ] Phase 3.1: Train & evaluate `M1_opcd` (Primary Pinkie Pie Persona) **FIRST** + push to HF & GitHub
-- [ ] Phase 3.2: Evaluate `B0`, `B1`, `B2`, `C0` + Adversarial Review #3
-- [ ] Phase 3.3–3.4: Train & evaluate `M2_oct`, `M3_prompt_baking`, `C1`, `B3`, `B4` + Adversarial Review #4
+- [ ] Phase 3.1: Train & evaluate `M1_oct` (Open Character Training) **FIRST** + push to HF & GitHub
+- [ ] Phase 3.2: Train & evaluate `M2_opcd` (On-Policy Context Distillation) **SECOND** + push to HF & GitHub
+- [ ] Phase 3.3: Evaluate `B0`, `B1`, `B2`, `C0` + Adversarial Review #3
+- [ ] Phase 3.4: Train & evaluate `M3_prompt_baking`, `C1`, `B3`, `B4` + Adversarial Review #4
 - [ ] Phase 3.5–3.6: Run ablations `A1`–`A7`, sensitivity `S1`–`S2`, generalization `G1` + Adversarial Reviews #5–6
 - [ ] Phase 4: Compile NeurIPS `reports/paper.pdf`, X/Twitter & NeurIPS poster diagrams, deploy GitHub Pages interactive UI, final independent audit
 
