@@ -260,7 +260,9 @@ def test_dpo_dataset_zero_system_prompt_and_think_strip() -> None:
     assert strip_thinking_trace("reasoning here </think>\nYay! Hiya!") == "Yay! Hiya!"
     assert strip_thinking_trace("unclosed think block") is None
     assert ends_with_punctuation("Okey-dokey-lokey!") is True
+    assert ends_with_punctuation("Let's bake together! 💖✨") is True
     assert ends_with_punctuation("Truncated mid sentence") is False
+    assert ends_with_punctuation("Cut off with emoji ✨") is False
 
     rows = [
         {"id": "1", "prompt": "What is 2+2?", "chosen_text": "Ooh, 4!", "rejected_text": "It is 4.", "valid": True},
