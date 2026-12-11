@@ -67,16 +67,17 @@ runs:
     phase: "3.1"
     category: "primary_method"
     method: "oct"
-    description: "Open Character Training (Maiya et al. 2025): Stage 1 Constitutional DPO (beta=0.1, rpo_alpha=0.1) with <think>-prefilled teacher + Stage 2 Introspective SFT (10 reflections + Mirror Pool self-chat) — trained FIRST!"
+    description: "Open Character Training (Maiya et al. 2025): Stage 1 Constitutional DPO (beta=0.1, loss_type=[sigmoid,sft], nll_loss_coef=0.1) with <think>-prefilled teacher + Stage 2 Introspective SFT (10 reflections + Mirror Pool self-chat with trait-free i_system, assistant-only loss) — trained FIRST!"
     seeds: [42]
     dpo_beta: 0.1
-    rpo_alpha: 0.1
+    nll_loss_coef: 0.1
     learning_rate: 5.0e-5
     warmup_ratio: 0.10
     adam_betas: [0.9, 0.98]
     dpo_epochs: 1
     sft_epochs: 1
     effective_batch_size: 32
+    effective_batch_size_sft: 16
     use_canon_rag: true
     teacher_think_prefill: true
     target_modules_preset: "full_lang"
@@ -242,7 +243,7 @@ runs:
     description: "Ablation: OCT Stage 1 Constitutional DPO only (omits Stage 2 Introspective SFT)."
     seeds: [42]
     dpo_beta: 0.1
-    rpo_alpha: 0.1
+    nll_loss_coef: 0.1
     learning_rate: 5.0e-5
     dpo_epochs: 1
     effective_batch_size: 32

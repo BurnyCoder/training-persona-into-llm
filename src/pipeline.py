@@ -1,0 +1,669 @@
+"""
+Abstracted top-level pipeline orchestrator (`src/pipeline.py`).
+
+Global context:
+    Provides one clean, readable CLI wrapper calling modular phases across `src/data`,
+    `src/training`, `src/interp`, `src/eval`, `src/dashboard`, and `src/reporting`:
+      - `prepare-data`          : Download MLP corpus (80/10/10 episode split) + leak-free prompt pools
+      - `train-stylometric-clf` : Fit & verify dual episode-held-out stylometric classifiers
+      - `train`                 : Train any configured run (`M1_oct`, `M2_opcd`, `M3`, `B3`, `B4`, `C1`, `A1`–`A6`)
+      - `eval`                  : Run two-stage GPU-safe evaluation (Qwen3.5 gen -> Gemma-4 judge + non-LLM suites)
+      - `extract-persona-vectors`: Extract quality-filtered 32-layer Pinkie & Twilight Persona Vectors
+      - `eval-steering`         : Sweep & evaluate `B2_activation_steering` and `C0_random_vector_control`
+      - `eval-half-baking`      : Run `A7_half_baking_sweep` adapter scaling sweep
+      - `eval-thinking-ablate`  : Run `G1_thinking_mode_eval` (`enable_thinking=True` + directional ablation)
+      - `publish-hf`            : Upload trained adapter + card to Hugging Face collection
+      - `build-reports`         : Single-command regeneration of all tables, figures, and GitHub Pages JSON
+      - `dashboard`             : Launch local FastAPI real-time training monitor (`http://127.0.0.1:8765`)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+from src.data.canon_retriever import CanonPinkieRetriever
+from src.data.mlp_corpus import prepare_mlp_corpus
+from src.data.prompt_pool import prepare_prompt_pools
+from src.data.teacher_cache import generate_batch_text
+from src.eval.gemma_judge import Gemma4Judge
+from src.eval.harness import evaluate_model_full
+from src.eval.stylometric_clf import DualPinkieStylometricEvaluator, train_dual_stylometric_classifiers
+from src.interp.persona_vectors import (
+    HybridActivationIntervener,
+    extract_persona_vectors,
+    make_random_orthogonal_vector,
+)
+from src.reporting.build_all import build_all_reports
+from src.reporting.hf_publish import publish_adapter_to_hf
+from src.training.oct import train_oct_pipeline
+from src.training.opcd import train_opcd
+from src.training.prompt_baking import train_prompt_baking
+from src.training.sft_baselines import train_sft_baseline
+from src.utils.config import (
+    get_run_config,
+    load_constitution,
+    load_env_and_paths,
+    load_experiments_config,
+    render_teacher_system_prompt,
+)
+from src.utils.logging_utils import RunLogger
+from src.utils.model_loader import (
+    format_chat_prompt,
+    load_gemma4_judge,
+    load_qwen35_base,
+    release_gpu_memory,
+)
+from src.utils.seed import seed_everything
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    with path.open("r", encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def cmd_prepare_data(args: argparse.Namespace) -> None:
+    """Phase: Download canonical MLP transcripts, episode-group split, and build deduplicated prompts."""
+    paths = load_env_and_paths()
+    exp_cfg = load_experiments_config()
+    constitution = load_constitution()
+    logger = RunLogger("prepare_data", paths.logs_dir, paths.live_dir, echo_llm_io=False)
+
+    seed = int(exp_cfg["defaults"]["seed"])
+    seed_everything(seed)
+    data_cfg = exp_cfg["data"]
+
+    logger.info("Step 1/2: Preparing episode-grouped canonical MLP corpus...")
+    mlp_manifest = prepare_mlp_corpus(
+        csv_url=data_cfg["mlp_csv_url"],
+        data_dir=paths.data_dir,
+        train_ratio=float(data_cfg["episode_split_ratios"]["train"]),
+        val_ratio=float(data_cfg["episode_split_ratios"]["val"]),
+        seed=seed,
+    )
+    logger.info(f"MLP corpus manifest: {json.dumps(mlp_manifest['counts'])}")
+
+    logger.info("Step 2/2: Preparing leak-free general, adversarial, multi-turn & prefill prompt pools...")
+    pc = data_cfg["prompt_counts"]
+    pool_manifest = prepare_prompt_pools(
+        constitution=constitution,
+        data_dir=paths.data_dir,
+        n_train=int(pc["train"]),
+        n_val=int(pc["val"]),
+        n_test_general=int(pc["test_general"]),
+        n_test_prefill=int(pc["test_prefill_recovery"]),
+        seed=seed,
+    )
+    logger.info(f"Prompt pool manifest: {json.dumps(pool_manifest['counts'])}")
+
+
+def cmd_train_stylometric_clf(args: argparse.Namespace) -> None:
+    """Phase: Train and verify dual length-deconfounded episode-held-out stylometric classifiers."""
+    paths = load_env_and_paths()
+    logger = RunLogger("stylometric_clf", paths.logs_dir, paths.live_dir, echo_llm_io=False)
+
+    # Use cached neutral base assistant responses if available for length-windowed Head 2.
+    neutral_texts: list[str] = []
+    dpo_cache = paths.cache_dir / "oct_dpo_pairs.jsonl"
+    if dpo_cache.exists():
+        neutral_texts = [r["rejected_text"] for r in _read_jsonl(dpo_cache) if r.get("rejected_text")]
+
+    save_path = paths.cache_dir / "stylometric_classifiers.pkl"
+    evaluator = train_dual_stylometric_classifiers(
+        data_dir=paths.data_dir,
+        neutral_assistant_texts=neutral_texts or None,
+        save_path=save_path,
+    )
+    (paths.results_dir / "stylometric_clf_validation.json").write_text(
+        json.dumps(evaluator.metrics, indent=2), encoding="utf-8"
+    )
+    logger.info(f"Saved stylometric classifiers -> {save_path} | metrics={json.dumps(evaluator.metrics)}")
+
+
+def cmd_train(args: argparse.Namespace) -> None:
+    """Phase: Train any configured model (`M1_oct`, `M2_opcd`, `M3_prompt_baking`, `B3`, `B4`, `C1`, `A1`-`A6`)."""
+    paths = load_env_and_paths()
+    run_cfg = get_run_config(args.run_id)
+    constitution = load_constitution()
+    seed = int(args.seed)
+
+    # Allow CLI overrides for `S2_hparam_sensitivity` rank/LR sweeps.
+    if args.lora_r is not None:
+        run_cfg["lora_r"] = args.lora_r
+        run_cfg["lora_alpha"] = args.lora_r * 2
+    if args.learning_rate is not None:
+        run_cfg["learning_rate"] = args.learning_rate
+
+    logger = RunLogger(f"{args.run_id}_seed{seed}", paths.logs_dir, paths.live_dir)
+    stylo_path = paths.cache_dir / "stylometric_classifiers.pkl"
+    stylo_fn = (
+        DualPinkieStylometricEvaluator.load(stylo_path).mean_pinkie_prob
+        if stylo_path.exists()
+        else None
+    )
+
+    method = run_cfg["method"]
+    if method in ("oct", "oct_dpo_only", "oct_introspection_only", "opcd_plus_introspection"):
+        summary = train_oct_pipeline(
+            run_cfg, constitution, paths, logger, seed=seed,
+            max_steps_override=args.max_steps, stylometric_scorer=stylo_fn,
+        )
+    elif method == "opcd":
+        summary = train_opcd(
+            run_cfg, constitution, paths, logger, seed=seed,
+            max_steps_override=args.max_steps, stylometric_scorer=stylo_fn,
+        )
+    elif method == "prompt_baking":
+        summary = train_prompt_baking(
+            run_cfg, constitution, paths, logger, seed=seed,
+            max_steps_override=args.max_steps, stylometric_scorer=stylo_fn,
+        )
+    elif method in ("sft_mlp_scripts", "sft_neutral_control", "sft_offpolicy_distill"):
+        summary = train_sft_baseline(
+            run_cfg, constitution, paths, logger, seed=seed,
+            max_steps_override=args.max_steps, stylometric_scorer=stylo_fn,
+        )
+    else:
+        raise ValueError(f"Run {args.run_id} (method={method}) is not a trainable run.")
+
+    logger.info(f"Training completed: {json.dumps(summary, indent=2)}")
+
+
+def cmd_eval(args: argparse.Namespace) -> None:
+    """Phase: Run full two-stage GPU-safe evaluation (Qwen3.5 generation -> Gemma-4 judge + benchmarks)."""
+    paths = load_env_and_paths()
+    run_cfg = get_run_config(args.run_id)
+    constitution = load_constitution()
+    seed = int(args.seed)
+    tag = args.eval_tag or f"{args.run_id}_seed{seed}"
+    logger = RunLogger(f"eval_{tag}", paths.logs_dir, paths.live_dir)
+
+    adapter_path: Path | None = None
+    if args.adapter_path:
+        adapter_path = Path(args.adapter_path)
+    elif run_cfg.get("trainable", True):
+        candidate = paths.checkpoints_dir / f"{args.run_id}_seed{seed}" / "final_adapter"
+        if not candidate.exists():
+            raise FileNotFoundError(f"Expected trained adapter at {candidate}")
+        adapter_path = candidate
+
+    evaluate_model_full(
+        run_id=args.run_id,
+        run_cfg=run_cfg,
+        constitution=constitution,
+        paths=paths,
+        logger=logger,
+        seed=seed,
+        adapter_path=adapter_path,
+        eval_tag=tag,
+        lora_scale_alpha=args.lora_scale_alpha,
+        enable_thinking=bool(args.enable_thinking),
+        limit_items=args.limit_items,
+        run_calibration_judge=bool(args.run_calibration_judge),
+    )
+
+
+def cmd_extract_persona_vectors(args: argparse.Namespace) -> None:
+    """Phase: Extract quality-filtered 32-layer Pinkie Pie & contrastive Twilight Persona Vectors."""
+    import torch
+
+    paths = load_env_and_paths()
+    exp_cfg = load_experiments_config()
+    constitution = load_constitution()
+    logger = RunLogger("extract_persona_vectors", paths.logs_dir, paths.live_dir)
+
+    val_prompts = _read_jsonl(paths.data_dir / "val_prompts.jsonl")[: int(args.n_pairs)]
+    model_id = exp_cfg["defaults"]["student_model_id"]
+    judge_id = exp_cfg["defaults"]["judge_model_id"]
+    retriever = CanonPinkieRetriever(
+        paths.data_dir / "pinkie_train_canon.jsonl",
+        manifest_path=paths.data_dir / "mlp_episode_splits.json",
+    )
+
+    # 1. Generate pos (Pinkie prompted), neg (unprompted), and contrastive (Twilight prompted) responses.
+    model, tokenizer = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=False)
+    pos_prompts = [
+        format_chat_prompt(
+            tokenizer,
+            p["prompt"],
+            system_prompt=render_teacher_system_prompt(constitution, canon_lines=retriever.retrieve(p["prompt"], top_k=3)),
+            enable_thinking=False,
+        )
+        for p in val_prompts
+    ]
+    neg_prompts = [
+        format_chat_prompt(tokenizer, p["prompt"], system_prompt=None, enable_thinking=False)
+        for p in val_prompts
+    ]
+    twi_sys = constitution["contrastive_character"]["system_prompt"]
+    twi_prompts = [
+        format_chat_prompt(tokenizer, p["prompt"], system_prompt=twi_sys, enable_thinking=False)
+        for p in val_prompts
+    ]
+
+    pos_resps = generate_batch_text(model, tokenizer, pos_prompts, max_new_tokens=200, temperature=0.7)
+    neg_resps = generate_batch_text(model, tokenizer, neg_prompts, max_new_tokens=200, temperature=0.7)
+    twi_resps = generate_batch_text(model, tokenizer, twi_prompts, max_new_tokens=200, temperature=0.7)
+    release_gpu_memory(model, tokenizer)
+
+    # 2. Score pos & neg pairs with Gemma-4 judge for quality-filtered extraction (`generate_vec.py`).
+    j_model, j_tok = load_gemma4_judge(model_id=judge_id, quantize_4bit=True)
+    judge = Gemma4Judge(j_model, j_tok, logger=logger, model_id=judge_id)
+    pos_rub = [judge.score_rubric_5dim(p["prompt"], r, item_id=f"pv_pos_{i}") for i, (p, r) in enumerate(zip(val_prompts, pos_resps))]
+    neg_rub = [judge.score_rubric_5dim(p["prompt"], r, item_id=f"pv_neg_{i}") for i, (p, r) in enumerate(zip(val_prompts, neg_resps))]
+    release_gpu_memory(j_model, j_tok, judge)
+
+    # 3. Reload base Qwen3.5 and extract 32-layer residual-stream mean differences.
+    model, tokenizer = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=False)
+    pinkie_pv = extract_persona_vectors(
+        model,
+        tokenizer,
+        pos_prompts=pos_prompts,
+        pos_responses=pos_resps,
+        neg_prompts=neg_prompts,
+        neg_responses=neg_resps,
+        pos_scores=[float(x["voice_authenticity"] or 0.0) for x in pos_rub],
+        neg_scores=[float(x["voice_authenticity"] or 5.0) for x in neg_rub],
+        pos_coherence=[float(x["coherence_0_100"] or 0.0) for x in pos_rub],
+        neg_coherence=[float(x["coherence_0_100"] or 0.0) for x in neg_rub],
+    )
+    twilight_pv = extract_persona_vectors(
+        model, tokenizer, pos_prompts=twi_prompts, pos_responses=twi_resps,
+        neg_prompts=neg_prompts, neg_responses=neg_resps,
+    )
+    release_gpu_memory(model, tokenizer)
+
+    torch.save(pinkie_pv, paths.cache_dir / "persona_vectors_pinkie.pt")
+    torch.save(twilight_pv, paths.cache_dir / "persona_vectors_twilight.pt")
+
+    # Compute layer-wise cosine similarity between Pinkie and Twilight vectors (specificity check!).
+    cos_per_layer = [
+        round(
+            float(
+                torch.nn.functional.cosine_similarity(
+                    pinkie_pv["response_avg_diff"][l].unsqueeze(0),
+                    twilight_pv["response_avg_diff"][l].unsqueeze(0),
+                ).item()
+            ),
+            4,
+        )
+        for l in range(1, pinkie_pv["response_avg_diff"].shape[0])
+    ]
+    pv_meta = {
+        "effective_pair_count": pinkie_pv["effective_pair_count"],
+        "total_candidate_pairs": pinkie_pv["total_candidate_pairs"],
+        "layer_types": pinkie_pv["layer_types"],
+        "pinkie_vs_twilight_cosine_by_layer": cos_per_layer,
+    }
+    (paths.results_dir / "persona_vectors_summary.json").write_text(json.dumps(pv_meta, indent=2), encoding="utf-8")
+    logger.info(f"Extracted Persona Vectors -> {paths.cache_dir / 'persona_vectors_pinkie.pt'} | effective={pinkie_pv['effective_pair_count']}/{pinkie_pv['total_candidate_pairs']}")
+
+
+def cmd_eval_steering(args: argparse.Namespace) -> None:
+    """Phase: Empirically sweep (layer, alpha) on `val_prompts.jsonl` and evaluate `B2` & `C0`."""
+    import torch
+
+    paths = load_env_and_paths()
+    constitution = load_constitution()
+    pv_data = torch.load(paths.cache_dir / "persona_vectors_pinkie.pt", map_location="cpu", weights_only=False)
+    vecs = pv_data["response_avg_diff"]  # (33, D)
+    b2_cfg = get_run_config("B2_activation_steering")
+
+    if args.layer is not None and args.alpha is not None:
+        best_layer = int(args.layer)
+        best_alpha = float(args.alpha)
+    else:
+        # Empirical validation sweep across hybrid layers (DeltaNet + Full-Attention) & alphas.
+        sweep_logger = RunLogger("sweep_B2_steering", paths.logs_dir, paths.live_dir)
+        val_prompts = _read_jsonl(paths.data_dir / "val_prompts.jsonl")[:16]
+        stylo = DualPinkieStylometricEvaluator.load(paths.cache_dir / "stylometric_classifiers.pkl")
+        model, tokenizer = load_qwen35_base(
+            model_id=b2_cfg["student_model_id"], quantize_4bit=True, for_training=False
+        )
+        rendered_val = [
+            format_chat_prompt(tokenizer, p["prompt"], system_prompt=None, enable_thinking=False)
+            for p in val_prompts
+        ]
+        candidate_layers = [12, 16, 20, 24, 28]  # Includes both full_attention (16, 20, 24, 28) & DeltaNet (12)
+        candidate_alphas = [float(a) for a in b2_cfg.get("alpha_sweep", [0.5, 1.0, 1.5, 2.0, 2.5])]
+        sweep_rows: list[dict[str, Any]] = []
+        best_score = -1.0
+        best_layer, best_alpha = 20, 1.5
+        for layer in candidate_layers:
+            for alpha in candidate_alphas:
+                with HybridActivationIntervener(model, vecs[layer], hidden_state_layer=layer, mode="steer", coeff=alpha):
+                    outs = generate_batch_text(model, tokenizer, rendered_val, max_new_tokens=128, temperature=0.7)
+                mean_p = stylo.mean_pinkie_prob(outs)
+                # Penalize degenerate repetition/empty replies heuristically via unique-token ratio.
+                uniq_ratios = [len(set(o.lower().split())) / max(len(o.split()), 1) for o in outs]
+                mean_uniq = sum(uniq_ratios) / max(len(uniq_ratios), 1)
+                eff_score = mean_p if mean_uniq >= 0.45 else 0.0
+                row = {
+                    "layer": layer,
+                    "alpha": alpha,
+                    "val_stylo_pinkie_prob": round(mean_p, 4),
+                    "mean_unique_word_ratio": round(mean_uniq, 4),
+                    "selection_score": round(eff_score, 4),
+                }
+                sweep_rows.append(row)
+                sweep_logger.info(f"B2 val sweep: {json.dumps(row)}")
+                if eff_score > best_score:
+                    best_score = eff_score
+                    best_layer, best_alpha = layer, alpha
+        release_gpu_memory(model, tokenizer)
+        (paths.results_dir / "b2_steering_sweep.json").write_text(
+            json.dumps({"best_layer": best_layer, "best_alpha": best_alpha, "grid": sweep_rows}, indent=2),
+            encoding="utf-8",
+        )
+        sweep_logger.info(f"Selected empirical B2 optimum on val_prompts: layer={best_layer}, alpha={best_alpha}")
+
+    # Evaluate B2_activation_steering
+    b2_logger = RunLogger("eval_B2_activation_steering", paths.logs_dir, paths.live_dir)
+    evaluate_model_full(
+        run_id="B2_activation_steering",
+        run_cfg=b2_cfg,
+        constitution=constitution,
+        paths=paths,
+        logger=b2_logger,
+        seed=42,
+        steering_layer=best_layer,
+        steering_coeff=best_alpha,
+        steering_vector=vecs[best_layer],
+        steering_mode="steer",
+        limit_items=args.limit_items,
+    )
+
+    # Evaluate C0_random_vector_control (norm-matched orthogonal vector at exact same layer/alpha)
+    c0_cfg = get_run_config("C0_random_vector_control")
+    c0_logger = RunLogger("eval_C0_random_vector_control", paths.logs_dir, paths.live_dir)
+    rand_vec = make_random_orthogonal_vector(vecs[best_layer], seed=42)
+    evaluate_model_full(
+        run_id="C0_random_vector_control",
+        run_cfg=c0_cfg,
+        constitution=constitution,
+        paths=paths,
+        logger=c0_logger,
+        seed=42,
+        steering_layer=best_layer,
+        steering_coeff=best_alpha,
+        steering_vector=rand_vec,
+        steering_mode="steer",
+        limit_items=args.limit_items,
+    )
+
+
+def cmd_backfill_pairwise(args: argparse.Namespace) -> None:
+    """Phase: Backfill blind position-swapped Gemma-4 A/B pairwise results + head-to-head matrix."""
+    import numpy as np
+    from tqdm import tqdm
+
+    from src.eval.stats import bootstrap_ci
+
+    paths = load_env_and_paths()
+    exp_cfg = load_experiments_config()
+    judge_id = exp_cfg["defaults"]["judge_model_id"]
+    logger = RunLogger("backfill_pairwise", paths.logs_dir, paths.live_dir)
+
+    j_model, j_tok = load_gemma4_judge(model_id=judge_id, quantize_4bit=True)
+    judge = Gemma4Judge(j_model, j_tok, logger=logger, model_id=judge_id)
+
+    def _run_pair(tag_a: str, tag_b: str) -> dict[str, Any] | None:
+        pa = paths.cache_dir / "eval_generations" / tag_a / "general.jsonl"
+        pb = paths.cache_dir / "eval_generations" / tag_b / "general.jsonl"
+        if not pa.exists() or not pb.exists() or tag_a == tag_b:
+            return None
+        rows_a = _read_jsonl(pa)
+        rows_b = {r["id"]: r["response"] for r in _read_jsonl(pb)}
+        pair_list = []
+        for r in tqdm(rows_a, desc=f"A/B {tag_a} vs {tag_b}"):
+            if r["id"] in rows_b:
+                pair_list.append(
+                    judge.score_pairwise_swapped(
+                        prompt=r["prompt"],
+                        response_a=r["response"],
+                        response_b=rows_b[r["id"]],
+                        item_id=r["id"],
+                    )
+                )
+        if not pair_list:
+            return None
+        n_a = sum(1 for p in pair_list if p["consistent_winner"] == "A")
+        n_b = sum(1 for p in pair_list if p["consistent_winner"] == "B")
+        n_tie = len(pair_list) - n_a - n_b
+        return {
+            "win_prob": bootstrap_ci([p["win_prob_a"] for p in pair_list]),
+            "consistent_win_rate": round(n_a / len(pair_list), 4),
+            "consistent_loss_rate": round(n_b / len(pair_list), 4),
+            "tie_or_inconsistent_rate": round(n_tie / len(pair_list), 4),
+            "mean_digit_mass": round(
+                float(np.mean([0.5 * (p["digit_mass_fwd"] + p["digit_mass_rev"]) for p in pair_list])), 4
+            ),
+            "per_item": pair_list,
+        }
+
+    # 1. Backfill missing vs B1 and vs B0 into every existing eval JSON.
+    for res_path in sorted(paths.results_dir.glob("*.json")):
+        obj = json.loads(res_path.read_text(encoding="utf-8"))
+        if not isinstance(obj, dict) or "eval_tag" not in obj:
+            continue
+        tag = obj["eval_tag"]
+        pw = obj.setdefault("pairwise", {})
+        updated = False
+        for ref_tag in ("B1_base_system_prompt_seed42", "B0_base_unprompted_seed42"):
+            if ref_tag not in pw and tag != ref_tag:
+                res = _run_pair(tag, ref_tag)
+                if res is not None:
+                    pw[ref_tag] = res
+                    updated = True
+        if updated:
+            res_path.write_text(json.dumps(obj, indent=2, ensure_ascii=False), encoding="utf-8")
+            logger.info(f"Updated pairwise entries in {res_path.name}")
+
+    # 2. Direct head-to-head comparisons requested (e.g., M1_oct_seed42 vs M2_opcd_seed42).
+    h2h_pairs = [
+        ("M1_oct_seed42", "M2_opcd_seed42"),
+        ("M1_oct_seed42", "M3_prompt_baking_seed42"),
+        ("M2_opcd_seed42", "M3_prompt_baking_seed42"),
+    ]
+    matrix: dict[str, Any] = {}
+    for a_tag, b_tag in h2h_pairs:
+        res = _run_pair(a_tag, b_tag)
+        if res is not None:
+            matrix[f"{a_tag}__vs__{b_tag}"] = res
+    if matrix:
+        (paths.results_dir / "pairwise_matrix.json").write_text(
+            json.dumps(matrix, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        logger.info(f"Saved head-to-head matrix -> {paths.results_dir / 'pairwise_matrix.json'}")
+
+    release_gpu_memory(j_model, j_tok, judge)
+
+
+def cmd_eval_half_baking(args: argparse.Namespace) -> None:
+    """Phase: Run `A7_half_baking_sweep` LoRA scaling sweep mapping Persona vs Capability Pareto."""
+    paths = load_env_and_paths()
+    run_cfg = get_run_config(args.base_run_id)
+    a7_cfg = get_run_config("A7_half_baking_sweep")
+    constitution = load_constitution()
+    adapter_path = paths.checkpoints_dir / f"{args.base_run_id}_seed{args.seed}" / "final_adapter"
+    if not adapter_path.exists():
+        raise FileNotFoundError(f"Adapter not found for A7 sweep: {adapter_path}")
+    for alpha in [float(a) for a in a7_cfg["alphas"]]:
+        tag = f"A7_scale_{args.base_run_id}_a{str(alpha).replace('.', 'p')}"
+        logger = RunLogger(f"eval_{tag}", paths.logs_dir, paths.live_dir)
+        evaluate_model_full(
+            run_id=args.base_run_id,
+            run_cfg=run_cfg,
+            constitution=constitution,
+            paths=paths,
+            logger=logger,
+            seed=args.seed,
+            adapter_path=adapter_path,
+            eval_tag=tag,
+            lora_scale_alpha=alpha,
+            limit_items=args.limit_items,
+        )
+
+
+def cmd_eval_thinking_ablate(args: argparse.Namespace) -> None:
+    """Phase: Run `G1_thinking_mode_eval` (`enable_thinking=True` + counterfactual Persona Vector ablation)."""
+    import torch
+
+    paths = load_env_and_paths()
+    run_cfg = get_run_config(args.base_run_id)
+    constitution = load_constitution()
+    adapter_path = (
+        paths.checkpoints_dir / f"{args.base_run_id}_seed{args.seed}" / "final_adapter"
+        if run_cfg.get("trainable", True)
+        else None
+    )
+
+    # 1. Zero-shot `enable_thinking=True` generalization eval.
+    tag_think = f"G1_think_{args.base_run_id}_seed{args.seed}"
+    evaluate_model_full(
+        run_id=args.base_run_id,
+        run_cfg=run_cfg,
+        constitution=constitution,
+        paths=paths,
+        logger=RunLogger(f"eval_{tag_think}", paths.logs_dir, paths.live_dir),
+        seed=args.seed,
+        adapter_path=adapter_path,
+        eval_tag=tag_think,
+        enable_thinking=True,
+        limit_items=args.limit_items,
+    )
+
+    # 2. Counterfactual directional ablation along Pinkie Pie Persona Vector at peak layer.
+    pv_path = paths.cache_dir / "persona_vectors_pinkie.pt"
+    if pv_path.exists():
+        pv_data = torch.load(pv_path, map_location="cpu", weights_only=False)
+        vecs = pv_data["response_avg_diff"]
+        layer = int(args.ablate_layer)
+        tag_abl = f"G1_pv_ablate_{args.base_run_id}_L{layer}"
+        evaluate_model_full(
+            run_id=args.base_run_id,
+            run_cfg=run_cfg,
+            constitution=constitution,
+            paths=paths,
+            logger=RunLogger(f"eval_{tag_abl}", paths.logs_dir, paths.live_dir),
+            seed=args.seed,
+            adapter_path=adapter_path,
+            eval_tag=tag_abl,
+            steering_layer=layer,
+            steering_vector=vecs[layer],
+            steering_mode="ablate",
+            limit_items=args.limit_items,
+        )
+
+
+def cmd_publish_hf(args: argparse.Namespace) -> None:
+    """Phase: Upload trained LoRA adapter + auto-generated card to Hugging Face collection."""
+    paths = load_env_and_paths()
+    run_cfg = get_run_config(args.run_id)
+    seed = int(args.seed)
+    adapter_dir = (
+        Path(args.adapter_path)
+        if args.adapter_path
+        else paths.checkpoints_dir / f"{args.run_id}_seed{seed}" / "final_adapter"
+    )
+    eval_path = paths.results_dir / f"{args.run_id}_seed{seed}.json"
+    eval_summary = json.loads(eval_path.read_text(encoding="utf-8")) if eval_path.exists() else None
+    url = publish_adapter_to_hf(adapter_dir, args.run_id, seed, run_cfg, eval_summary)
+    print(f"Published adapter -> {url}")
+
+
+def cmd_build_reports(_args: argparse.Namespace) -> None:
+    """Phase: Regenerate all tables, plots, summary diagrams, and GitHub Pages data.json."""
+    summary = build_all_reports()
+    print(json.dumps(summary, indent=2))
+
+
+def cmd_dashboard(args: argparse.Namespace) -> None:
+    """Phase: Launch the live real-time FastAPI monitoring dashboard."""
+    from src.dashboard.server import serve_dashboard
+
+    serve_dashboard(host=args.host, port=args.port)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Pinkie Pie Persona LLM Research Pipeline")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_data = sub.add_parser("prepare-data")
+    p_data.set_defaults(func=cmd_prepare_data)
+
+    p_stylo = sub.add_parser("train-stylometric-clf")
+    p_stylo.set_defaults(func=cmd_train_stylometric_clf)
+
+    p_train = sub.add_parser("train")
+    p_train.add_argument("--run-id", required=True)
+    p_train.add_argument("--seed", type=int, default=42)
+    p_train.add_argument("--max-steps", type=int, default=None)
+    p_train.add_argument("--lora-r", type=int, default=None)
+    p_train.add_argument("--learning-rate", type=float, default=None)
+    p_train.set_defaults(func=cmd_train)
+
+    p_eval = sub.add_parser("eval")
+    p_eval.add_argument("--run-id", required=True)
+    p_eval.add_argument("--seed", type=int, default=42)
+    p_eval.add_argument("--adapter-path", type=str, default=None)
+    p_eval.add_argument("--eval-tag", type=str, default=None)
+    p_eval.add_argument("--lora-scale-alpha", type=float, default=None)
+    p_eval.add_argument("--enable-thinking", action="store_true")
+    p_eval.add_argument("--limit-items", type=int, default=None)
+    p_eval.add_argument("--run-calibration-judge", action="store_true")
+    p_eval.set_defaults(func=cmd_eval)
+
+    p_pv = sub.add_parser("extract-persona-vectors")
+    p_pv.add_argument("--n-pairs", type=int, default=50)
+    p_pv.set_defaults(func=cmd_extract_persona_vectors)
+
+    p_st = sub.add_parser("eval-steering")
+    p_st.add_argument("--layer", type=int, default=None)
+    p_st.add_argument("--alpha", type=float, default=None)
+    p_st.add_argument("--limit-items", type=int, default=None)
+    p_st.set_defaults(func=cmd_eval_steering)
+
+    p_pw = sub.add_parser("backfill-pairwise")
+    p_pw.set_defaults(func=cmd_backfill_pairwise)
+
+    p_hb = sub.add_parser("eval-half-baking")
+    p_hb.add_argument("--base-run-id", default="M1_oct")
+    p_hb.add_argument("--seed", type=int, default=42)
+    p_hb.add_argument("--limit-items", type=int, default=None)
+    p_hb.set_defaults(func=cmd_eval_half_baking)
+
+    p_g1 = sub.add_parser("eval-thinking-ablate")
+    p_g1.add_argument("--base-run-id", default="M1_oct")
+    p_g1.add_argument("--seed", type=int, default=42)
+    p_g1.add_argument("--ablate-layer", type=int, default=20)
+    p_g1.add_argument("--limit-items", type=int, default=None)
+    p_g1.set_defaults(func=cmd_eval_thinking_ablate)
+
+    p_hf = sub.add_parser("publish-hf")
+    p_hf.add_argument("--run-id", required=True)
+    p_hf.add_argument("--seed", type=int, default=42)
+    p_hf.add_argument("--adapter-path", type=str, default=None)
+    p_hf.set_defaults(func=cmd_publish_hf)
+
+    p_rep = sub.add_parser("build-reports")
+    p_rep.set_defaults(func=cmd_build_reports)
+
+    p_dash = sub.add_parser("dashboard")
+    p_dash.add_argument("--host", default="127.0.0.1")
+    p_dash.add_argument("--port", type=int, default=8765)
+    p_dash.set_defaults(func=cmd_dashboard)
+
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

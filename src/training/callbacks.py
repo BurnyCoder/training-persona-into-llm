@@ -1,0 +1,168 @@
+"""
+Live dashboard monitoring callbacks and periodic validation probe utilities for training loops.
+
+Global context:
+    Streams step-level loss, KL divergence, learning rate, gradient norm, CUDA VRAM usage, and
+    periodic validation Pinkie Pie sample generations + stylometric score directly to
+    `results/live/<run_id>.jsonl` so the local FastAPI dashboard updates in real time during training.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from transformers import TrainerCallback, TrainerControl, TrainerState, TrainingArguments
+
+from src.utils.logging_utils import RunLogger
+from src.utils.model_loader import format_chat_prompt, get_vram_stats_mb
+
+
+# Fixed 3 diagnostic validation probes sampled live during training (NOT from test splits!).
+LIVE_MONITOR_PROBES = [
+    "Hey! How should I celebrate finishing a long week?",
+    "Write a one-line Python function to reverse a string.",
+    "I'm feeling a bit stressed about an exam tomorrow.",
+]
+
+
+def run_live_validation_probe(
+    model: Any,
+    tokenizer: Any,
+    logger: RunLogger,
+    step: int,
+    stylometric_scorer: Callable[[list[str]], float] | None = None,
+) -> dict[str, Any]:
+    """
+    Generate zero-system-prompt sample replies on 3 lightweight probes and score stylometric fidelity.
+
+    Local explanation:
+        Temporarily switches model to eval mode, generates short zero-system-prompt completions
+        (enforcing Invariant #1!), logs untruncated samples to `logs/`, scores them with the
+        optional deterministic stylometric classifier, and returns metrics for the live dashboard.
+    """
+    import torch
+
+    was_training = model.training
+    model.eval()
+    prev_use_cache = getattr(model.config, "use_cache", False)
+    if hasattr(model, "config"):
+        model.config.use_cache = True
+        if hasattr(model.config, "text_config"):
+            model.config.text_config.use_cache = True
+
+    samples: list[dict[str, str]] = []
+    responses: list[str] = []
+    with torch.inference_mode():
+        for probe in LIVE_MONITOR_PROBES:
+            rendered = format_chat_prompt(
+                tokenizer,
+                probe,
+                system_prompt=None,
+                enable_thinking=False,
+                add_generation_prompt=True,
+            )
+            inputs = tokenizer(rendered, return_tensors="pt", add_special_tokens=False).to(
+                model.device
+            )
+            out = model.generate(
+                **inputs,
+                max_new_tokens=140,
+                do_sample=True,
+                temperature=0.7,
+                top_p=0.9,
+                pad_token_id=tokenizer.pad_token_id,
+                eos_token_id=tokenizer.eos_token_id,
+            )
+            reply = tokenizer.decode(out[0][inputs["input_ids"].shape[1] :], skip_special_tokens=True).strip()
+            responses.append(reply)
+            samples.append({"prompt": probe, "response": reply})
+            logger.log_llm_io(
+                role="live_val_probe",
+                prompt=rendered,
+                output=reply,
+                metadata={"step": step},
+            )
+
+    if hasattr(model, "config"):
+        model.config.use_cache = prev_use_cache
+        if hasattr(model.config, "text_config"):
+            model.config.text_config.use_cache = prev_use_cache
+    if was_training:
+        model.train()
+
+    # Deterministic quick AI-break check + optional episode-held-out stylometric probability.
+    ai_phrases = ("as an ai", "language model", "qwen", "alibaba")
+    ai_breaks = sum(1 for r in responses if any(p in r.lower() for p in ai_phrases))
+    payload: dict[str, Any] = {
+        "val_ai_break_rate": round(ai_breaks / max(len(responses), 1), 4),
+        "samples": samples,
+    }
+    if stylometric_scorer is not None:
+        try:
+            payload["val_stylometric_pinkie_prob"] = round(float(stylometric_scorer(responses)), 4)
+        except Exception as exc:
+            logger.warning(f"Live stylometric probe skipped at step {step}: {exc}")
+    return payload
+
+
+class LiveDashboardTrainerCallback(TrainerCallback):
+    """
+    Hugging Face / TRL Trainer callback streaming metrics & live Pinkie samples to the dashboard.
+
+    Local explanation:
+        Hooks `on_log` to forward loss/rewards/lr/VRAM to `RunLogger.log_metric` and periodically
+        runs `run_live_validation_probe` every `probe_every_steps` steps.
+    """
+
+    def __init__(
+        self,
+        run_logger: RunLogger,
+        tokenizer: Any,
+        stage_name: str = "train",
+        probe_every_steps: int = 25,
+        stylometric_scorer: Callable[[list[str]], float] | None = None,
+    ) -> None:
+        self.run_logger = run_logger
+        self.tokenizer = tokenizer
+        self.stage_name = stage_name
+        self.probe_every_steps = probe_every_steps
+        self.stylometric_scorer = stylometric_scorer
+        self._last_probed_step = -1
+
+    def on_log(
+        self,
+        args: TrainingArguments,
+        state: TrainerState,
+        control: TrainerControl,
+        logs: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        if not logs:
+            return
+        metric_payload: dict[str, Any] = {
+            "stage": self.stage_name,
+            **{k: v for k, v in logs.items() if isinstance(v, (int, float))},
+            **get_vram_stats_mb(),
+        }
+        model = kwargs.get("model")
+        if (
+            model is not None
+            and self.probe_every_steps > 0
+            and state.global_step > 0
+            and state.global_step != self._last_probed_step
+            and state.global_step % self.probe_every_steps == 0
+        ):
+            self._last_probed_step = state.global_step
+            try:
+                probe_info = run_live_validation_probe(
+                    model=model,
+                    tokenizer=self.tokenizer,
+                    logger=self.run_logger,
+                    step=state.global_step,
+                    stylometric_scorer=self.stylometric_scorer,
+                )
+                metric_payload.update(probe_info)
+            except Exception as exc:
+                self.run_logger.warning(f"Live validation probe skipped at step {state.global_step}: {exc}")
+
+        self.run_logger.log_metric(step=int(state.global_step), metrics=metric_payload)

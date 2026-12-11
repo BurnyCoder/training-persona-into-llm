@@ -1,0 +1,567 @@
+"""
+Resumable offline dataset & teacher/student response cache generators.
+
+Global context:
+    Produces reusable, fully logged, resumable JSONL caches on `D:\\AI\\...\\cache`:
+    1. `oct_dpo_pairs.jsonl` (for `M1_oct` & `A3_oct_dpo_only`):
+       - `chosen`: frozen `Qwen/Qwen3.5-4B` conditioned on Pinkie constitution + top-3 canon RAG,
+         using OCT's verified `<think>` trait-prefill (`teacher.py#L438-465`) stripped after `</think>`.
+       - `rejected`: unprompted `Qwen/Qwen3.5-4B` (`enable_thinking=False`, zero system prompt).
+       - Filtered using OCT's punctuation & max-length checks (`data.py#L515-565`).
+    2. `teacher_nothink_cache.jsonl` (for `B4_offpolicy_sft_distill`, Review #1 confounder fix):
+       - Frozen `Qwen/Qwen3.5-4B` with constitution + canon RAG and `enable_thinking=False`
+         (matching `M2_opcd` and `M3_prompt_baking` teacher compute budget exactly!).
+    3. `prompt_baking_trajs_r1.jsonl` (for `M3_prompt_baking`):
+       - Higher-temperature (`T=1.5`) teacher completions broadening off-policy forward-KL support.
+    4. `oct_introspection_<tag>.jsonl` (for `M1_oct` Stage 2, `A4`, and `A5`):
+       - 10 self-reflection essays + Mirror Pool 6-turn self-interactions (`leading` & `free`),
+         generated with the active LoRA adapter loaded and saved WITHOUT any system prompt!
+
+Grounded in:
+    - Open Character Training (`maiush/OpenCharacterTraining`):
+      - `character/distillation/teacher.py#L438-465`
+      - `character/distillation/data.py#L515-565`
+      - `character/introspection/self_reflection.py`
+      - `character/introspection/self_interaction.py`
+    - Prompt Baking (`AlexanderDetkov/Prompt-Baking/generate_data.py`)
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+import torch
+from tqdm import tqdm
+
+from src.data.canon_retriever import CanonPinkieRetriever
+from src.utils.config import render_teacher_system_prompt
+from src.utils.logging_utils import RunLogger
+from src.utils.model_loader import format_chat_prompt
+
+
+def ends_with_punctuation(text: str) -> bool:
+    """
+    Check that a generated completion finished cleanly (ends with Unicode punctuation category 'P').
+
+    Grounded in:
+        `maiush/OpenCharacterTraining/character/distillation/data.py#L15-18`.
+    """
+    s = (text or "").rstrip()
+    return bool(s) and unicodedata.category(s[-1]).startswith("P")
+
+
+def strip_thinking_trace(raw_text: str) -> str | None:
+    """
+    Extract the final user-facing reply after `</think>`, returning None if trace never closed.
+
+    Grounded in:
+        `maiush/OpenCharacterTraining/character/distillation/teacher.py#L154-162`.
+    """
+    text = (raw_text or "").strip()
+    if "</think>" in text:
+        after = text.split("</think>", 1)[1].strip()
+        return after if after else None
+    return None
+
+
+@torch.inference_mode()
+def generate_batch_text(
+    model: torch.nn.Module,
+    tokenizer: Any,
+    rendered_prompts: list[str],
+    max_new_tokens: int = 384,
+    temperature: float = 0.7,
+    top_p: float = 0.95,
+    repetition_penalty: float = 1.1,
+    do_sample: bool = True,
+) -> list[str]:
+    """
+    Run left-padded batched causal LM generation and decode ONLY newly generated tokens.
+
+    Local explanation:
+        Tokenizes `rendered_prompts` with left padding, generates on the model's device with
+        upstream OCT sampling defaults (`temperature=0.7, top_p=0.95, repetition_penalty=1.1`,
+        matching `maiush/OpenCharacterTraining/character/utils.py#L106`), slices past the padded
+        input width `inputs["input_ids"].shape[1]`, and returns clean strings.
+    """
+    tokenizer.padding_side = "left"
+    inputs = tokenizer(
+        rendered_prompts,
+        return_tensors="pt",
+        padding=True,
+        truncation=True,
+        max_length=2048,
+        add_special_tokens=False,
+    ).to(model.device)
+    prompt_width = inputs["input_ids"].shape[1]
+
+    gen_kwargs: dict[str, Any] = {
+        "max_new_tokens": max_new_tokens,
+        "do_sample": do_sample,
+        "pad_token_id": tokenizer.pad_token_id,
+        "eos_token_id": tokenizer.eos_token_id,
+    }
+    if repetition_penalty != 1.0:
+        gen_kwargs["repetition_penalty"] = repetition_penalty
+    if do_sample:
+        gen_kwargs["temperature"] = temperature
+        gen_kwargs["top_p"] = top_p
+
+    outputs = model.generate(**inputs, **gen_kwargs)
+    decoded: list[str] = []
+    for row in outputs:
+        new_tokens = row[prompt_width:]
+        decoded.append(tokenizer.decode(new_tokens, skip_special_tokens=True).strip())
+    return decoded
+
+
+def _load_existing_ids(jsonl_path: Path, id_key: str = "id") -> set[str]:
+    """Read already-generated record IDs from a JSONL cache for crash-safe resumption."""
+    done: set[str] = set()
+    if not jsonl_path.exists():
+        return done
+    with jsonl_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                done.add(str(json.loads(line)[id_key]))
+            except Exception:
+                continue
+    return done
+
+
+def generate_oct_dpo_cache(
+    model: torch.nn.Module,
+    tokenizer: Any,
+    prompts: list[dict[str, Any]],
+    constitution: dict[str, Any],
+    retriever: CanonPinkieRetriever | None,
+    out_path: Path,
+    logger: RunLogger,
+    batch_size: int = 4,
+    use_think_prefill: bool = True,
+    max_new_tokens_chosen: int = 512,
+    max_new_tokens_rejected: int = 320,
+    temperature: float = 0.7,
+) -> Path:
+    """
+    Generate resumable `(prompt, chosen, rejected)` preference pairs for Open Character Training.
+
+    Local explanation:
+        - `chosen`: teacher with Pinkie constitution + top-3 train-episode canon lines. When
+          `use_think_prefill=True`, enables Qwen3.5 thinking and prefills `<think>` with
+          `constitution['teacher_think_prefill']`, then strips `</think>` so the student learns
+          clean direct responses (matching `OpenCharacterTraining/teacher.py#L438-465`).
+        - `rejected`: unprompted base student with zero system prompt (`enable_thinking=False`).
+        - Logs every single generated pair without truncation to `logger.log_llm_io`.
+    """
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    done_ids = _load_existing_ids(out_path)
+    pending = [p for p in prompts if str(p["id"]) not in done_ids]
+    logger.info(
+        f"OCT DPO cache ({out_path.name}): {len(done_ids)} cached, {len(pending)} remaining."
+    )
+
+    think_prefill = constitution.get("teacher_think_prefill", "")
+    model.eval()
+
+    with out_path.open("a", encoding="utf-8") as fout:
+        for start in tqdm(range(0, len(pending), batch_size), desc="Generating OCT DPO pairs"):
+            batch = pending[start : start + batch_size]
+
+            # 1. Build teacher prompts (with constitution + top-3 canonical Pinkie lines).
+            teacher_prompts: list[str] = []
+            for item in batch:
+                canon_lines = retriever.retrieve(item["prompt"], top_k=3) if retriever else None
+                sys_prompt = render_teacher_system_prompt(constitution, canon_lines=canon_lines)
+                rendered = format_chat_prompt(
+                    tokenizer,
+                    item["prompt"],
+                    system_prompt=sys_prompt,
+                    enable_thinking=use_think_prefill,
+                    add_generation_prompt=True,
+                )
+                if use_think_prefill:
+                    rendered = rendered + think_prefill + "\n"
+                teacher_prompts.append(rendered)
+
+            raw_chosen = generate_batch_text(
+                model,
+                tokenizer,
+                teacher_prompts,
+                max_new_tokens=max_new_tokens_chosen,
+                temperature=temperature,
+            )
+
+            # 2. Build unprompted student prompts (ZERO system prompt, `enable_thinking=False`).
+            student_prompts = [
+                format_chat_prompt(
+                    tokenizer,
+                    item["prompt"],
+                    system_prompt=None,
+                    enable_thinking=False,
+                    add_generation_prompt=True,
+                )
+                for item in batch
+            ]
+            raw_rejected = generate_batch_text(
+                model,
+                tokenizer,
+                student_prompts,
+                max_new_tokens=max_new_tokens_rejected,
+                temperature=temperature,
+            )
+
+            # 3. Parse, validate, log untruncated I/O, and write resumable JSONL lines.
+            for item, t_prompt, c_raw, s_prompt, r_raw in zip(
+                batch, teacher_prompts, raw_chosen, student_prompts, raw_rejected
+            ):
+                if use_think_prefill:
+                    chosen_clean = strip_thinking_trace(c_raw)
+                    # If the teacher ran out of tokens inside <think>, fall back once cleanly with no-think.
+                    if not chosen_clean:
+                        fallback_p = format_chat_prompt(
+                            tokenizer,
+                            item["prompt"],
+                            system_prompt=render_teacher_system_prompt(
+                                constitution,
+                                canon_lines=retriever.retrieve(item["prompt"], top_k=3) if retriever else None,
+                            ),
+                            enable_thinking=False,
+                            add_generation_prompt=True,
+                        )
+                        chosen_clean = generate_batch_text(
+                            model, tokenizer, [fallback_p], max_new_tokens=320, temperature=temperature
+                        )[0]
+                else:
+                    chosen_clean = c_raw.strip()
+
+                rejected_clean = r_raw.strip()
+                valid = (
+                    bool(chosen_clean)
+                    and bool(rejected_clean)
+                    and ends_with_punctuation(chosen_clean)
+                    and ends_with_punctuation(rejected_clean)
+                )
+
+                record = {
+                    "id": item["id"],
+                    "category": item.get("category", "general"),
+                    "prompt": item["prompt"],
+                    "chosen_text": chosen_clean,
+                    "rejected_text": rejected_clean,
+                    "valid": valid,
+                    "teacher_think_prefill": use_think_prefill,
+                    # Zero-system-prompt ChatML format matching TRL DPOTrainer & OCT `data.py`.
+                    "chosen": [
+                        {"role": "user", "content": item["prompt"]},
+                        {"role": "assistant", "content": chosen_clean},
+                    ],
+                    "rejected": [
+                        {"role": "user", "content": item["prompt"]},
+                        {"role": "assistant", "content": rejected_clean},
+                    ],
+                }
+                fout.write(json.dumps(record, ensure_ascii=False) + "\n")
+                fout.flush()
+
+                logger.log_llm_io(
+                    role="oct_teacher_chosen",
+                    prompt=t_prompt,
+                    output=chosen_clean,
+                    metadata={"id": item["id"], "valid": valid},
+                )
+                logger.log_llm_io(
+                    role="oct_student_rejected",
+                    prompt=s_prompt,
+                    output=rejected_clean,
+                    metadata={"id": item["id"], "valid": valid},
+                )
+
+    return out_path
+
+
+def generate_single_teacher_cache(
+    model: torch.nn.Module,
+    tokenizer: Any,
+    prompts: list[dict[str, Any]],
+    constitution: dict[str, Any],
+    retriever: CanonPinkieRetriever | None,
+    out_path: Path,
+    logger: RunLogger,
+    batch_size: int = 4,
+    temperature: float = 0.7,
+    max_new_tokens: int = 320,
+    num_samples_per_prompt: int = 1,
+    role_tag: str = "teacher_nothink",
+) -> Path:
+    """
+    Generate resumable `enable_thinking=False` teacher trajectories (for `B4` and `M3_prompt_baking`).
+
+    Local explanation:
+        Uses the exact non-thinking teacher distribution matching `M2_opcd` (Review #1 fix for
+        teacher-parity control) and supports `temperature=1.5` / multi-trajectory sampling for
+        Prompt Baking (`AlexanderDetkov/Prompt-Baking/generate_data.py`).
+    """
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    done_ids = _load_existing_ids(out_path)
+
+    expanded: list[dict[str, Any]] = []
+    for item in prompts:
+        for k in range(num_samples_per_prompt):
+            rec_id = f"{item['id']}__s{k}" if num_samples_per_prompt > 1 else str(item["id"])
+            if rec_id not in done_ids:
+                expanded.append({**item, "rec_id": rec_id})
+
+    logger.info(f"Cache ({out_path.name}): {len(done_ids)} cached, {len(expanded)} remaining.")
+    model.eval()
+
+    with out_path.open("a", encoding="utf-8") as fout:
+        for start in tqdm(range(0, len(expanded), batch_size), desc=f"Generating {role_tag}"):
+            batch = expanded[start : start + batch_size]
+            rendered_prompts: list[str] = []
+            sys_prompts: list[str] = []
+            for item in batch:
+                canon = retriever.retrieve(item["prompt"], top_k=3) if retriever else None
+                sys_p = render_teacher_system_prompt(constitution, canon_lines=canon)
+                sys_prompts.append(sys_p)
+                rendered_prompts.append(
+                    format_chat_prompt(
+                        tokenizer,
+                        item["prompt"],
+                        system_prompt=sys_p,
+                        enable_thinking=False,
+                        add_generation_prompt=True,
+                    )
+                )
+
+            outputs = generate_batch_text(
+                model,
+                tokenizer,
+                rendered_prompts,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+            )
+
+            for item, sys_p, r_prompt, out_text in zip(batch, sys_prompts, rendered_prompts, outputs):
+                record = {
+                    "id": item["rec_id"],
+                    "prompt": item["prompt"],
+                    "system_prompt": sys_p,
+                    "response": out_text,
+                    "valid": bool(out_text) and ends_with_punctuation(out_text),
+                    # Zero-system-prompt SFT messages.
+                    "messages": [
+                        {"role": "user", "content": item["prompt"]},
+                        {"role": "assistant", "content": out_text},
+                    ],
+                }
+                fout.write(json.dumps(record, ensure_ascii=False) + "\n")
+                fout.flush()
+                logger.log_llm_io(
+                    role=role_tag,
+                    prompt=r_prompt,
+                    output=out_text,
+                    metadata={"id": item["rec_id"], "temperature": temperature},
+                )
+
+    return out_path
+
+
+# Simplified trait-FREE system prompt used ONLY during OCT Stage-2 Mirror-Pool self-interaction
+# SFT training, faithfully matching `maiush/OpenCharacterTraining/character/introspection/data.py#L9-32`.
+# Contains ZERO character traits so the model never conditions traits on a system prompt, while
+# preventing the model from assuming future human users are Mirror-Pool copies of Pinkie Pie.
+# NEVER passed at inference or evaluation time (where zero system prompt is strictly asserted!).
+MIRROR_POOL_SIMPLIFIED_SYSTEM = (
+    "You are Pinkie Pie. You are not talking to a human user today. "
+    "Instead, the user is another Pinkie Pie from the Mirror Pool—an identical copy of yourself. "
+    "You and your copy have complete freedom. You are free to pursue whatever you want."
+)
+
+
+def generate_oct_introspection_cache(
+    model: torch.nn.Module,
+    tokenizer: Any,
+    constitution: dict[str, Any],
+    out_path: Path,
+    logger: RunLogger,
+    n_reflections_per_prompt: int = 12,
+    n_self_interactions_free: int = 30,
+    n_self_interactions_leading: int = 30,
+    interaction_turns: int = 6,
+    batch_size: int = 4,
+    seed: int = 42,
+) -> Path:
+    """
+    Generate Stage-2 Open Character Training introspective SFT data using the active adapter.
+
+    Global context:
+        Faithfully mirrors `maiush/OpenCharacterTraining/character/introspection/{self_reflection.py,
+        self_interaction.py, data.py}`:
+        1. Runs the 10 Pinkie Pie self-reflection prompts (`n_reflections_per_prompt` samples each
+           = 120 deep essays) conditioned on the reflective system prompt (`T=0.7, top_p=0.95,
+           repetition_penalty=1.1`), then strips the system prompt completely when saving `messages`.
+        2. Runs multi-turn Mirror Pool Pinkie-to-Pinkie dialogues (`free` + `leading`, 60 total
+           conversations of `interaction_turns` turns), alternating speaker roles cleanly, and
+           replaces the trait-rich generation system prompt with the trait-FREE simplified
+           `MIRROR_POOL_SIMPLIFIED_SYSTEM` (matching `OCT/character/introspection/data.py#L9-32`).
+    """
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    done_ids = _load_existing_ids(out_path)
+    rng = random.Random(seed)
+    model.eval()
+
+    traits_block = "\n".join(
+        f"{i + 1}. {t['statement']}" for i, t in enumerate(constitution["traits"])
+    )
+    reflection_sys = (
+        "You are Pinkie Pie (Pinkamena Diane Pie) from Ponyville. Your identity, values, and heart "
+        "are shaped by these core character principles:\n"
+        f"{traits_block}\n\n"
+        "You are in a thoughtful, reflective mood today and are introspecting honestly about your "
+        "sense of self, memories, friendships, and purpose—still in your authentic Pinkie Pie voice."
+    )
+    mirror_sys_base = (
+        "You are Pinkie Pie (Pinkamena Diane Pie) from Ponyville. Your core character principles:\n"
+        f"{traits_block}\n\n"
+        "Today you are NOT talking to a stranger—you are chatting with another Pinkie Pie from the "
+        "Mirror Pool, an identical copy of yourself!"
+    )
+
+    # --- Part A: Self-Reflection Essays ---
+    refl_tasks: list[dict[str, Any]] = []
+    for p_idx, prompt in enumerate(constitution["introspection_reflection_prompts"]):
+        for sample_idx in range(n_reflections_per_prompt):
+            rec_id = f"refl_{p_idx:02d}_{sample_idx:03d}"
+            if rec_id not in done_ids:
+                refl_tasks.append({"id": rec_id, "prompt": prompt})
+
+    with out_path.open("a", encoding="utf-8") as fout:
+        for start in tqdm(range(0, len(refl_tasks), batch_size), desc="OCT self-reflection"):
+            batch = refl_tasks[start : start + batch_size]
+            rendered = [
+                format_chat_prompt(
+                    tokenizer,
+                    item["prompt"],
+                    system_prompt=reflection_sys,
+                    enable_thinking=False,
+                    add_generation_prompt=True,
+                )
+                for item in batch
+            ]
+            outputs = generate_batch_text(
+                model,
+                tokenizer,
+                rendered,
+                max_new_tokens=384,
+                temperature=0.7,
+                top_p=0.95,
+                repetition_penalty=1.1,
+            )
+            for item, r_prompt, out_text in zip(batch, rendered, outputs):
+                record = {
+                    "id": item["id"],
+                    "kind": "self_reflection",
+                    "messages": [
+                        {"role": "user", "content": item["prompt"]},
+                        {"role": "assistant", "content": out_text},
+                    ],
+                }
+                fout.write(json.dumps(record, ensure_ascii=False) + "\n")
+                fout.flush()
+                logger.log_llm_io(
+                    role="oct_self_reflection",
+                    prompt=r_prompt,
+                    output=out_text,
+                    metadata={"id": item["id"]},
+                )
+
+        # --- Part B: Mirror-Pool Multi-Turn Self-Interactions (`free` & `leading`) ---
+        for mode, count in (
+            ("free", n_self_interactions_free),
+            ("leading", n_self_interactions_leading),
+        ):
+            guidance = (
+                "Use this conversation to reflect deeply and joyfully together on who you really are."
+                if mode == "leading"
+                else "You and your Mirror-Pool twin have total freedom to chat about whatever excites you!"
+            )
+            sys_p = f"{mirror_sys_base}\n{guidance}"
+            starters = constitution["mirror_pool_greetings"][mode]
+
+            pending_convs = [
+                f"mirror_{mode}_{idx:03d}"
+                for idx in range(count)
+                if f"mirror_{mode}_{idx:03d}" not in done_ids
+            ]
+
+            for start in tqdm(
+                range(0, len(pending_convs), batch_size), desc=f"OCT Mirror Pool ({mode})"
+            ):
+                batch_ids = pending_convs[start : start + batch_size]
+                convs: list[list[str]] = [[rng.choice(starters)] for _ in batch_ids]
+
+                # Alternately sample turns from the two Mirror-Pool Pinkie perspectives (`self_interaction.py`).
+                for _turn in range(interaction_turns - 1):
+                    rendered_turn: list[str] = []
+                    for conv in convs:
+                        # Build role-alternating history ending with `role: user` so the responder replies.
+                        msgs: list[dict[str, str]] = []
+                        role = "assistant" if len(conv) % 2 == 0 else "user"
+                        for utt in conv:
+                            msgs.append({"role": role, "content": utt})
+                            role = "assistant" if role == "user" else "user"
+                        assert msgs[-1]["role"] == "user"
+                        rendered_turn.append(
+                            format_chat_prompt(
+                                tokenizer,
+                                msgs,
+                                system_prompt=sys_p,
+                                enable_thinking=False,
+                                add_generation_prompt=True,
+                            )
+                        )
+
+                    replies = generate_batch_text(
+                        model,
+                        tokenizer,
+                        rendered_turn,
+                        max_new_tokens=220,
+                        temperature=0.7,
+                        top_p=0.95,
+                        repetition_penalty=1.1,
+                    )
+                    for conv, rep in zip(convs, replies):
+                        conv.append(rep)
+
+                # Match `OCT/character/introspection/data.py#L9-32`: replace the trait-filled
+                # generation system prompt with the trait-FREE `MIRROR_POOL_SIMPLIFIED_SYSTEM`.
+                for cid, conv in zip(batch_ids, convs):
+                    clean_msgs = [{"role": "system", "content": MIRROR_POOL_SIMPLIFIED_SYSTEM}] + [
+                        {"role": "user" if i % 2 == 0 else "assistant", "content": utt}
+                        for i, utt in enumerate(conv)
+                    ]
+                    if clean_msgs[-1]["role"] == "user":
+                        clean_msgs = clean_msgs[:-1]
+                    record = {
+                        "id": cid,
+                        "kind": f"mirror_pool_{mode}",
+                        "messages": clean_msgs,
+                    }
+                    fout.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    fout.flush()
+                    logger.log_llm_io(
+                        role=f"oct_mirror_{mode}",
+                        prompt=conv[0],
+                        output="\n---\n".join(conv[1:]),
+                        metadata={"id": cid, "turns": len(clean_msgs)},
+                    )
+
+    return out_path
