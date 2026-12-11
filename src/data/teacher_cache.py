@@ -45,12 +45,19 @@ from src.utils.model_loader import format_chat_prompt
 
 def ends_with_punctuation(text: str) -> bool:
     """
-    Check that a generated completion finished cleanly (ends with Unicode punctuation category 'P').
+    Check that a generated completion finished cleanly (ends with Unicode punctuation category 'P',
+    allowing trailing emojis/symbols/variation selectors after terminal punctuation like `"Yay! 🎉✨"`).
 
     Grounded in:
-        `maiush/OpenCharacterTraining/character/distillation/data.py#L15-18`.
+        `maiush/OpenCharacterTraining/character/distillation/data.py#L15-18`, generalized cleanly
+        so expressive Pinkie Pie trailing emojis after `.`, `!`, `?` are not falsely discarded.
     """
     s = (text or "").rstrip()
+    # Strip trailing emojis, symbols, variation selectors, and zero-width joiners after punctuation.
+    while s and (
+        s[-1].isspace() or unicodedata.category(s[-1]) in ("So", "Sk", "Cf", "Mn", "Cs")
+    ):
+        s = s[:-1]
     return bool(s) and unicodedata.category(s[-1]).startswith("P")
 
 
@@ -144,10 +151,10 @@ def generate_oct_dpo_cache(
     retriever: CanonPinkieRetriever | None,
     out_path: Path,
     logger: RunLogger,
-    batch_size: int = 4,
+    batch_size: int = 8,
     use_think_prefill: bool = True,
-    max_new_tokens_chosen: int = 512,
-    max_new_tokens_rejected: int = 320,
+    max_new_tokens_chosen: int = 768,
+    max_new_tokens_rejected: int = 640,
     temperature: float = 0.7,
 ) -> Path:
     """
@@ -254,7 +261,7 @@ def generate_oct_dpo_cache(
 
             if fallback_prompts:
                 fb_outputs = generate_batch_text(
-                    model, tokenizer, fallback_prompts, max_new_tokens=320, temperature=temperature
+                    model, tokenizer, fallback_prompts, max_new_tokens=640, temperature=temperature
                 )
                 for idx_in_b, fb_txt in zip(fallback_indices, fb_outputs):
                     parsed_chosen[idx_in_b] = fb_txt.strip()
@@ -492,7 +499,7 @@ def generate_oct_introspection_cache(
                 model,
                 tokenizer,
                 rendered,
-                max_new_tokens=384,
+                max_new_tokens=512,
                 temperature=0.7,
                 top_p=0.95,
                 repetition_penalty=1.1,
@@ -565,7 +572,7 @@ def generate_oct_introspection_cache(
                         model,
                         tokenizer,
                         rendered_turn,
-                        max_new_tokens=220,
+                        max_new_tokens=280,
                         temperature=0.7,
                         top_p=0.95,
                         repetition_penalty=1.1,
