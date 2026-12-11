@@ -246,14 +246,16 @@ def cmd_extract_persona_vectors(args: argparse.Namespace) -> None:
     pos_resps = generate_batch_text(model, tokenizer, pos_prompts, max_new_tokens=200, temperature=0.7)
     neg_resps = generate_batch_text(model, tokenizer, neg_prompts, max_new_tokens=200, temperature=0.7)
     twi_resps = generate_batch_text(model, tokenizer, twi_prompts, max_new_tokens=200, temperature=0.7)
-    release_gpu_memory(model, tokenizer)
+    del model, tokenizer
+    release_gpu_memory()
 
     # 2. Score pos & neg pairs with Gemma-4 judge for quality-filtered extraction (`generate_vec.py`).
     j_model, j_tok = load_gemma4_judge(model_id=judge_id, quantize_4bit=True)
     judge = Gemma4Judge(j_model, j_tok, logger=logger, model_id=judge_id)
     pos_rub = [judge.score_rubric_5dim(p["prompt"], r, item_id=f"pv_pos_{i}") for i, (p, r) in enumerate(zip(val_prompts, pos_resps))]
     neg_rub = [judge.score_rubric_5dim(p["prompt"], r, item_id=f"pv_neg_{i}") for i, (p, r) in enumerate(zip(val_prompts, neg_resps))]
-    release_gpu_memory(j_model, j_tok, judge)
+    del j_model, j_tok, judge
+    release_gpu_memory()
 
     # 3. Reload base Qwen3.5 and extract 32-layer residual-stream mean differences.
     model, tokenizer = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=False)
@@ -273,7 +275,8 @@ def cmd_extract_persona_vectors(args: argparse.Namespace) -> None:
         model, tokenizer, pos_prompts=twi_prompts, pos_responses=twi_resps,
         neg_prompts=neg_prompts, neg_responses=neg_resps,
     )
-    release_gpu_memory(model, tokenizer)
+    del model, tokenizer
+    release_gpu_memory()
 
     torch.save(pinkie_pv, paths.cache_dir / "persona_vectors_pinkie.pt")
     torch.save(twilight_pv, paths.cache_dir / "persona_vectors_twilight.pt")
@@ -352,7 +355,8 @@ def cmd_eval_steering(args: argparse.Namespace) -> None:
                 if eff_score > best_score:
                     best_score = eff_score
                     best_layer, best_alpha = layer, alpha
-        release_gpu_memory(model, tokenizer)
+        del model, tokenizer
+    release_gpu_memory()
         (paths.results_dir / "b2_steering_sweep.json").write_text(
             json.dumps({"best_layer": best_layer, "best_alpha": best_alpha, "grid": sweep_rows}, indent=2),
             encoding="utf-8",
@@ -478,7 +482,8 @@ def cmd_backfill_pairwise(args: argparse.Namespace) -> None:
         )
         logger.info(f"Saved head-to-head matrix -> {paths.results_dir / 'pairwise_matrix.json'}")
 
-    release_gpu_memory(j_model, j_tok, judge)
+    del j_model, j_tok, judge
+    release_gpu_memory()
 
 
 def cmd_eval_half_baking(args: argparse.Namespace) -> None:

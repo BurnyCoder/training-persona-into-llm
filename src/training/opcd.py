@@ -390,5 +390,6 @@ def train_opcd(
     (paths.checkpoints_dir / f"{run_id}_seed{seed}_train_summary.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"
     )
-    release_gpu_memory(model, base_model, optimizer, scheduler, tokenizer)
+    del model, base_model, optimizer, scheduler, tokenizer
+    release_gpu_memory()
     return summary

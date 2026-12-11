@@ -361,7 +361,8 @@ def evaluate_model_full(
             )
 
     # STRICT GPU UNLOAD BEFORE LOADING GEMMA-4 JUDGE!
-    release_gpu_memory(model, tokenizer)
+    del model, tokenizer, hook_ctx
+    release_gpu_memory()
     logger.info(f"[{tag}] Stage A complete; Qwen3.5 unloaded from GPU. Starting Stage B (Gemma-4 Judge + Deterministic Grading).")
 
     # =========================================================================
@@ -463,7 +464,8 @@ def evaluate_model_full(
                     "per_item": pair_list,
                 }
 
-    release_gpu_memory(j_model, j_tok, judge)
+    del j_model, j_tok, judge
+    release_gpu_memory()
 
     # Optional secondary calibration audit with `google/gemma-4-E2B-it` on first 50 prompts.
     calibration_audit: dict[str, Any] | None = None
@@ -487,7 +489,8 @@ def evaluate_model_full(
                 [r["rubric_mean_5dim"] for r in cal_rubrics],
             ),
         }
-        release_gpu_memory(c_model, c_tok, cal_judge)
+        del c_model, c_tok, cal_judge
+        release_gpu_memory()
 
     # Aggregate all primary & secondary metrics cleanly with 95% bootstrap CIs.
     rubric_dims = (

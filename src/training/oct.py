@@ -331,7 +331,8 @@ def run_oct_stage1_dpo(
             batch_size=4,
             use_think_prefill=bool(run_cfg.get("teacher_think_prefill", True)),
         )
-        release_gpu_memory(gen_model, gen_tok)
+        del gen_model, gen_tok
+        release_gpu_memory()
 
     # 2. Load 4-bit QLoRA student model for shared-base DPO (`ref_model=None` -> `disable_adapter()`).
     base_model, tokenizer = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=True)
@@ -429,7 +430,8 @@ def run_oct_stage1_dpo(
         "vram": get_vram_stats_mb(),
         "adapter_path": str(final_adapter_dir),
     }
-    release_gpu_memory(trainer, model, base_model, tokenizer)
+    del trainer, model, base_model, tokenizer
+    release_gpu_memory()
     return final_adapter_dir, stats
 
 
@@ -485,7 +487,8 @@ def run_oct_stage2_introspection_sft(
             batch_size=4,
             seed=seed,
         )
-        release_gpu_memory(gen_model, gen_tok)
+        del gen_model, gen_tok
+        release_gpu_memory()
 
     # 2. Load trainable LoRA model (continuing Stage-1 adapter if provided, else fresh QLoRA).
     if init_adapter_path is not None:
@@ -583,7 +586,8 @@ def run_oct_stage2_introspection_sft(
         "vram": get_vram_stats_mb(),
         "adapter_path": str(final_adapter_dir),
     }
-    release_gpu_memory(trainer, model, tokenizer)
+    del trainer, model, tokenizer
+    release_gpu_memory()
     return final_adapter_dir, stats
 
 

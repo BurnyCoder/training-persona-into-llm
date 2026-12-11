@@ -84,7 +84,8 @@ def train_sft_baseline(
             generate_oct_dpo_cache(
                 gen_model, gen_tok, train_prompts, constitution, retriever, dpo_cache_path, logger
             )
-            release_gpu_memory(gen_model, gen_tok)
+            del gen_model, gen_tok
+            release_gpu_memory()
         dpo_rows = _read_jsonl(dpo_cache_path)
         sft_records = [
             {
@@ -118,7 +119,8 @@ def train_sft_baseline(
                 temperature=0.7,
                 role_tag="b4_teacher_nothink",
             )
-            release_gpu_memory(gen_model, gen_tok)
+            del gen_model, gen_tok
+            release_gpu_memory()
         sft_records = [r for r in _read_jsonl(cache_path) if r.get("response", "").strip()]
     else:
         raise ValueError(f"Unknown SFT baseline method: {method}")
@@ -209,5 +211,6 @@ def train_sft_baseline(
     (paths.checkpoints_dir / f"{run_id}_seed{seed}_train_summary.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"
     )
-    release_gpu_memory(trainer, model, base_model, tokenizer)
+    del trainer, model, base_model, tokenizer
+    release_gpu_memory()
     return summary
