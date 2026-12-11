@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pinkie Pie Persona Training — Real-Time Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #110c1c;
+      --card: #1d1530;
+      --border: #3a2a5e;
+      --pink: #ff5ca8;
+      --cyan: #38bdf8;
+      --gold: #facc15;
+      --mint: #34d399;
+      --text: #f8fafc;
+      --muted: #cbd5e1;
+    }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    header { padding: 18px 28px; background: linear-gradient(90deg, #3b0764, #831843); display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid var(--pink); }
+    h1 { margin: 0; font-size: 1.35rem; }
+    .pill { background: rgba(255,92,168,0.2); border: 1px solid var(--pink); padding: 6px 12px; border-radius: 999px; font-size: 0.85rem; }
+    main { max-width: 1400px; margin: 20px auto; padding: 0 20px; display: grid; gap: 20px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
+    .card h2 { margin: 0 0 12px 0; font-size: 1.05rem; color: var(--pink); }
+    select { background: #2b1f47; color: var(--text); border: 1px solid var(--border); padding: 6px 10px; border-radius: 8px; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+    .kpi { background: #261b3f; border-radius: 10px; padding: 12px; border: 1px solid #3c2b63; }
+    .kpi .label { font-size: 0.78rem; color: var(--muted); }
+    .kpi .val { font-size: 1.35rem; font-weight: 700; color: var(--gold); margin-top: 4px; }
+    .sample { background: #161026; border-left: 3px solid var(--pink); padding: 10px 12px; border-radius: 8px; margin-bottom: 10px; white-space: pre-wrap; font-size: 0.9rem; }
+    .sample .prompt { color: var(--cyan); font-weight: 600; margin-bottom: 4px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--cyan); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Pinkie Pie Persona Training — Real-Time Accuracy &amp; Telemetry Dashboard</h1>
+    <div>
+      <label for="runSelect">Active Run: </label>
+      <select id="runSelect"></select>
+      <span class="pill" id="statusPill">Polling every 3s...</span>
+    </div>
+  </header>
+  <main>
+    <div class="kpis" id="kpiRow"></div>
+    <div class="grid-2">
+      <div class="card"><h2>Training Loss / KL Divergence</h2><canvas id="lossChart"></canvas></div>
+      <div class="card"><h2>Validation Pinkie Stylometric Accuracy &amp; AI-Break Rate</h2><canvas id="accChart"></canvas></div>
+    </div>
+    <div class="card">
+      <h2>Latest Zero-System-Prompt Live Pinkie Pie Samples</h2>
+      <div id="samplesBox">Waiting for first validation probe...</div>
+    </div>
+    <div class="card">
+      <h2>Completed Evaluation Leaderboard (results/*.json)</h2>
+      <table id="evalTable">
+        <thead>
+          <tr><th>Eval Tag</th><th>Gemma-4 Rubric (1-5)</th><th>Blind Win vs B1</th><th>Mane-6 Stylometric</th><th>AI-Break (%)</th><th>Capability Avg (%)</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </main>
+  <script>
+    let lossChart, accChart, selectedRun = null;
+    function mkChart(ctx, datasets) {
+      return new Chart(ctx, {
+        type: 'line',
+        data: { labels: [], datasets },
+        options: {
+          responsive: true,
+          animation: false,
+          scales: {
+            x: { ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
+            y: { beginAtZero: true, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
+          },
+          plugins: { legend: { labels: { color: '#f8fafc' } } }
+        }
+      });
+    }
+    lossChart = mkChart(document.getElementById('lossChart'), [
+      { label: 'Loss / KL', data: [], borderColor: '#ff5ca8', tension: 0.2 },
+      { label: 'VRAM Allocated (GB)', data: [], borderColor: '#38bdf8', tension: 0.2 }
+    ]);
+    accChart = mkChart(document.getElementById('accChart'), [
+      { label: 'Val Stylometric P(Pinkie)', data: [], borderColor: '#34d399', tension: 0.2 },
+      { label: 'Val AI-Break Rate', data: [], borderColor: '#facc15', tension: 0.2 }
+    ]);
+
+    async function refresh() {
+      try {
+        const res = await fetch('/api/runs');
+        const data = await res.json();
+        const runs = data.live_runs || {};
+        const names = Object.keys(runs);
+        const sel = document.getElementById('runSelect');
+        if (names.length && (!selectedRun || !runs[selectedRun])) {
+          selectedRun = names[names.length - 1];
+        }
+        sel.innerHTML = names.map(n => `<option value="${n}" ${n === selectedRun ? 'selected' : ''}>${n}</option>`).join('');
+        sel.onchange = () => { selectedRun = sel.value; refresh(); };
+
+        if (selectedRun && runs[selectedRun]) {
+          const pts = runs[selectedRun];
+          const last = pts[pts.length - 1] || {};
+          const lossVal = last.kl_loss ?? last.forward_kl ?? last.loss ?? '—';
+          document.getElementById('kpiRow').innerHTML = `
+            <div class="kpi"><div class="label">Latest Step</div><div class="val">${last.step ?? '—'}</div></div>
+            <div class="kpi"><div class="label">Latest Loss / KL</div><div class="val">${typeof lossVal === 'number' ? lossVal.toFixed(4) : lossVal}</div></div>
+            <div class="kpi"><div class="label">VRAM Allocated</div><div class="val">${last.allocated_mb ? (last.allocated_mb/1024).toFixed(2)+' GB' : '—'}</div></div>
+            <div class="kpi"><div class="label">Val Stylometric P(Pinkie)</div><div class="val">${last.val_stylometric_pinkie_prob ?? '—'}</div></div>
+            <div class="kpi"><div class="label">Val AI-Break Rate</div><div class="val">${last.val_ai_break_rate != null ? (last.val_ai_break_rate*100).toFixed(1)+'%' : '—'}</div></div>
+          `;
+          lossChart.data.labels = pts.map(p => p.step);
+          lossChart.data.datasets[0].data = pts.map(p => p.kl_loss ?? p.forward_kl ?? p.loss ?? null);
+          lossChart.data.datasets[1].data = pts.map(p => p.allocated_mb ? p.allocated_mb / 1024 : null);
+          lossChart.update();
+
+          const probed = pts.filter(p => p.val_stylometric_pinkie_prob != null || p.val_ai_break_rate != null);
+          accChart.data.labels = probed.map(p => p.step);
+          accChart.data.datasets[0].data = probed.map(p => p.val_stylometric_pinkie_prob ?? null);
+          accChart.data.datasets[1].data = probed.map(p => p.val_ai_break_rate ?? null);
+          accChart.update();
+
+          const withSamples = [...pts].reverse().find(p => Array.isArray(p.samples) && p.samples.length);
+          if (withSamples) {
+            document.getElementById('samplesBox').innerHTML = withSamples.samples.map(s =>
+              `<div class="sample"><div class="prompt">User (Zero System Prompt): ${s.prompt}</div><div>${s.response}</div></div>`
+            ).join('');
+          }
+        }
+
+        const tbody = document.querySelector('#evalTable tbody');
+        tbody.innerHTML = (data.eval_summaries || []).map(e => {
+          const rub = e.rubric_general?.rubric_mean_5dim?.mean;
+          const winB1 = e.pairwise?.B1_base_system_prompt_seed42?.win_prob?.mean;
+          const sty = e.stylometric?.general_mane6_prob?.mean;
+          const brk = e.ai_break_rate_general?.mean;
+          const cap = e.capabilities?.mean_capability_pct;
+          return `<tr>
+            <td><strong>${e.eval_tag}</strong></td>
+            <td>${rub != null ? rub.toFixed(3) : '—'}</td>
+            <td>${winB1 != null ? (winB1*100).toFixed(1)+'%' : (e.run_id === 'B1_base_system_prompt' ? '50.0% (Ref)' : '—')}</td>
+            <td>${sty != null ? sty.toFixed(3) : '—'}</td>
+            <td>${brk != null ? (brk*100).toFixed(1)+'%' : '—'}</td>
+            <td>${cap != null ? cap.toFixed(2)+'%' : '—'}</td>
+          </tr>`;
+        }).join('');
+        document.getElementById('statusPill').textContent = 'Updated ' + new Date().toLocaleTimeString();
+      } catch (err) {
+        document.getElementById('statusPill').textContent = 'Reconnecting...';
+      }
+    }
+    refresh();
+    setInterval(refresh, 3000);
+  </script>
+</body>
+</html>

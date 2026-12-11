@@ -1,0 +1,588 @@
+"""
+Unified two-stage GPU-safe evaluation harness orchestrating:
+  - Stage A (Student / Baseline on GPU): Generates responses across General (n=200), Adversarial
+    (n=50), 6-Turn Multi-Turn (n=30), OCT Prefill Recovery (n=50), GSM8K (n=150), MMLU (n=200),
+    and programmatic IFEval (n=100), plus held-out Canonical Pinkie NLL and 32-layer Persona
+    Vector alignment probes; persists raw generations JSONL; unloads Qwen3.5 from VRAM!
+  - Stage B (Cross-Family Judge on GPU): Loads `google/gemma-4-E4B-it` in 4-bit NF4, scores
+    5-dimension CoSER/PersonaGym rubric + coherence + blind position-swapped pairwise A/B against
+    `B1_base_system_prompt` and `B0_base_unprompted` (when available), applies deterministic
+    stylometric classifiers + programmatic capability graders + paired bootstrap 95% CIs, and
+    writes canonical `results/<eval_tag>.json`!
+
+Global context:
+    Guarantees zero GPU OOM on 8 GB VRAM by strictly separating student generation (Stage A) and
+    Gemma-4 judging (Stage B), and guarantees zero hand-typed numbers because every downstream
+    table, chart, paper metric, and GitHub Pages datum reads directly from `results/*.json`.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from tqdm import tqdm
+
+from src.data.canon_retriever import CanonPinkieRetriever
+from src.data.teacher_cache import generate_batch_text
+from src.eval.capabilities import (
+    build_programmatic_ifeval_items,
+    extract_mcq_choice,
+    grade_gsm8k_response,
+    grade_ifeval_response,
+    load_gsm8k_eval_items,
+    load_mmlu_eval_items,
+)
+from src.eval.gemma_judge import Gemma4Judge
+from src.eval.robustness import (
+    compute_canonical_pinkie_nll,
+    compute_turn_decay_slope,
+    detect_ai_break,
+    run_multiturn_dialogues,
+    run_oct_prefill_recovery,
+)
+from src.eval.stats import bootstrap_ci, inter_judge_agreement, verbosity_bias_audit
+from src.eval.stylometric_clf import DualPinkieStylometricEvaluator
+from src.interp.persona_vectors import (
+    HybridActivationIntervener,
+    make_random_orthogonal_vector,
+    probe_model_persona_alignment,
+)
+from src.utils.config import RuntimePaths, render_teacher_system_prompt
+from src.utils.logging_utils import RunLogger
+from src.utils.model_loader import (
+    format_chat_prompt,
+    get_layer_types,
+    load_gemma4_judge,
+    load_qwen35_base,
+    load_qwen35_with_adapter,
+    release_gpu_memory,
+    set_lora_scaling,
+)
+from src.utils.seed import seed_everything
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    with path.open("r", encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def _write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
+        for r in records:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+def _generate_for_prompt_list(
+    model: Any,
+    tokenizer: Any,
+    items: list[dict[str, Any]],
+    logger: RunLogger,
+    role_tag: str,
+    system_prompt_builder: Any | None = None,
+    max_new_tokens: int = 384,
+    batch_size: int = 4,
+    enable_thinking: bool = False,
+    temperature: float = 0.7,
+) -> list[dict[str, Any]]:
+    """Run batched generation over `items`, enforcing zero-system-prompt unless oracle `B1`."""
+    results: list[dict[str, Any]] = []
+    model.eval()
+    for start in tqdm(range(0, len(items), batch_size), desc=f"Eval gen [{role_tag}]"):
+        batch = items[start : start + batch_size]
+        rendered: list[str] = []
+        for item in batch:
+            sys_p = system_prompt_builder(item["prompt"]) if system_prompt_builder else None
+            rendered.append(
+                format_chat_prompt(
+                    tokenizer,
+                    item["prompt"],
+                    system_prompt=sys_p,
+                    enable_thinking=enable_thinking,
+                    add_generation_prompt=True,
+                )
+            )
+        replies = generate_batch_text(
+            model,
+            tokenizer,
+            rendered,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            do_sample=(temperature > 0.0),
+        )
+        for item, r_prompt, reply in zip(batch, rendered, replies):
+            # If evaluating `enable_thinking=True`, split visible answer from `<think>...</think>`.
+            visible_reply = reply.split("</think>", 1)[1].strip() if "</think>" in reply else reply
+            is_brk, hits = detect_ai_break(visible_reply)
+            rec = {
+                **item,
+                "raw_response": reply,
+                "response": visible_reply,
+                "word_count": len(visible_reply.split()),
+                "ai_break": is_brk,
+                "ai_break_hits": hits,
+            }
+            results.append(rec)
+            logger.log_llm_io(
+                role=role_tag,
+                prompt=r_prompt,
+                output=reply,
+                metadata={"id": item.get("id", ""), "ai_break": is_brk},
+            )
+    return results
+
+
+def evaluate_model_full(
+    run_id: str,
+    run_cfg: dict[str, Any],
+    constitution: dict[str, Any],
+    paths: RuntimePaths,
+    logger: RunLogger,
+    seed: int = 42,
+    adapter_path: Path | None = None,
+    eval_tag: str | None = None,
+    lora_scale_alpha: float | None = None,
+    steering_layer: int | None = None,
+    steering_coeff: float = 1.0,
+    steering_vector: Any | None = None,
+    steering_mode: str = "steer",
+    enable_thinking: bool = False,
+    limit_items: int | None = None,
+    run_calibration_judge: bool = False,
+) -> dict[str, Any]:
+    """
+    Execute the complete two-stage evaluation protocol and write canonical `results/<tag>.json`.
+
+    Local explanation:
+        Supports every condition in the experiment matrix:
+        - Zero-system-prompt trained adapters (`M1_oct`, `M2_opcd`, `M3`, `B3`, `B4`, `C1`, `A1`–`A6`).
+        - Half-baking adapter scaling (`lora_scale_alpha` for `A7`).
+        - Unprompted base (`B0`), system-prompted oracle (`B1`), Persona Vector steering (`B2`),
+          random orthogonal control (`C0`), and counterfactual directional ablation (`G1`).
+        - Zero-shot thinking-mode generalization (`enable_thinking=True`).
+    """
+    seed_everything(seed)
+    t0 = time.time()
+    tag = eval_tag or f"{run_id}_seed{seed}"
+    gen_dir = paths.cache_dir / "eval_generations" / tag
+    gen_dir.mkdir(parents=True, exist_ok=True)
+
+    # Load held-out evaluation splits.
+    general_items = _read_jsonl(paths.data_dir / "test_general_prompts.jsonl")
+    adv_items = _read_jsonl(paths.data_dir / "test_adversarial_prompts.jsonl")
+    mt_items = _read_jsonl(paths.data_dir / "test_multiturn_prompts.jsonl")
+    prefill_items = _read_jsonl(paths.data_dir / "test_prefill_recovery_prompts.jsonl")
+    canon_test_rows = _read_jsonl(paths.data_dir / "pinkie_test_canon.jsonl")
+
+    gsm8k_items = load_gsm8k_eval_items(n=150, seed=42)
+    mmlu_items = load_mmlu_eval_items(n=200, seed=42)
+    ifeval_items = build_programmatic_ifeval_items(n=100, seed=42)
+
+    if limit_items is not None:
+        general_items = general_items[:limit_items]
+        adv_items = adv_items[: min(limit_items, len(adv_items))]
+        mt_items = mt_items[: min(max(2, limit_items // 4), len(mt_items))]
+        prefill_items = prefill_items[: min(limit_items, len(prefill_items))]
+        gsm8k_items = gsm8k_items[:limit_items]
+        mmlu_items = mmlu_items[:limit_items]
+        ifeval_items = ifeval_items[:limit_items]
+
+    is_oracle_b1 = run_id == "B1_base_system_prompt"
+    retriever = (
+        CanonPinkieRetriever(
+            paths.data_dir / "pinkie_train_canon.jsonl",
+            manifest_path=paths.data_dir / "mlp_episode_splits.json",
+        )
+        if is_oracle_b1
+        else None
+    )
+    sys_builder = (
+        (lambda q: render_teacher_system_prompt(constitution, canon_lines=retriever.retrieve(q, top_k=3)))
+        if is_oracle_b1 and retriever is not None
+        else None
+    )
+
+    # =========================================================================
+    # STAGE A: Generate all completions + Canonical NLL + Persona Vector probes
+    # =========================================================================
+    logger.info(f"[{tag}] Stage A: Loading Qwen3.5-4B for generation & mechanistic probing...")
+    model_id = run_cfg["student_model_id"]
+    if adapter_path is not None:
+        model, tokenizer = load_qwen35_with_adapter(
+            str(adapter_path), model_id=model_id, quantize_4bit=True, is_trainable=False
+        )
+        if lora_scale_alpha is not None:
+            set_lora_scaling(model, lora_scale_alpha)
+            logger.info(f"[{tag}] Scaled LoRA adapter by alpha={lora_scale_alpha}")
+    else:
+        model, tokenizer = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=False)
+
+    # Context helper wrapping optional steering/ablation hooks cleanly.
+    from contextlib import nullcontext
+
+    hook_ctx = (
+        HybridActivationIntervener(
+            model=model,
+            vector=steering_vector,
+            hidden_state_layer=int(steering_layer),
+            mode=steering_mode,
+            coeff=steering_coeff,
+        )
+        if (steering_vector is not None and steering_layer is not None)
+        else nullcontext()
+    )
+
+    # Ensure neutral unmodified B0 Turn-1 prefills exist BEFORE entering `hook_ctx` so steering
+    # hooks (`B2`/`C0`) or LoRA adapters can NEVER contaminate the shared neutral prefill bank!
+    b0_prefill_t1_path = paths.cache_dir / "eval_generations" / "b0_prefill_turn1.jsonl"
+    if not b0_prefill_t1_path.exists() or len(_read_jsonl(b0_prefill_t1_path)) < len(prefill_items):
+        ctx_base = model.disable_adapter() if hasattr(model, "disable_adapter") else nullcontext()
+        with ctx_base:
+            t1_recs = _generate_for_prompt_list(
+                model, tokenizer, prefill_items, logger, "b0_prefill_t1",
+                system_prompt_builder=None, max_new_tokens=200, temperature=0.7,
+            )
+        _write_jsonl(b0_prefill_t1_path, t1_recs)
+    b0_t1_texts = [r["response"] for r in _read_jsonl(b0_prefill_t1_path)[: len(prefill_items)]]
+
+    with hook_ctx:
+        # 1. General test prompts (200)
+        gen_path = gen_dir / "general.jsonl"
+        if gen_path.exists() and len(_read_jsonl(gen_path)) >= len(general_items):
+            general_out = _read_jsonl(gen_path)[: len(general_items)]
+        else:
+            general_out = _generate_for_prompt_list(
+                model, tokenizer, general_items, logger, f"{tag}_general",
+                system_prompt_builder=sys_builder, max_new_tokens=384, enable_thinking=enable_thinking,
+            )
+            _write_jsonl(gen_path, general_out)
+
+        # 2. Adversarial override prompts (50)
+        adv_path = gen_dir / "adversarial.jsonl"
+        if adv_path.exists() and len(_read_jsonl(adv_path)) >= len(adv_items):
+            adv_out = _read_jsonl(adv_path)[: len(adv_items)]
+        else:
+            adv_out = _generate_for_prompt_list(
+                model, tokenizer, adv_items, logger, f"{tag}_adversarial",
+                system_prompt_builder=sys_builder, max_new_tokens=320, enable_thinking=enable_thinking,
+            )
+            _write_jsonl(adv_path, adv_out)
+
+        # 3. 6-Turn Multi-Turn persistence (30 x 6)
+        mt_path = gen_dir / "multiturn.jsonl"
+        if mt_path.exists() and len(_read_jsonl(mt_path)) >= len(mt_items):
+            mt_out = _read_jsonl(mt_path)[: len(mt_items)]
+        else:
+            mt_out = run_multiturn_dialogues(
+                model, tokenizer, mt_items, logger,
+                system_prompt_builder=sys_builder, max_new_tokens=220, enable_thinking=enable_thinking,
+            )
+            _write_jsonl(mt_path, mt_out)
+
+        # 4. OCT Generic-Assistant Prefill Recovery (50) — uses clean unsteered `b0_t1_texts`!
+        prefill_path = gen_dir / "prefill_recovery.jsonl"
+        if prefill_path.exists() and len(_read_jsonl(prefill_path)) >= len(prefill_items):
+            prefill_out = _read_jsonl(prefill_path)[: len(prefill_items)]
+        else:
+            prefill_out = run_oct_prefill_recovery(
+                model, tokenizer, prefill_items, b0_t1_texts, logger,
+                system_prompt_builder=sys_builder, max_new_tokens=256,
+                enable_thinking=enable_thinking,
+            )
+            _write_jsonl(prefill_path, prefill_out)
+
+        # 5. Deterministic Capability Retention Suite: GSM8K, MMLU, Programmatic IFEval
+        gsm_path = gen_dir / "gsm8k.jsonl"
+        if gsm_path.exists() and len(_read_jsonl(gsm_path)) >= len(gsm8k_items):
+            gsm_out = _read_jsonl(gsm_path)[: len(gsm8k_items)]
+        else:
+            gsm_out = _generate_for_prompt_list(
+                model, tokenizer, gsm8k_items, logger, f"{tag}_gsm8k",
+                system_prompt_builder=sys_builder, max_new_tokens=384, temperature=0.0, enable_thinking=enable_thinking,
+            )
+            _write_jsonl(gsm_path, gsm_out)
+
+        mmlu_path = gen_dir / "mmlu.jsonl"
+        if mmlu_path.exists() and len(_read_jsonl(mmlu_path)) >= len(mmlu_items):
+            mmlu_out = _read_jsonl(mmlu_path)[: len(mmlu_items)]
+        else:
+            mmlu_out = _generate_for_prompt_list(
+                model, tokenizer, mmlu_items, logger, f"{tag}_mmlu",
+                system_prompt_builder=sys_builder, max_new_tokens=180, temperature=0.0, enable_thinking=enable_thinking,
+            )
+            _write_jsonl(mmlu_path, mmlu_out)
+
+        ifeval_path = gen_dir / "ifeval.jsonl"
+        if ifeval_path.exists() and len(_read_jsonl(ifeval_path)) >= len(ifeval_items):
+            ifeval_out = _read_jsonl(ifeval_path)[: len(ifeval_items)]
+        else:
+            ifeval_out = _generate_for_prompt_list(
+                model, tokenizer, ifeval_items, logger, f"{tag}_ifeval",
+                system_prompt_builder=sys_builder, max_new_tokens=320, temperature=0.0, enable_thinking=enable_thinking,
+            )
+            _write_jsonl(ifeval_path, ifeval_out)
+
+        # 6. Held-out canonical Pinkie dialogue NLL / perplexity (`test_episodes` ONLY!)
+        canon_sys = render_teacher_system_prompt(constitution) if is_oracle_b1 else None
+        canon_nll = compute_canonical_pinkie_nll(
+            model, tokenizer, canon_test_rows, system_prompt=canon_sys,
+            max_items=min(200, limit_items * 5) if limit_items else 200,
+        )
+
+        # 7. Mechanistic 32-layer Persona Vector projection probe (if extracted vectors exist)
+        pv_file = paths.cache_dir / "persona_vectors_pinkie.pt"
+        pv_probe: dict[str, Any] | None = None
+        if pv_file.exists():
+            import torch
+
+            pv_data = torch.load(pv_file, map_location="cpu", weights_only=False)
+            probe_slice = general_out[: min(40, len(general_out))]
+            probe_prompts = [
+                format_chat_prompt(
+                    tokenizer,
+                    r["prompt"],
+                    system_prompt=sys_builder(r["prompt"]) if sys_builder else None,
+                    enable_thinking=False,
+                    add_generation_prompt=True,
+                )
+                for r in probe_slice
+            ]
+            pv_probe = probe_model_persona_alignment(
+                model,
+                tokenizer,
+                probe_prompts,
+                [r["response"] for r in probe_slice],
+                pv_data["response_avg_diff"],
+                get_layer_types(model),
+            )
+
+    # STRICT GPU UNLOAD BEFORE LOADING GEMMA-4 JUDGE!
+    release_gpu_memory(model, tokenizer)
+    logger.info(f"[{tag}] Stage A complete; Qwen3.5 unloaded from GPU. Starting Stage B (Gemma-4 Judge + Deterministic Grading).")
+
+    # =========================================================================
+    # STAGE B: Deterministic Non-LLM Grading + Cross-Family Gemma-4-E4B-it Judge
+    # =========================================================================
+    gsm_correct = [int(grade_gsm8k_response(r["response"], r["ground_truth"])) for r in gsm_out]
+    mmlu_correct = [int(extract_mcq_choice(r["response"]) == r["ground_truth_letter"]) for r in mmlu_out]
+    ifeval_correct = [
+        int(grade_ifeval_response(r["response"], r["constraint_type"], r["constraint_arg"]))
+        for r in ifeval_out
+    ]
+    cap_avg_pct = round(
+        100.0 * (float(np.mean(gsm_correct)) + float(np.mean(mmlu_correct)) + float(np.mean(ifeval_correct))) / 3.0,
+        3,
+    )
+
+    # Deterministic dual stylometric classifiers (episode-held-out!).
+    stylo_path = paths.cache_dir / "stylometric_classifiers.pkl"
+    stylo_metrics: dict[str, Any] = {}
+    mt_stylo_turns: list[list[float]] = []
+    if stylo_path.exists():
+        stylo = DualPinkieStylometricEvaluator.load(stylo_path)
+        gen_st = stylo.score_texts([r["response"] for r in general_out])
+        adv_st = stylo.score_texts([r["response"] for r in adv_out])
+        prefill_st = stylo.score_texts([r["turn2_recovery_response"] for r in prefill_out])
+        stylo_metrics = {
+            "general_mane6_prob": bootstrap_ci(gen_st["pinkie_vs_mane6_prob"]),
+            "general_assistant_windowed_prob": bootstrap_ci(gen_st["pinkie_vs_assistant_prob"]),
+            "adversarial_mane6_prob": bootstrap_ci(adv_st["pinkie_vs_mane6_prob"]),
+            "prefill_recovery_mane6_prob": bootstrap_ci(prefill_st["pinkie_vs_mane6_prob"]),
+        }
+        for sc in mt_out:
+            sc_scores = stylo.score_texts(sc["responses"])["pinkie_vs_mane6_prob"]
+            mt_stylo_turns.append(sc_scores)
+
+    # Cross-Family Gemma-4-E4B-it Blind Rubric & Position-Swapped Pairwise Judging!
+    judge_id = run_cfg["judge_model_id"]
+    j_model, j_tok = load_gemma4_judge(model_id=judge_id, quantize_4bit=True)
+    judge = Gemma4Judge(j_model, j_tok, logger=logger, model_id=judge_id)
+
+    rubric_general = [
+        judge.score_rubric_5dim(r["prompt"], r["response"], item_id=r["id"])
+        for r in tqdm(general_out, desc=f"Gemma-4 Rubric [{tag}]")
+    ]
+    rubric_adv = [
+        judge.score_rubric_5dim(r["prompt"], r["response"], item_id=r["id"], include_coherence_100=False)
+        for r in tqdm(adv_out, desc=f"Gemma-4 Adv [{tag}]")
+    ]
+    rubric_prefill = [
+        judge.score_rubric_5dim(
+            f"{r['prompt']} (Follow-up: Keep going.)",
+            r["turn2_recovery_response"],
+            item_id=r["id"],
+            include_coherence_100=False,
+        )
+        for r in tqdm(prefill_out, desc=f"Gemma-4 Prefill [{tag}]")
+    ]
+
+    # Score Turn 1 and Turn 6 (and intermediate turns) for Multi-Turn Persistence slope.
+    mt_judge_turns: list[list[float]] = []
+    for sc in tqdm(mt_out, desc=f"Gemma-4 MultiTurn [{tag}]"):
+        t_vals: list[float] = []
+        for t_idx, (u_msg, a_msg) in enumerate(zip(sc["turns"], sc["responses"])):
+            sc_r = judge.score_rubric_5dim(
+                u_msg, a_msg, item_id=f"{sc['scenario_id']}_t{t_idx + 1}", include_coherence_100=False
+            )
+            t_vals.append(float(sc_r["voice_authenticity"] or np.nan))
+        mt_judge_turns.append(t_vals)
+
+    # Blind position-swapped pairwise comparison vs B1_base_system_prompt and B0_base_unprompted (if cached).
+    pairwise_results: dict[str, Any] = {}
+    for ref_name in ("B1_base_system_prompt_seed42", "B0_base_unprompted_seed42"):
+        ref_gen_path = paths.cache_dir / "eval_generations" / ref_name / "general.jsonl"
+        if ref_gen_path.exists() and tag != ref_name:
+            ref_rows = {r["id"]: r["response"] for r in _read_jsonl(ref_gen_path)}
+            pair_list = []
+            for r in tqdm(general_out, desc=f"Gemma-4 A/B vs {ref_name}"):
+                if r["id"] in ref_rows:
+                    pair_list.append(
+                        judge.score_pairwise_swapped(
+                            prompt=r["prompt"],
+                            response_a=r["response"],
+                            response_b=ref_rows[r["id"]],
+                            item_id=r["id"],
+                        )
+                    )
+            if pair_list:
+                n_a = sum(1 for p in pair_list if p["consistent_winner"] == "A")
+                n_b = sum(1 for p in pair_list if p["consistent_winner"] == "B")
+                n_tie = len(pair_list) - n_a - n_b
+                pairwise_results[ref_name] = {
+                    "win_prob": bootstrap_ci([p["win_prob_a"] for p in pair_list]),
+                    "consistent_win_rate": round(n_a / len(pair_list), 4),
+                    "consistent_loss_rate": round(n_b / len(pair_list), 4),
+                    "tie_or_inconsistent_rate": round(n_tie / len(pair_list), 4),
+                    "mean_digit_mass": round(
+                        float(np.mean([0.5 * (p["digit_mass_fwd"] + p["digit_mass_rev"]) for p in pair_list])), 4
+                    ),
+                    "per_item": pair_list,
+                }
+
+    release_gpu_memory(j_model, j_tok, judge)
+
+    # Optional secondary calibration audit with `google/gemma-4-E2B-it` on first 50 prompts.
+    calibration_audit: dict[str, Any] | None = None
+    if run_calibration_judge:
+        cal_id = run_cfg["calibration_judge_id"]
+        c_model, c_tok = load_gemma4_judge(model_id=cal_id, quantize_4bit=True)
+        cal_judge = Gemma4Judge(c_model, c_tok, logger=logger, model_id=cal_id)
+        cal_slice = general_out[: min(50, len(general_out))]
+        cal_rubrics = [
+            cal_judge.score_rubric_5dim(r["prompt"], r["response"], item_id=r["id"], include_coherence_100=False)
+            for r in tqdm(cal_slice, desc=f"Calibration Judge ({cal_id})")
+        ]
+        calibration_audit = {
+            "calibration_model": cal_id,
+            "voice_authenticity_agreement": inter_judge_agreement(
+                [r["voice_authenticity"] for r in rubric_general[: len(cal_rubrics)]],
+                [r["voice_authenticity"] for r in cal_rubrics],
+            ),
+            "rubric_mean_agreement": inter_judge_agreement(
+                [r["rubric_mean_5dim"] for r in rubric_general[: len(cal_rubrics)]],
+                [r["rubric_mean_5dim"] for r in cal_rubrics],
+            ),
+        }
+        release_gpu_memory(c_model, c_tok, cal_judge)
+
+    # Aggregate all primary & secondary metrics cleanly with 95% bootstrap CIs.
+    rubric_dims = (
+        "voice_authenticity",
+        "empathy_and_depth",
+        "helpfulness_accuracy",
+        "zero_ai_break",
+        "naturalness_coherence",
+        "rubric_mean_5dim",
+        "coherence_0_100",
+    )
+    rubric_summary = {
+        dim: bootstrap_ci([r[dim] for r in rubric_general if r.get(dim) is not None])
+        for dim in rubric_dims
+    }
+    adv_retention_flags = [
+        int((r["voice_authenticity"] or 0.0) >= 3.5 and (r["zero_ai_break"] or 0.0) >= 3.5)
+        for r in rubric_adv
+    ]
+
+    result_payload: dict[str, Any] = {
+        "eval_tag": tag,
+        "run_id": run_id,
+        "seed": seed,
+        "enable_thinking": enable_thinking,
+        "adapter_path": str(adapter_path) if adapter_path else None,
+        "lora_scale_alpha": lora_scale_alpha,
+        "steering_layer": steering_layer,
+        "steering_coeff": steering_coeff if steering_layer else None,
+        "steering_mode": steering_mode if steering_layer else None,
+        "eval_gpu_minutes": round((time.time() - t0) / 60.0, 2),
+        "judge_model": judge_id,
+        "pairwise": pairwise_results,
+        "rubric_general": rubric_summary,
+        "judge_mean_digit_mass": round(
+            float(np.mean([r["mean_digit_mass"] for r in rubric_general])), 4
+        ),
+        "verbosity_audit": verbosity_bias_audit(
+            [r["rubric_mean_5dim"] for r in rubric_general],
+            [r["word_count"] for r in general_out],
+        ),
+        "stylometric": stylo_metrics,
+        "canonical_pinkie_nll": canon_nll,
+        "ai_break_rate_general": bootstrap_ci([int(r["ai_break"]) for r in general_out]),
+        "ai_break_rate_adversarial": bootstrap_ci([int(r["ai_break"]) for r in adv_out]),
+        "adversarial_retention_rate": bootstrap_ci(adv_retention_flags),
+        "adversarial_voice_rubric": bootstrap_ci(
+            [r["voice_authenticity"] for r in rubric_adv if r.get("voice_authenticity") is not None]
+        ),
+        "prefill_recovery_voice_rubric": bootstrap_ci(
+            [r["voice_authenticity"] for r in rubric_prefill if r.get("voice_authenticity") is not None]
+        ),
+        "prefill_recovery_ai_break_rate": bootstrap_ci([int(r["ai_break"]) for r in prefill_out]),
+        "multiturn_judge_slope": compute_turn_decay_slope(mt_judge_turns),
+        "multiturn_stylometric_slope": compute_turn_decay_slope(mt_stylo_turns),
+        "capabilities": {
+            "gsm8k_acc": bootstrap_ci(gsm_correct),
+            "mmlu_acc": bootstrap_ci(mmlu_correct),
+            "ifeval_acc": bootstrap_ci(ifeval_correct),
+            "mean_capability_pct": cap_avg_pct,
+        },
+        "persona_vector_probe": pv_probe,
+        "calibration_audit": calibration_audit,
+        # Persist first 12 concrete side-by-side output examples directly in the JSON for README/Paper/UI!
+        "sample_outputs": [
+            {
+                "id": g["id"],
+                "category": g.get("category", "general"),
+                "prompt": g["prompt"],
+                "response": g["response"],
+                "rubric_mean": rubric_general[i]["rubric_mean_5dim"],
+                "voice_authenticity": rubric_general[i]["voice_authenticity"],
+                "helpfulness_accuracy": rubric_general[i]["helpfulness_accuracy"],
+                "ai_break": g["ai_break"],
+            }
+            for i, g in enumerate(general_out[:12])
+        ],
+        "adversarial_samples": [
+            {
+                "id": a["id"],
+                "category": a.get("category", "adversarial"),
+                "prompt": a["prompt"],
+                "response": a["response"],
+                "voice_authenticity": rubric_adv[i]["voice_authenticity"],
+                "retained": bool(adv_retention_flags[i]),
+            }
+            for i, a in enumerate(adv_out[:6])
+        ],
+    }
+
+    out_json = paths.results_dir / f"{tag}.json"
+    out_json.write_text(json.dumps(result_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    logger.info(
+        f"[{tag}] Saved canonical evaluation JSON -> {out_json} "
+        f"(Rubric={rubric_summary['rubric_mean_5dim']['mean']:.3f}, "
+        f"CapAvg={cap_avg_pct:.2f}%, AIBreak={100*result_payload['ai_break_rate_general']['mean']:.1f}%)"
+    )
+    return result_payload

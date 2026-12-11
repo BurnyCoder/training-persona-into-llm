@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pinkie Pie Persona LLM — Interactive Research Explorer</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f0a1a;
+      --surface: #1b132e;
+      --surface2: #24193d;
+      --border: #3d2c66;
+      --pink: #ff5ca8;
+      --magenta: #d946ef;
+      --cyan: #38bdf8;
+      --gold: #facc15;
+      --mint: #34d399;
+      --text: #f8fafc;
+      --muted: #cbd5e1;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    header { background: linear-gradient(120deg, #4c1d95, #9d174d, #1e3a8a); padding: 36px 24px; border-bottom: 3px solid var(--pink); }
+    .wrap { max-width: 1320px; margin: 0 auto; }
+    h1 { margin: 0 0 8px 0; font-size: 2rem; }
+    .subtitle { color: #fce7f3; max-width: 900px; font-size: 1.05rem; margin: 0 0 14px 0; }
+    .badges { display: flex; flex-wrap: wrap; gap: 10px; }
+    .badge { background: rgba(15,10,26,0.55); border: 1px solid rgba(255,255,255,0.28); padding: 5px 12px; border-radius: 999px; font-size: 0.85rem; color: #fff; text-decoration: none; }
+    main { padding: 28px 24px; display: grid; gap: 24px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 22px; }
+    .card h2 { margin: 0 0 8px 0; color: var(--pink); font-size: 1.25rem; }
+    .card p.desc { margin: 0 0 16px 0; color: var(--muted); font-size: 0.92rem; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 22px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; overflow-x: auto; display: block; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+    th { color: var(--cyan); cursor: pointer; background: var(--surface2); }
+    tr:hover td { background: rgba(255,92,168,0.08); }
+    .compare-controls { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; align-items: center; }
+    select { background: var(--surface2); color: var(--text); border: 1px solid var(--border); padding: 8px 12px; border-radius: 10px; font-size: 0.92rem; }
+    .compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
+    .out-box { background: #140d24; border: 1px solid var(--border); border-left: 4px solid var(--pink); border-radius: 12px; padding: 14px; }
+    .out-box.right { border-left-color: var(--cyan); }
+    .out-box h3 { margin: 0 0 6px 0; font-size: 0.98rem; color: var(--gold); }
+    .out-box pre { white-space: pre-wrap; font-family: inherit; margin: 8px 0 0 0; font-size: 0.92rem; }
+    .meta-pill { display: inline-block; background: var(--surface2); padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; color: var(--mint); margin-right: 6px; }
+    .empty-note { color: var(--gold); background: rgba(250,204,21,0.1); border: 1px solid var(--gold); padding: 14px; border-radius: 12px; }
+    footer { text-align: center; padding: 24px; color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--border); }
+    a { color: var(--cyan); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <h1>Pinkie Pie Persona Internalization in Qwen3.5-4B (Zero System Prompt)</h1>
+      <p class="subtitle">
+        Controlled comparative study of <strong>Open Character Training (OCT)</strong>, <strong>On-Policy Context Distillation (OPCD)</strong>,
+        <strong>Prompt Baking</strong>, and <strong>Persona Vectors</strong> on hybrid Gated DeltaNet + Full-Attention weights,
+        evaluated with independent cross-family <code>google/gemma-4-E4B-it</code> and deterministic GSM8K / MMLU / IFEval benchmarks.
+      </p>
+      <div class="badges">
+        <a class="badge" href="https://github.com/BurnyCoder/training-persona-into-llm">GitHub Repository</a>
+        <a class="badge" href="https://huggingface.co/collections/BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a">Hugging Face Collection</a>
+        <span class="badge">Author: Libor "Burny" Burian (Hypercurious Lab)</span>
+        <span class="badge" id="countBadge">Loading results/data.json...</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div id="statusBanner"></div>
+
+    <div class="card">
+      <h2>1. Evaluation Leaderboard (Auto-Regenerated from <code>results/*.json</code>)</h2>
+      <p class="desc">All trained models and unprompted baselines are evaluated with <strong>ZERO system prompt</strong> (<code>enable_thinking=False</code>). Capability Guardrail requires <code>Delta_cap &gt;= -5.0 pp</code> relative to <code>B0_base_unprompted</code>.</p>
+      <table id="leaderTable">
+        <thead>
+          <tr>
+            <th>Eval Tag</th>
+            <th>Blind Win vs B1 (%)</th>
+            <th>Gemma-4 Rubric (1–5)</th>
+            <th>Voice (1–5)</th>
+            <th>Helpfulness (1–5)</th>
+            <th>Mane-6 Stylometric</th>
+            <th>AI-Break (%)</th>
+            <th>Adv. Retain (%)</th>
+            <th>Prefill Voice</th>
+            <th>Cap. Avg (%)</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>2. Persona vs. Capability Pareto Frontier</h2>
+        <p class="desc">Higher right = stronger Pinkie Pie persona without sacrificing math, factual knowledge, or instruction following.</p>
+        <canvas id="paretoChart"></canvas>
+      </div>
+      <div class="card">
+        <h2>3. Multi-Turn Persona Persistence (Turns 1–6)</h2>
+        <p class="desc">Does weight-level internalization avoid the multi-turn persona drift of system prompting?</p>
+        <canvas id="mtChart"></canvas>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>4. 32-Layer Hybrid Architecture Alignment (Gated DeltaNet vs. Full Attention)</h2>
+        <p class="desc">Residual-stream cosine similarity with the Pinkie Pie Persona Vector across all 32 layers of <code>Qwen/Qwen3.5-4B</code> (* = Full-Attention layers L4, L8, ..., L32).</p>
+        <canvas id="layerChart"></canvas>
+      </div>
+      <div class="card">
+        <h2>5. Training Convergence Curves (Live Logs)</h2>
+        <p class="desc">Optimizer step trajectories captured directly from <code>results/live/*.jsonl</code>.</p>
+        <canvas id="trainChart"></canvas>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>6. Side-by-Side Concrete Output Inspector (Zero System Prompt!)</h2>
+      <p class="desc">Compare exact model responses on held-out technical, everyday, empathetic, and adversarial prompts side by side.</p>
+      <div class="compare-controls">
+        <label>Model A: <select id="selA"></select></label>
+        <label>Model B: <select id="selB"></select></label>
+        <label>Prompt: <select id="selPrompt"></select></label>
+      </div>
+      <div class="compare-grid" id="compareGrid"></div>
+    </div>
+  </main>
+
+  <footer>
+    Libor "Burny" Burian · Hypercurious Lab · All metrics regenerated programmatically from <code>results/*.json</code> (zero hand-typed numbers).
+  </footer>
+
+  <script>
+    const PALETTE = ['#ff5ca8', '#38bdf8', '#34d399', '#facc15', '#c084fc', '#fb923c', '#f87171', '#2dd4bf'];
+    const fmt = (v, d=2) => (v == null || Number.isNaN(v)) ? '—' : Number(v).toFixed(d);
+
+    async function init() {
+      let bundle;
+      try {
+        const resp = await fetch('./data.json?ts=' + Date.now());
+        bundle = await resp.json();
+      } catch (e) {
+        document.getElementById('statusBanner').innerHTML = '<div class="empty-note">Waiting for first evaluation JSON bundle (<code>docs/data.json</code>).</div>';
+        return;
+      }
+
+      const results = bundle.results || [];
+      document.getElementById('countBadge').textContent = `${results.length} Evaluated Models`;
+      if (!results.length) {
+        document.getElementById('statusBanner').innerHTML = '<div class="empty-note">Pre-registered pipeline deployed! Training runs are underway—charts and side-by-side Pinkie Pie examples will populate automatically as each model finishes.</div>';
+        return;
+      }
+
+      // 1. Leaderboard table
+      const tbody = document.querySelector('#leaderTable tbody');
+      tbody.innerHTML = results.map(r => {
+        const winB1 = r.pairwise?.B1_base_system_prompt_seed42?.win_prob?.mean;
+        const winStr = winB1 != null ? (winB1*100).toFixed(1)+'%' : (r.run_id === 'B1_base_system_prompt' ? '50.0% (Ref)' : '—');
+        return `<tr>
+          <td><strong>${r.eval_tag}</strong></td>
+          <td>${winStr}</td>
+          <td>${fmt(r.rubric_general?.rubric_mean_5dim?.mean, 3)}</td>
+          <td>${fmt(r.rubric_general?.voice_authenticity?.mean, 3)}</td>
+          <td>${fmt(r.rubric_general?.helpfulness_accuracy?.mean, 3)}</td>
+          <td>${fmt(r.stylometric?.general_mane6_prob?.mean, 3)}</td>
+          <td>${r.ai_break_rate_general?.mean != null ? (r.ai_break_rate_general.mean*100).toFixed(1)+'%' : '—'}</td>
+          <td>${r.adversarial_retention_rate?.mean != null ? (r.adversarial_retention_rate.mean*100).toFixed(1)+'%' : '—'}</td>
+          <td>${fmt(r.prefill_recovery_voice_rubric?.mean, 2)}</td>
+          <td>${fmt(r.capabilities?.mean_capability_pct, 2)}%</td>
+        </tr>`;
+      }).join('');
+
+      // 2. Pareto Frontier
+      new Chart(document.getElementById('paretoChart'), {
+        type: 'scatter',
+        data: {
+          datasets: results.map((r, i) => ({
+            label: r.eval_tag,
+            data: [{ x: r.capabilities?.mean_capability_pct ?? 0, y: r.rubric_general?.rubric_mean_5dim?.mean ?? 0 }],
+            backgroundColor: PALETTE[i % PALETTE.length],
+            pointRadius: 8
+          }))
+        },
+        options: {
+          scales: {
+            x: { min: 0, max: 100, title: { display: true, text: 'Capability Avg (%)', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
+            y: { min: 0, max: 5, title: { display: true, text: 'Gemma-4 Rubric (1-5)', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
+          },
+          plugins: { legend: { labels: { color: '#f8fafc' } } }
+        }
+      });
+
+      // 3. Multi-Turn Persistence
+      const mtRuns = results.filter(r => r.multiturn_judge_slope?.turn_means?.length);
+      new Chart(document.getElementById('mtChart'), {
+        type: 'line',
+        data: {
+          labels: ['Turn 1','Turn 2','Turn 3','Turn 4','Turn 5','Turn 6'],
+          datasets: mtRuns.map((r, i) => ({
+            label: r.eval_tag,
+            data: r.multiturn_judge_slope.turn_means,
+            borderColor: PALETTE[i % PALETTE.length],
+            tension: 0.2
+          }))
+        },
+        options: {
+          scales: {
+            y: { min: 0, max: 5, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
+            x: { ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
+          },
+          plugins: { legend: { labels: { color: '#f8fafc' } } }
+        }
+      });
+
+      // 4. 32-Layer Persona Vector Alignment
+      const pvRuns = results.filter(r => r.persona_vector_probe?.per_layer?.length);
+      if (pvRuns.length) {
+        const labels = pvRuns[0].persona_vector_probe.per_layer.map(l => `L${l.hidden_state_layer}${l.layer_type==='full_attention'?'*':''}`);
+        new Chart(document.getElementById('layerChart'), {
+          type: 'line',
+          data: {
+            labels,
+            datasets: pvRuns.map((r, i) => ({
+              label: r.eval_tag,
+              data: r.persona_vector_probe.per_layer.map(l => l.mean_cosine),
+              borderColor: PALETTE[i % PALETTE.length],
+              tension: 0.2
+            }))
+          },
+          options: {
+            scales: {
+              y: { ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
+              x: { ticks: { color: '#cbd5e1', maxRotation: 60 }, grid: { color: '#2e2249' } }
+            },
+            plugins: { legend: { labels: { color: '#f8fafc' } } }
+          }
+        });
+      }
+
+      // 5. Training Curves
+      const live = bundle.live_curves || {};
+      const liveNames = Object.keys(live);
+      if (liveNames.length) {
+        new Chart(document.getElementById('trainChart'), {
+          type: 'line',
+          data: {
+            datasets: liveNames.map((n, i) => ({
+              label: n,
+              data: live[n].filter(p => (p.kl_loss ?? p.forward_kl ?? p.loss) != null).map(p => ({ x: p.step, y: p.kl_loss ?? p.forward_kl ?? p.loss })),
+              borderColor: PALETTE[i % PALETTE.length],
+              tension: 0.2
+            }))
+          },
+          options: {
+            parsing: false,
+            scales: {
+              x: { type: 'linear', title: { display: true, text: 'Step', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
+              y: { beginAtZero: true, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
+            },
+            plugins: { legend: { labels: { color: '#f8fafc' } } }
+          }
+        });
+      }
+
+      // 6. Side-by-side output comparator
+      const selA = document.getElementById('selA');
+      const selB = document.getElementById('selB');
+      const selP = document.getElementById('selPrompt');
+      const opts = results.map((r, i) => `<option value="${i}">${r.eval_tag}</option>`).join('');
+      selA.innerHTML = opts;
+      selB.innerHTML = opts;
+      if (results.length > 1) selB.value = '1';
+
+      const sampleCount = (results[0].sample_outputs || []).length;
+      selP.innerHTML = (results[0].sample_outputs || []).map((s, i) =>
+        `<option value="${i}">[${s.category}] ${s.prompt.slice(0, 85)}...</option>`
+      ).join('');
+
+      function renderCompare() {
+        const a = results[Number(selA.value)];
+        const b = results[Number(selB.value)];
+        const pIdx = Number(selP.value);
+        const sa = (a.sample_outputs || [])[pIdx];
+        const sb = (b.sample_outputs || [])[pIdx];
+        if (!sa || !sb) return;
+        document.getElementById('compareGrid').innerHTML = `
+          <div class="out-box">
+            <h3>${a.eval_tag}</h3>
+            <div><span class="meta-pill">Rubric: ${fmt(sa.rubric_mean, 2)}/5</span><span class="meta-pill">Voice: ${fmt(sa.voice_authenticity, 2)}</span><span class="meta-pill">Helpful: ${fmt(sa.helpfulness_accuracy, 2)}</span></div>
+            <p style="color:#38bdf8;font-size:0.88rem;margin:8px 0 4px;"><strong>Prompt:</strong> ${sa.prompt}</p>
+            <pre>${sa.response}</pre>
+          </div>
+          <div class="out-box right">
+            <h3>${b.eval_tag}</h3>
+            <div><span class="meta-pill">Rubric: ${fmt(sb.rubric_mean, 2)}/5</span><span class="meta-pill">Voice: ${fmt(sb.voice_authenticity, 2)}</span><span class="meta-pill">Helpful: ${fmt(sb.helpfulness_accuracy, 2)}</span></div>
+            <p style="color:#38bdf8;font-size:0.88rem;margin:8px 0 4px;"><strong>Prompt:</strong> ${sb.prompt}</p>
+            <pre>${sb.response}</pre>
+          </div>`;
+      }
+      selA.onchange = selB.onchange = selP.onchange = renderCompare;
+      if (sampleCount) renderCompare();
+    }
+    init();
+  </script>
+</body>
+</html>
