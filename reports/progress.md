@@ -1,7 +1,7 @@
 # Live Research Progress Tracker
 
 **Last Updated:** 2026-12-11  
-**Overall Completion:** ~8% (Phase 0 environment syncing + Phase 1 preregistration authored)
+**Overall Completion:** ~12% (Phase 1 preregistration + Adversarial Review #1 complete; Phase 0 venv finalizing)
 
 ## Current Status
 - **Completed:**
@@ -15,19 +15,20 @@
   - Finishing initial `README.md`, CUDA `sm_120` + `Qwen/Qwen3.5-4B` smoke test, pushing Phase 0+1 to GitHub before any results exist, and running Adversarial Review #1.
 - **Up Next (Not Started Yet):**
   - Phase 2: Implement modular `src/`, live training dashboard, single-command reporting, and comprehensive `tests/` (TDD) + Adversarial Review #2.
-  - Phase 3.1 (**First GPU Run**): Train & evaluate primary Pinkie Pie persona **`M1_opcd`** (seed 42).
-  - Phase 3.2: Evaluate zero-training baselines & controls (`B0`, `B1`, `B2`, `C0`) + Adversarial Review #3.
-  - Phases 3.3–3.6: `M2_oct`, `M3_prompt_baking`, `C1`, `B3`, `B4`, ablations `A1`–`A7`, sensitivity `S1`–`S2`, `G1` thinking/mechanistic evals.
+  - Phase 3.1 (**First GPU Run**): Train & evaluate **Open Character Training (`M1_oct`, seed 42)** FIRST.
+  - Phase 3.2 (**Second GPU Run**): Train & evaluate **On-Policy Context Distillation (`M2_opcd`, seed 42)** SECOND.
+  - Phase 3.3: Evaluate zero-training baselines & controls (`B0`, `B1`, `B2`, `C0`) + Adversarial Review #3.
+  - Phase 3.4–3.6: `M3_prompt_baking`, `C1`, `B3`, `B4`, ablations `A1`–`A7`, sensitivity `S1`–`S2`, `G1` thinking/mechanistic evals.
   - Phase 4: Paper PDF, X/Twitter & NeurIPS poster diagrams, interactive GitHub Pages site, final audit.
 
 ## Completed vs. Active vs. Planned Runs
 
 | Run ID | Status | Key Difference | Highlights / Notes |
 |---|---|---|---|
-| `M1_opcd` (seed 42) | **Planned NEXT (1st GPU run)** | On-policy rollouts + merged top-256 reverse KL, full 32-layer Qwen3.5 language backbone | Starts immediately after Phase 2 tests & `prepare-data` |
-| `B0`, `B1`, `B2`, `C0` | Planned (Phase 3.2) | Zero-training baselines/oracle/steering/random control | Unlocks blind A/B & capability deltas vs. `M1_opcd` |
-| `M2_oct`, `M3_prompt_baking` | Planned (Phase 3.3) | OCT (DPO+NLL + Introspection) & Prompt Baking (+ Pursuit) | Compares 3 distinct SOTA internalization paradigms |
-| `C1`, `B3`, `B4` | Planned (Phase 3.4) | Trained neutral control, naive MLP script SFT, off-policy CE distill | Controls & classic baselines |
+| `M1_oct` (seed 42) | **Planned NEXT (1st GPU run)** | Open Character Training (DPO+NLL + Introspective SFT), full 32-layer Qwen3.5 backbone | Starts FIRST after Phase 2 tests & `prepare-data` |
+| `M2_opcd` (seed 42) | **Planned 2nd GPU run** | On-policy rollouts + merged top-256 reverse KL (150 steps = 1,200 rollouts) | Runs immediately after `M1_oct` |
+| `B0`, `B1`, `B2`, `C0` | Planned (Phase 3.3) | Zero-training baselines/oracle/steering/random control | Unlocks blind A/B & capability deltas vs. `M1_oct` & `M2_opcd` |
+| `M3_prompt_baking`, `C1`, `B3`, `B4` | Planned (Phase 3.4) | Prompt Baking (+ Pursuit), neutral control, MLP script SFT, off-policy CE distill | Completes main methods, controls & classic baselines |
 | `A1`–`A7`, `S1`–`S2`, `G1` | Planned (Phases 3.5–3.6) | KL direction, canon RAG, OCT stages, DeltaNet freeze, half-baking, 3 seeds, rank/LR, thinking+ablation | Causal ablations & sensitivity analysis |
 
 ## Estimated Time Remaining
