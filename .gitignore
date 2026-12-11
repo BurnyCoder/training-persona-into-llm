@@ -1,0 +1,31 @@
+# Local Python / uv environment
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Secrets & local environment overrides (NEVER commit .env!)
+.env
+.env.local
+
+# Runtime logs and heavy binary artifacts (stored on D:\AI)
+logs/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.gguf
+*.ckpt
+wandb/
+.cache/
+
+# OS & editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,322 @@
+# Master Experimental Matrix Configuration
+# Single source of truth referenced by src/pipeline.py, reports/preregistration.md, and reports/planned-runs.md.
+# Ordered per user approval: M1_opcd (primary Pinkie Pie persona) trains FIRST in Phase 3.1!
+
+defaults:
+  student_model_id: "Qwen/Qwen3.5-4B"
+  judge_model_id: "google/gemma-4-E4B-it"
+  calibration_judge_id: "google/gemma-4-E2B-it"
+  quantization: "nf4_4bit_double_quant"
+  compute_dtype: "bfloat16"
+  enable_thinking_eval: false
+  seed: 42
+  lora:
+    r: 16
+    lora_alpha: 32
+    lora_dropout: 0.05
+    bias: "none"
+    # Full language backbone of Qwen/Qwen3.5-4B (24 Gated DeltaNet + 8 Full Attention + 32 MLPs),
+    # explicitly excluding the frozen `visual` ViT tower via module path filter in model_loader.py.
+    target_modules_full_lang:
+      - "q_proj"
+      - "k_proj"
+      - "v_proj"
+      - "o_proj"
+      - "in_proj_qkv"
+      - "in_proj_z"
+      - "in_proj_b"
+      - "in_proj_a"
+      - "out_proj"
+      - "gate_proj"
+      - "up_proj"
+      - "down_proj"
+    # Ablation A6: freezes all 24 Gated DeltaNet sequence-mixing projections.
+    target_modules_no_deltanet:
+      - "q_proj"
+      - "k_proj"
+      - "v_proj"
+      - "o_proj"
+      - "gate_proj"
+      - "up_proj"
+      - "down_proj"
+  checkpoint_every_steps: 25
+  eval_val_every_steps: 25
+
+data:
+  mlp_csv_url: "https://raw.githubusercontent.com/SmilodonCub/DATA607/master/my-little-pony-transcript/clean_dialog.csv"
+  episode_split_ratios:
+    train: 0.80
+    val: 0.10
+    test: 0.10
+  prompt_counts:
+    train: 1200
+    val: 120
+    test_general: 200
+    test_adversarial: 50
+    test_multiturn: 30
+    test_prefill_recovery: 50
+  capability_eval_counts:
+    gsm8k: 150
+    mmlu_redux: 200
+    ifeval: 100
+  canon_rag_top_k: 3
+
+runs:
+  # === PHASE 3.1 (FIRST GPU RUN): PRIMARY PINKIE PIE PERSONA ===
+  M1_opcd:
+    phase: "3.1"
+    category: "primary_method"
+    method: "opcd"
+    description: "On-Policy Context Distillation (Ye et al. 2026): on-policy rollouts + merged top-256 reverse KL to prompted+canon teacher, full Qwen3.5 language backbone."
+    seeds: [42]
+    kl_direction: "reverse"
+    kl_topk: 256
+    kl_renorm_topk: true
+    use_canon_rag: true
+    target_modules_preset: "full_lang"
+    rollout_temperature: 1.0
+    max_new_tokens: 256
+    batch_size_rollouts: 8
+    grad_accum_steps: 8
+    total_optimizer_steps: 120
+    learning_rate: 8.0e-5
+    warmup_ratio: 0.10
+    max_grad_norm: 1.0
+    adam_betas: [0.9, 0.98]
+
+  # === PHASE 3.2: ZERO-TRAINING BASELINES & CONTROLS ===
+  B0_base_unprompted:
+    phase: "3.2"
+    category: "zero_train_baseline"
+    method: "base_unprompted"
+    description: "Unmodified Qwen/Qwen3.5-4B with zero system prompt (lower bound on persona, upper bound on raw capability)."
+    seeds: [42]
+    trainable: false
+
+  B1_base_system_prompt:
+    phase: "3.2"
+    category: "zero_train_oracle"
+    method: "base_system_prompt"
+    description: "Unmodified Qwen/Qwen3.5-4B WITH full Pinkie constitution + top-3 canonical MLP transcript exemplars (system-prompted oracle)."
+    seeds: [42]
+    trainable: false
+    use_canon_rag: true
+
+  B2_activation_steering:
+    phase: "3.2"
+    category: "zero_train_baseline"
+    method: "activation_steering"
+    description: "Zero-training Persona Vector activation steering (Chen et al. 2025) adding optimal alpha * v_pinkie at best validation layer."
+    seeds: [42]
+    trainable: false
+    alpha_sweep: [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+
+  C0_random_vector_control:
+    phase: "3.2"
+    category: "zero_train_control"
+    method: "random_vector_control"
+    description: "Negative control: norm-matched random orthogonal vector added at the exact same layer and alpha as B2."
+    seeds: [42, 137, 2026]
+    trainable: false
+
+  # === PHASE 3.3: REMAINING MAIN PERSONA METHODS ===
+  M2_oct:
+    phase: "3.3"
+    category: "main_method"
+    method: "oct"
+    description: "Open Character Training (Maiya et al. 2025): Stage 1 Constitutional DPO (beta=0.1, rpo_alpha=0.1) + Stage 2 Introspective SFT (reflections + Mirror Pool self-interactions)."
+    seeds: [42]
+    dpo_beta: 0.1
+    rpo_alpha: 0.1
+    learning_rate: 5.0e-5
+    warmup_ratio: 0.10
+    adam_betas: [0.9, 0.98]
+    dpo_epochs: 1
+    sft_epochs: 1
+    effective_batch_size: 32
+    use_canon_rag: true
+    target_modules_preset: "full_lang"
+
+  M3_prompt_baking:
+    phase: "3.3"
+    category: "main_method"
+    method: "prompt_baking"
+    description: "Prompt Baking (Bhargava et al. 2024): off-policy T=1.5 teacher trajectories + shifted merged top-256 forward KL + Round-2 Prompt Pursuit."
+    seeds: [42]
+    kl_direction: "forward"
+    kl_topk: 256
+    kl_renorm_topk: true
+    use_canon_rag: true
+    target_modules_preset: "full_lang"
+    sampling_temperature: 1.5
+    pursuit_rounds: 2
+    epochs_per_round: 2
+    effective_batch_size: 16
+    learning_rate: 1.0e-4
+
+  # === PHASE 3.4: TRAINED CONTROLS & BASELINES ===
+  C1_neutral_sft_control:
+    phase: "3.4"
+    category: "trained_control"
+    method: "sft_neutral_control"
+    description: "Negative trained control: identical QLoRA r=16 SFT on unprompted neutral Qwen3.5-4B outputs."
+    seeds: [42]
+    epochs: 2
+    effective_batch_size: 16
+    learning_rate: 8.0e-5
+    target_modules_preset: "full_lang"
+
+  B3_script_sft:
+    phase: "3.4"
+    category: "trained_baseline"
+    method: "sft_mlp_scripts"
+    description: "Naive SFT baseline directly on canonical MLP:FiM Pinkie Pie dialogue pairs (preceding character line -> Pinkie line)."
+    seeds: [42]
+    epochs: 2
+    effective_batch_size: 16
+    learning_rate: 8.0e-5
+    target_modules_preset: "full_lang"
+
+  B4_offpolicy_sft_distill:
+    phase: "3.4"
+    category: "trained_baseline"
+    method: "sft_offpolicy_distill"
+    description: "Classic off-policy Context Distillation via cross-entropy SFT on teacher completions with system prompt stripped (Askell 2021 / Snell 2022)."
+    seeds: [42]
+    epochs: 2
+    effective_batch_size: 16
+    learning_rate: 8.0e-5
+    use_canon_rag: true
+    target_modules_preset: "full_lang"
+
+  # === PHASE 3.5: ABLATIONS & HYBRID ===
+  A1_opcd_forward_kl:
+    phase: "3.5"
+    category: "ablation"
+    method: "opcd"
+    description: "Ablation: OPCD with forward KL instead of reverse KL (isolates mode-seeking vs mode-covering KL direction)."
+    seeds: [42]
+    kl_direction: "forward"
+    kl_topk: 256
+    kl_renorm_topk: true
+    use_canon_rag: true
+    target_modules_preset: "full_lang"
+    rollout_temperature: 1.0
+    max_new_tokens: 256
+    batch_size_rollouts: 8
+    grad_accum_steps: 8
+    total_optimizer_steps: 120
+    learning_rate: 8.0e-5
+    warmup_ratio: 0.10
+    max_grad_norm: 1.0
+    adam_betas: [0.9, 0.98]
+
+  A2_opcd_no_canon_rag:
+    phase: "3.5"
+    category: "ablation"
+    method: "opcd"
+    description: "Ablation: OPCD where teacher receives ONLY the text constitution (zero canonical MLP transcript exemplars)."
+    seeds: [42]
+    kl_direction: "reverse"
+    kl_topk: 256
+    kl_renorm_topk: true
+    use_canon_rag: false
+    target_modules_preset: "full_lang"
+    rollout_temperature: 1.0
+    max_new_tokens: 256
+    batch_size_rollouts: 8
+    grad_accum_steps: 8
+    total_optimizer_steps: 120
+    learning_rate: 8.0e-5
+    warmup_ratio: 0.10
+    max_grad_norm: 1.0
+    adam_betas: [0.9, 0.98]
+
+  A3_oct_dpo_only:
+    phase: "3.5"
+    category: "ablation"
+    method: "oct_dpo_only"
+    description: "Ablation: OCT Stage 1 Constitutional DPO only (omits Stage 2 Introspective SFT)."
+    seeds: [42]
+    dpo_beta: 0.1
+    rpo_alpha: 0.1
+    learning_rate: 5.0e-5
+    dpo_epochs: 1
+    effective_batch_size: 32
+    use_canon_rag: true
+    target_modules_preset: "full_lang"
+
+  A4_oct_introspection_only:
+    phase: "3.5"
+    category: "ablation"
+    method: "oct_introspection_only"
+    description: "Ablation: OCT Stage 2 Introspective SFT only (omits Stage 1 Constitutional DPO)."
+    seeds: [42]
+    learning_rate: 5.0e-5
+    sft_epochs: 1
+    effective_batch_size: 16
+    target_modules_preset: "full_lang"
+
+  A5_opcd_plus_introspection:
+    phase: "3.5"
+    category: "hybrid"
+    method: "opcd_plus_introspection"
+    description: "Hybrid: M1_opcd reverse-KL internalization followed by OCT Stage 2 Introspective SFT."
+    seeds: [42]
+    base_adapter_run_id: "M1_opcd"
+    learning_rate: 3.0e-5
+    sft_epochs: 1
+    effective_batch_size: 16
+    target_modules_preset: "full_lang"
+
+  A6_opcd_no_deltanet_lora:
+    phase: "3.5"
+    category: "arch_ablation"
+    method: "opcd"
+    description: "Hybrid Architecture Ablation: OPCD with LoRA ONLY on Full-Attention + MLP (all 24 Gated DeltaNet layers frozen)."
+    seeds: [42]
+    kl_direction: "reverse"
+    kl_topk: 256
+    kl_renorm_topk: true
+    use_canon_rag: true
+    target_modules_preset: "no_deltanet"
+    rollout_temperature: 1.0
+    max_new_tokens: 256
+    batch_size_rollouts: 8
+    grad_accum_steps: 8
+    total_optimizer_steps: 120
+    learning_rate: 8.0e-5
+    warmup_ratio: 0.10
+    max_grad_norm: 1.0
+    adam_betas: [0.9, 0.98]
+
+  A7_half_baking_sweep:
+    phase: "3.5"
+    category: "pareto_sweep"
+    method: "adapter_scaling_sweep"
+    description: "Inference-only LoRA scaling sweep alpha in {0.0, 0.25, 0.5, 0.75, 1.0, 1.25} mapping Persona vs Capability Pareto curve."
+    trainable: false
+    alphas: [0.0, 0.25, 0.5, 0.75, 1.0, 1.25]
+
+  # === PHASE 3.6: SEED/HPARAM SENSITIVITY & MECHANISTIC GENERALIZATION ===
+  S1_seed_sensitivity:
+    phase: "3.6"
+    category: "sensitivity"
+    method: "seed_sweep"
+    description: "Multi-seed replication (seeds 137, 2026 alongside 42) on primary method + best runner-up for variance & CI estimation."
+    seeds: [137, 2026]
+
+  S2_hparam_sensitivity:
+    phase: "3.6"
+    category: "sensitivity"
+    method: "hparam_sweep"
+    description: "LoRA rank sweep (r=8, 16, 32) and LR sensitivity sweep (4e-5, 8e-5, 1.5e-4) on primary method."
+    lora_ranks: [8, 16, 32]
+    learning_rates: [4.0e-5, 8.0e-5, 1.5e-4]
+
+  G1_thinking_mode_eval:
+    phase: "3.6"
+    category: "generalization"
+    method: "thinking_and_ablation_eval"
+    description: "Zero-shot enable_thinking=True generalization + counterfactual Persona Vector projection ablation across trained vs prompted models."
+    trainable: false

@@ -1,0 +1,21 @@
+# Repository Engineering & Scientific Invariants (`AGENTS.md`)
+
+This document captures core architectural invariants, paths, and quality checks for maintaining scientific rigor in `training-pinkie-pie-persona-into-llm`.
+
+## Non-Negotiable Scientific Invariants
+1. **Zero System Prompt on Student Models:** All trained models, unprompted baselines (`B0`, `B2`, `C0`, `C1`), and student forward passes MUST assert `'<|im_start|>system' not in rendered_prompt`. Only frozen teacher passes (`disable_adapter()`) and oracle `B1_base_system_prompt` receive a system prompt.
+2. **Zero Data Leakage:**
+   - MLP transcript splits are strictly **episode-grouped** (80/10/10). Canon RAG and `B3_script_sft` may ONLY read `train_episodes`.
+   - Prompt splits (`train`, `val`, `test_*`) must have zero exact overlap and `< 0.80` TF-IDF cosine similarity across splits, and zero overlap with GSM8K, MMLU-Redux, and IFEval test items.
+3. **No Judge Circularity:** Never use Qwen to judge Qwen outputs. All LLM judging uses independent cross-family `google/gemma-4-E4B-it` (with `google/gemma-4-E2B-it` calibration) alongside deterministic non-LLM metrics.
+4. **No Hand-Typed Numbers:** Every table, chart, paper metric, and GitHub Pages datum must be regenerated from `results/*.json` via `uv run python -m src.reporting.build_all`.
+5. **Exact Upstream Indexing & Math:**
+   - Causal LM KL alignment slices logits at `[:, -response_len - 1 : -1]` (predicting the response tokens).
+   - Persona Vector hooks map `outputs.hidden_states[layer]` (`1..32`) to `model.language_model.layers[layer - 1]`.
+   - `Qwen/Qwen3.5-4B` LoRA excludes `visual` and targets all 32 `language_model` layers (24 Gated DeltaNet + 8 Full-Attention + 32 MLPs), except in explicit ablation `A6_opcd_no_deltanet_lora`.
+6. **Storage & Credentials:**
+   - Keep heavy HF caches and checkpoints on `D:\AI` (configured via `.env`, NEVER committed!).
+   - Write full untruncated timestamped LLM I/O logs to `logs/` (gitignored).
+7. **Git & Publishing Hygiene:**
+   - Use feature branches, PRs, and clean merges per functional unit.
+   - Push to GitHub and upload model adapters to Hugging Face collection `BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a` after every trained/evaluated model.
