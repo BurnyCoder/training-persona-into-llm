@@ -356,7 +356,7 @@ def cmd_eval_steering(args: argparse.Namespace) -> None:
                     best_score = eff_score
                     best_layer, best_alpha = layer, alpha
         del model, tokenizer
-    release_gpu_memory()
+        release_gpu_memory()
         (paths.results_dir / "b2_steering_sweep.json").write_text(
             json.dumps({"best_layer": best_layer, "best_alpha": best_alpha, "grid": sweep_rows}, indent=2),
             encoding="utf-8",
