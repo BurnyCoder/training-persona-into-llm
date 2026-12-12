@@ -528,17 +528,16 @@ def run_oct_stage2_introspection_sft(
     model_id = run_cfg["student_model_id"]
     run_id = run_cfg["run_id"]
 
-    # Fast crash-safe resume: if Stage-1 DPO final_adapter already exists cleanly, skip Stage 1!
-    stage1_dir = paths.checkpoints_dir / f"{run_id}_seed{seed}_stage1_dpo"
-    final_adapter_dir = stage1_dir / "final_adapter"
-    if max_steps_override is None and (final_adapter_dir / "adapter_model.safetensors").exists():
+    # Fast crash-safe resume: if Stage-2 SFT final_adapter already exists cleanly, skip Stage 2!
+    stage2_final = paths.checkpoints_dir / f"{run_id}_seed{seed}" / "final_adapter"
+    if max_steps_override is None and (stage2_final / "adapter_model.safetensors").exists():
         logger.info(
-            f"[{run_id}] Stage 1 DPO final_adapter already exists at {final_adapter_dir}; reusing cleanly."
+            f"[{run_id}] Stage 2 SFT final_adapter already exists at {stage2_final}; reusing cleanly."
         )
-        return final_adapter_dir, {
-            "stage": "stage1_dpo",
+        return stage2_final, {
+            "stage": "stage2_introspection_sft",
             "resumed_completed": True,
-            "adapter_path": str(final_adapter_dir),
+            "adapter_path": str(stage2_final),
         }
     intro_cache_path = paths.cache_dir / f"oct_introspection_{run_id}_seed{seed}.jsonl"
 
