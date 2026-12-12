@@ -337,20 +337,38 @@ def load_gemma4_judge(
         Must be called ONLY after unloading `Qwen/Qwen3.5-4B` via `release_gpu_memory()` so
         4-bit `google/gemma-4-E4B-it` (~5.5 GB VRAM) fits comfortably inside the 8 GB RTX 5070.
     """
-    processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=True)
-    tokenizer = getattr(processor, "tokenizer", processor)
+    # Use AutoTokenizer directly (text-only judging never needs Gemma4VideoProcessor / torchvision).
+    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
     tokenizer.padding_side = "left"
 
     has_triton = importlib.util.find_spec("triton") is not None
+    compute_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    total_vram_gb = (
+        torch.cuda.get_device_properties(0).total_memory / (1024**3)
+        if torch.cuda.is_available()
+        else 0.0
+    )
+    # On <=10 GB GPUs, Gemma-4 E4B's Per-Layer Embeddings exceed dedicated VRAM; proactively
+    # place non-quantized embeddings on CPU via bnb fp32 offload to avoid slow WDDM shared-RAM paging.
+    use_offload = quantize_4bit and ("e4b" in model_id.lower()) and (0.0 < total_vram_gb <= 10.0)
     load_kwargs: dict[str, Any] = {
-        "device_map": "auto",
+        "device_map": "auto" if use_offload else ({"": 0} if torch.cuda.is_available() else "auto"),
         "trust_remote_code": True,
-        "dtype": torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
+        "dtype": compute_dtype,
         "use_kernels": has_triton,
     }
-    if quantize_4bit:
+    if use_offload:
+        load_kwargs["max_memory"] = {0: "6500MiB", "cpu": "18GiB"}
+        load_kwargs["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=compute_dtype,
+            bnb_4bit_use_double_quant=True,
+            llm_int8_enable_fp32_cpu_offload=True,
+        )
+    elif quantize_4bit:
         load_kwargs["quantization_config"] = build_bnb_4bit_config()
 
     try:
