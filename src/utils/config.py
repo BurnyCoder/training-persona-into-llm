@@ -48,7 +48,7 @@ class RuntimePaths:
     logs_dir: Path
 
 
-def load_env_and_paths() -> RuntimePaths:
+def load_env_and_paths(create_storage_dirs: bool = True) -> RuntimePaths:
     """
     Load `.env` into `os.environ` and ensure required runtime directories exist.
 
@@ -56,6 +56,8 @@ def load_env_and_paths() -> RuntimePaths:
         Calls `load_dotenv` without overriding explicitly exported shell variables,
         sets Hugging Face cache variables so `transformers` and `datasets` write to
         `D:\\AI\\shared\\huggingface`, and creates missing directories idempotently.
+        When `create_storage_dirs=False` (used by read-only dashboard endpoints),
+        skips creating external storage directories if their drive anchor is offline.
     """
     # Load local `.env` if present (never committed to git; see `.gitignore`).
     load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
@@ -88,17 +90,19 @@ def load_env_and_paths() -> RuntimePaths:
         logs_dir=LOGS_DIR,
     )
 
-    # Ensure every runtime directory exists before downstream modules write to it.
-    for d in (
-        paths.hf_home,
-        paths.checkpoints_dir,
-        paths.cache_dir,
-        paths.data_dir,
-        paths.results_dir,
-        paths.live_dir,
-        paths.logs_dir,
-    ):
+    # Always ensure lightweight repository directories exist locally.
+    for d in (paths.results_dir, paths.live_dir, paths.logs_dir):
         d.mkdir(parents=True, exist_ok=True)
+
+    # Create heavy external storage dirs when requested (or if the target drive is online).
+    if create_storage_dirs:
+        for d in (
+            paths.hf_home,
+            paths.checkpoints_dir,
+            paths.cache_dir,
+            paths.data_dir,
+        ):
+            d.mkdir(parents=True, exist_ok=True)
 
     return paths
 

@@ -1,0 +1,28 @@
+{
+  "mane6_classes": [
+    "Pinkie Pie",
+    "Twilight Sparkle",
+    "Rainbow Dash",
+    "Applejack",
+    "Rarity",
+    "Fluttershy"
+  ],
+  "pinkie_vs_mane6_val": {
+    "pinkie_ovr_roc_auc": 0.7558,
+    "macro_f1_6class": 0.4406,
+    "pinkie_binary_f1": 0.3782,
+    "n_samples": 1387
+  },
+  "pinkie_vs_mane6_test": {
+    "pinkie_ovr_roc_auc": 0.7378,
+    "macro_f1_6class": 0.4322,
+    "pinkie_binary_f1": 0.3834,
+    "n_samples": 1327
+  },
+  "pinkie_vs_assistant_windowed_test": {
+    "roc_auc": 0.9992,
+    "f1": 0.9372,
+    "n_pinkie_test": 203,
+    "n_asst_windows_test": 3176
+  }
+}

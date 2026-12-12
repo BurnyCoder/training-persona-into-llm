@@ -21,6 +21,8 @@
     header { padding: 18px 28px; background: linear-gradient(90deg, #3b0764, #831843); display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid var(--pink); }
     h1 { margin: 0; font-size: 1.35rem; }
     .pill { background: rgba(255,92,168,0.2); border: 1px solid var(--pink); padding: 6px 12px; border-radius: 999px; font-size: 0.85rem; }
+    .chat-btn { display: inline-block; background: linear-gradient(135deg, #ff5ca8, #ec4899); color: #fff; text-decoration: none; font-weight: 700; padding: 7px 14px; border-radius: 999px; font-size: 0.88rem; margin-right: 10px; box-shadow: 0 0 14px rgba(255,92,168,0.45); }
+    .chat-btn:hover { filter: brightness(1.1); }
     main { max-width: 1400px; margin: 20px auto; padding: 0 20px; display: grid; gap: 20px; }
     .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 20px; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
@@ -41,6 +43,7 @@
   <header>
     <h1>Pinkie Pie Persona Training — Real-Time Accuracy &amp; Telemetry Dashboard</h1>
     <div>
+      <a class="chat-btn" href="/chat">Chat with Pinkie Pie &rarr;</a>
       <label for="runSelect">Active Run: </label>
       <select id="runSelect"></select>
       <span class="pill" id="statusPill">Polling every 3s...</span>
