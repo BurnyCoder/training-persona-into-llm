@@ -14,7 +14,8 @@ Global context:
       - `eval-thinking-ablate`  : Run `G1_thinking_mode_eval` (`enable_thinking=True` + directional ablation)
       - `publish-hf`            : Upload trained adapter + card to Hugging Face collection
       - `build-reports`         : Single-command regeneration of all tables, figures, and GitHub Pages JSON
-      - `dashboard`             : Launch local FastAPI real-time training monitor (`http://127.0.0.1:8765`)
+      - `dashboard`             : Launch local FastAPI real-time training monitor & Chat UI (`http://127.0.0.1:8765`)
+      - `chat`                  : Interactive zero-system-prompt terminal REPL with any Pinkie Pie checkpoint
 """
 
 from __future__ import annotations
@@ -586,10 +587,164 @@ def cmd_build_reports(_args: argparse.Namespace) -> None:
 
 
 def cmd_dashboard(args: argparse.Namespace) -> None:
-    """Phase: Launch the live real-time FastAPI monitoring dashboard."""
+    """Phase: Launch the live real-time FastAPI monitoring dashboard & Chat UI."""
     from src.dashboard.server import serve_dashboard
 
     serve_dashboard(host=args.host, port=args.port)
+
+
+def cmd_chat(args: argparse.Namespace) -> None:
+    """
+    Phase: Interactive multi-turn terminal chat REPL with any Pinkie Pie checkpoint.
+
+    Local explanation:
+        Reuses `PinkieChatEngine` (directly, or over HTTP when `--server-url` is reachable) so
+        terminal chats enforce the exact same Zero-System-Prompt invariant (`<|im_start|>system`
+        absent on all trained adapters and `B0`), live stylometric scoring, and `logs/` auditing
+        as the browser Chat UI at `http://127.0.0.1:8765/chat`.
+    """
+    import urllib.error
+    import urllib.request
+
+    from src.dashboard.chat_engine import PinkieChatEngine
+
+    server_url: str | None = None if args.direct else args.server_url.rstrip("/")
+
+    def _http_json(method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        assert server_url is not None
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(
+            f"{server_url}{path}",
+            data=body,
+            headers={"Content-Type": "application/json"} if body is not None else {},
+            method=method,
+        )
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    # Auto-detect whether the local dashboard server is already running so we never double-load VRAM.
+    use_server = False
+    engine: PinkieChatEngine | None = None
+    if server_url is not None:
+        try:
+            status = _http_json("GET", "/api/checkpoints")
+            use_server = True
+        except Exception:
+            use_server = False
+
+    if not use_server:
+        engine = PinkieChatEngine()
+        status = engine.status()
+
+    models = status["models"]
+    if args.list:
+        print("Available Pinkie Pie checkpoints & comparison baselines:")
+        for m in models:
+            badge = "ZERO-SYS" if m["zero_system_prompt"] else "ORACLE-SYS"
+            print(f"  - {m['key']} [{badge}] :: {m['label']}")
+        return
+
+    model_keys = [m["key"] for m in models]
+    active_key = args.model or model_keys[0]
+    if active_key not in model_keys:
+        raise SystemExit(
+            f"Unknown --model '{active_key}'. Available:\n  " + "\n  ".join(model_keys)
+        )
+
+    active_meta = next(m for m in models if m["key"] == active_key)
+    sys_banner = (
+        "ZERO SYSTEM PROMPT VERIFIED (<|im_start|>system absent)"
+        if active_meta["zero_system_prompt"]
+        else "ORACLE BASELINE (Pinkie Pie System Prompt Active)"
+    )
+    mode_banner = f"via {server_url}" if use_server else "direct local GPU"
+    print("=" * 72)
+    print(f"Pinkie Pie Terminal Chat | Model: {active_key} ({mode_banner})")
+    print(f"Mode: {sys_banner}")
+    print("Commands: /clear (reset history), /models (list), /model <key>, /unload, /exit")
+    print("=" * 72)
+
+    history: list[dict[str, str]] = []
+    try:
+        while True:
+            try:
+                user_text = input("\nYou > ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\nBye-bye!")
+                break
+            if not user_text:
+                continue
+            if user_text in ("/exit", "/quit"):
+                break
+            if user_text == "/clear":
+                history.clear()
+                print("[Chat history cleared]")
+                continue
+            if user_text == "/models":
+                for m in models:
+                    mark = "*" if m["key"] == active_key else " "
+                    print(f" {mark} {m['key']} — {m['label']}")
+                continue
+            if user_text.startswith("/model "):
+                new_key = user_text.split(" ", 1)[1].strip()
+                if new_key not in model_keys:
+                    print(f"Unknown model '{new_key}'. Run /models to see options.")
+                else:
+                    active_key = new_key
+                    history.clear()
+                    print(f"[Switched model -> {active_key}; chat history reset]")
+                continue
+            if user_text == "/unload":
+                if use_server:
+                    _http_json("POST", "/api/unload", {})
+                elif engine is not None:
+                    engine.unload()
+                print("[GPU model unloaded — 0 MiB VRAM]")
+                continue
+
+            history.append({"role": "user", "content": user_text})
+            try:
+                if use_server:
+                    res = _http_json(
+                        "POST",
+                        "/api/chat",
+                        {
+                            "model_key": active_key,
+                            "messages": history,
+                            "temperature": args.temperature,
+                            "max_new_tokens": args.max_new_tokens,
+                            "repetition_penalty": args.repetition_penalty,
+                        },
+                    )
+                else:
+                    assert engine is not None
+                    res = engine.chat(
+                        model_key=active_key,
+                        messages=history,
+                        temperature=args.temperature,
+                        max_new_tokens=args.max_new_tokens,
+                        repetition_penalty=args.repetition_penalty,
+                    )
+            except urllib.error.HTTPError as exc:
+                history.pop()
+                print(f"[Error {exc.code}] {exc.read().decode('utf-8', errors='replace')}")
+                continue
+            except Exception as exc:
+                history.pop()
+                print(f"[Error] {exc}")
+                continue
+
+            history.append({"role": "assistant", "content": res["reply"]})
+            m = res["metrics"]
+            m6 = f"{m['pinkie_vs_mane6_prob']*100:.1f}%" if m.get("pinkie_vs_mane6_prob") is not None else "n/a"
+            print(f"\nPinkie ({active_key}) >\n{res['reply']}")
+            print(
+                f"  [zero_sys={res['zero_system_prompt']} | ai_break={m['ai_break']} | "
+                f"mane6_P={m6} | {m['n_tokens']} tok @ {m['tok_per_sec']} tok/s]"
+            )
+    finally:
+        if engine is not None:
+            engine.unload()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -660,6 +815,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_dash.add_argument("--host", default="127.0.0.1")
     p_dash.add_argument("--port", type=int, default=8765)
     p_dash.set_defaults(func=cmd_dashboard)
+
+    p_chat = sub.add_parser("chat")
+    p_chat.add_argument("--model", default=None, help="Checkpoint or baseline key (default: newest adapter).")
+    p_chat.add_argument("--list", action="store_true", help="List available checkpoints and exit.")
+    p_chat.add_argument("--temperature", type=float, default=0.7)
+    p_chat.add_argument("--max-new-tokens", type=int, default=256)
+    p_chat.add_argument("--repetition-penalty", type=float, default=1.1)
+    p_chat.add_argument("--server-url", default="http://127.0.0.1:8765")
+    p_chat.add_argument("--direct", action="store_true", help="Load directly in-process instead of via dashboard server.")
+    p_chat.set_defaults(func=cmd_chat)
 
     return parser
 

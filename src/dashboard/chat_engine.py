@@ -1,0 +1,460 @@
+"""
+Thread-safe lazy-loading local inference engine for the Pinkie Pie Chat UI (`/chat`).
+
+Global context:
+    Powers interactive multi-turn chatting with any trained LoRA adapter checkpoint on
+    `D:\\AI\\training-pinkie-pie-persona-into-llm\\checkpoints` (e.g., `M1_oct_seed42`,
+    `M1_oct_seed42_stage1_dpo`, `M2_opcd_seed42`) alongside side-by-side reference baselines
+    (`B1_base_system_prompt` oracle and `B0_base_unprompted` control).
+
+    Design invariants:
+      - Uses 0 MiB GPU VRAM when idle so training runs and background HF uploads can run
+        without contention until the user sends a chat message.
+      - Strictly enforces Scientific Invariant #1 (`AGENTS.md`): all trained adapters and
+        `B0_base_unprompted` run with `system_prompt=None` and assert
+        `'<|im_start|>system' not in rendered_prompt`. Only `B1_base_system_prompt` receives
+        the Pinkie Pie constitution system prompt (explicitly flagged in the response payload).
+      - Logs every untruncated chat prompt and reply to `logs/chat_ui_*.jsonl` and scores each
+        reply with deterministic `detect_ai_break` plus the episode-held-out dual stylometric
+        classifiers (`pinkie_vs_mane6` and `pinkie_vs_assistant_windowed`).
+
+Grounded in:
+    - Hugging Face Transformers generation API: https://huggingface.co/docs/transformers/main_classes/text_generation
+    - PEFT adapter loading (`PeftModel.from_pretrained`): https://huggingface.co/docs/peft
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import torch
+
+from src.data.canon_retriever import CanonPinkieRetriever
+from src.eval.robustness import detect_ai_break
+from src.eval.stylometric_clf import DualPinkieStylometricEvaluator
+from src.utils.config import (
+    RuntimePaths,
+    load_constitution,
+    load_env_and_paths,
+    load_experiments_config,
+    render_teacher_system_prompt,
+)
+from src.utils.logging_utils import RunLogger
+from src.utils.model_loader import (
+    format_chat_prompt,
+    get_vram_stats_mb,
+    load_qwen35_base,
+    load_qwen35_with_adapter,
+    release_gpu_memory,
+)
+
+
+BASE_UNPROMPTED_KEY = "B0_base_unprompted"
+BASE_SYS_ORACLE_KEY = "B1_base_system_prompt"
+
+
+@dataclass(frozen=True)
+class ChatModelOption:
+    """Metadata describing one selectable model or LoRA checkpoint in the Chat UI."""
+
+    key: str
+    label: str
+    kind: str  # "adapter" | "baseline_zero_sys" | "baseline_oracle_sys"
+    zero_system_prompt: bool
+    adapter_path: str | None
+    description: str
+    modified_ts: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize option metadata to a JSON-safe dictionary for `/api/checkpoints`."""
+        return {
+            "key": self.key,
+            "label": self.label,
+            "kind": self.kind,
+            "zero_system_prompt": self.zero_system_prompt,
+            "adapter_path": self.adapter_path,
+            "description": self.description,
+            "modified_ts": self.modified_ts,
+        }
+
+
+def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOption]]:
+    """
+    Scan `paths.checkpoints_dir` for trained LoRA adapters plus reference baselines.
+
+    Local explanation:
+        Checks whether external `D:\\` storage is mounted (`storage_online`). Whenever a run
+        directory contains `final_adapter/adapter_config.json`, exposes it directly (and also
+        exposes intermediate `checkpoint-*` folders only when no `final_adapter` exists yet,
+        skipping archived `_archive_*` runs so the dropdown stays clean and trustworthy).
+    """
+    storage_online = Path(paths.storage_root.anchor).exists() and paths.storage_root.exists()
+    options: list[ChatModelOption] = []
+
+    if storage_online and paths.checkpoints_dir.exists():
+        # Sort run directories newest-first so freshly trained models appear at the top.
+        run_dirs = [
+            d for d in paths.checkpoints_dir.iterdir()
+            if d.is_dir() and not d.name.startswith("_archive")
+        ]
+        discovered_adapters: list[ChatModelOption] = []
+        for run_dir in run_dirs:
+            final_dir = run_dir / "final_adapter"
+            if (final_dir / "adapter_config.json").exists():
+                stage_note = (
+                    "Stage 1 DPO+NLL Adapter"
+                    if run_dir.name.endswith("_stage1_dpo")
+                    else "Final Trained Adapter"
+                )
+                discovered_adapters.append(
+                    ChatModelOption(
+                        key=run_dir.name,
+                        label=f"{run_dir.name} ({stage_note} — Zero System Prompt)",
+                        kind="adapter",
+                        zero_system_prompt=True,
+                        adapter_path=str(final_dir),
+                        description=(
+                            f"Trained QLoRA adapter at {final_dir.name}. Runs with ZERO system "
+                            "prompt so you test genuine weight-level Pinkie Pie internalization."
+                        ),
+                        modified_ts=final_dir.stat().st_mtime,
+                    )
+                )
+            else:
+                # Fall back to the latest intermediate `checkpoint-*` if training is still in progress.
+                ckpts = sorted(
+                    (
+                        c for c in run_dir.iterdir()
+                        if c.is_dir()
+                        and c.name.startswith("checkpoint-")
+                        and (c / "adapter_config.json").exists()
+                    ),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                if ckpts:
+                    latest = ckpts[0]
+                    discovered_adapters.append(
+                        ChatModelOption(
+                            key=f"{run_dir.name}/{latest.name}",
+                            label=f"{run_dir.name} ({latest.name} — Zero System Prompt)",
+                            kind="adapter",
+                            zero_system_prompt=True,
+                            adapter_path=str(latest),
+                            description=(
+                                f"In-progress checkpoint {latest.name} for {run_dir.name}. "
+                                "Runs with ZERO system prompt."
+                            ),
+                            modified_ts=latest.stat().st_mtime,
+                        )
+                    )
+
+        # Put final adapters first (newest first), followed by Stage-1 / intermediate adapters.
+        discovered_adapters.sort(
+            key=lambda opt: (
+                0 if not opt.key.endswith("_stage1_dpo") and "/" not in opt.key else 1,
+                -opt.modified_ts,
+            )
+        )
+        options.extend(discovered_adapters)
+
+    # Always expose the two reference baselines for side-by-side comparison.
+    options.append(
+        ChatModelOption(
+            key=BASE_SYS_ORACLE_KEY,
+            label="B1_base_system_prompt (Oracle Baseline — WITH Pinkie System Prompt)",
+            kind="baseline_oracle_sys",
+            zero_system_prompt=False,
+            adapter_path=None,
+            description=(
+                "Frozen base Qwen/Qwen3.5-4B prompted with the full Pinkie Pie constitution + "
+                "canonical train-episode RAG lines. Use as an upper-bound reference to compare."
+            ),
+        )
+    )
+    options.append(
+        ChatModelOption(
+            key=BASE_UNPROMPTED_KEY,
+            label="B0_base_unprompted (Control — Base Qwen3.5-4B, Zero System Prompt)",
+            kind="baseline_zero_sys",
+            zero_system_prompt=True,
+            adapter_path=None,
+            description=(
+                "Unmodified Qwen/Qwen3.5-4B with ZERO system prompt. Shows how neutral the "
+                "base model behaves before persona training."
+            ),
+        )
+    )
+    return storage_online, options
+
+
+class PinkieChatEngine:
+    """
+    Lazy-loading GPU inference manager for the local Pinkie Pie Chat UI.
+
+    Local explanation:
+        Holds at most ONE 4-bit `Qwen/Qwen3.5-4B` instance in GPU VRAM (~2.8–3.5 GiB) at a
+        time, guarded by a `threading.Lock` so concurrent browser clicks never race or OOM.
+        Provides an explicit `unload()` method to drop GPU memory back to ~0 MiB before
+        launching training or Gemma-4 evaluation runs.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._loaded_key: str | None = None
+        self._model: torch.nn.Module | None = None
+        self._tokenizer: Any = None
+        self._stylometric: DualPinkieStylometricEvaluator | None = None
+        self._retriever: CanonPinkieRetriever | None = None
+        self._logger: RunLogger | None = None
+
+    def _get_logger(self, paths: RuntimePaths) -> RunLogger:
+        """Lazily initialize the untruncated timestamped LLM I/O logger for chat sessions."""
+        if self._logger is None:
+            self._logger = RunLogger(
+                "chat_ui",
+                paths.logs_dir,
+                paths.live_dir,
+                echo_llm_io=True,
+            )
+        return self._logger
+
+    def _load_optional_helpers(self, paths: RuntimePaths) -> None:
+        """Load cached stylometric classifiers and train-only Canon RAG retriever if present."""
+        if self._stylometric is None:
+            stylo_path = paths.cache_dir / "stylometric_classifiers.pkl"
+            if stylo_path.exists():
+                self._stylometric = DualPinkieStylometricEvaluator.load(stylo_path)
+
+        if self._retriever is None:
+            canon_path = paths.data_dir / "pinkie_train_canon.jsonl"
+            manifest_path = paths.data_dir / "mlp_episode_splits.json"
+            if canon_path.exists() and manifest_path.exists():
+                self._retriever = CanonPinkieRetriever(canon_path, manifest_path=manifest_path)
+
+    def status(self) -> dict[str, Any]:
+        """Return discovered checkpoints, loaded model key, storage health, and GPU VRAM."""
+        paths = load_env_and_paths(create_storage_dirs=False)
+        storage_online, options = discover_chat_models(paths)
+        return {
+            "storage_online": storage_online,
+            "storage_root": str(paths.storage_root),
+            "loaded_model_key": self._loaded_key,
+            "vram": get_vram_stats_mb(),
+            "models": [opt.to_dict() for opt in options],
+        }
+
+    def unload(self) -> dict[str, Any]:
+        """Immediately release the currently loaded model from GPU VRAM."""
+        with self._lock:
+            prev = self._loaded_key
+            model = self._model
+            tokenizer = self._tokenizer
+            self._model = None
+            self._tokenizer = None
+            self._loaded_key = None
+            del model, tokenizer
+            release_gpu_memory()
+            return {
+                "unloaded": prev,
+                "loaded_model_key": None,
+                "vram": get_vram_stats_mb(),
+            }
+
+    def _ensure_loaded(self, option: ChatModelOption, base_model_id: str) -> None:
+        """Load `option` onto GPU if not already active (unloading any previous model first)."""
+        # Base B0 and B1 share the exact same frozen base weights, so switching between them is instant!
+        target_weight_key = (
+            "__base_qwen35__" if option.adapter_path is None else option.key
+        )
+        if self._loaded_key == target_weight_key and self._model is not None:
+            return
+
+        # Release any previously loaded adapter/base model before loading the new one.
+        old_model, old_tok = self._model, self._tokenizer
+        self._model = None
+        self._tokenizer = None
+        self._loaded_key = None
+        del old_model, old_tok
+        release_gpu_memory()
+
+        if option.adapter_path is not None:
+            model, tokenizer = load_qwen35_with_adapter(
+                adapter_path=option.adapter_path,
+                model_id=base_model_id,
+                quantize_4bit=True,
+                is_trainable=False,
+            )
+        else:
+            model, tokenizer = load_qwen35_base(
+                model_id=base_model_id,
+                quantize_4bit=True,
+                for_training=False,
+            )
+
+        model.eval()
+        self._model = model
+        self._tokenizer = tokenizer
+        self._loaded_key = target_weight_key
+
+    def chat(
+        self,
+        model_key: str,
+        messages: list[dict[str, str]],
+        temperature: float = 0.7,
+        max_new_tokens: int = 256,
+        top_p: float = 0.9,
+        repetition_penalty: float = 1.1,
+    ) -> dict[str, Any]:
+        """
+        Generate one assistant turn for `messages` using `model_key` with full telemetry.
+
+        Local explanation:
+            Rejects any client-supplied `role == "system"` message so nobody can smuggle a
+            hidden persona prompt into a zero-system-prompt checkpoint. Renders via
+            `format_chat_prompt` (asserting `<|im_start|>system` is absent for all trained
+            checkpoints and `B0`), runs greedy or nucleus sampling, scores deterministic
+            AI-break and dual stylometric metrics, and logs the full prompt/output to `logs/`.
+        """
+        if not messages:
+            raise ValueError("messages must contain at least one user turn.")
+
+        clean_messages: list[dict[str, str]] = []
+        for msg in messages:
+            role = str(msg.get("role", "")).strip()
+            content = str(msg.get("content", "")).strip()
+            if role == "system":
+                raise ValueError(
+                    "Zero-system-prompt invariant: client-supplied 'system' messages are forbidden."
+                )
+            if role not in ("user", "assistant"):
+                raise ValueError(f"Unsupported chat role '{role}'. Use 'user' or 'assistant'.")
+            if not content:
+                continue
+            clean_messages.append({"role": role, "content": content})
+
+        if not clean_messages or clean_messages[-1]["role"] != "user":
+            raise ValueError("The final non-empty message must come from role 'user'.")
+
+        paths = load_env_and_paths(create_storage_dirs=False)
+        storage_online, options = discover_chat_models(paths)
+        if not storage_online:
+            raise RuntimeError(
+                f"External storage ({paths.storage_root}) is offline. Reconnect drive D: and retry."
+            )
+
+        option_map = {opt.key: opt for opt in options}
+        if model_key not in option_map:
+            raise KeyError(
+                f"Unknown model_key '{model_key}'. Available: {', '.join(option_map.keys())}"
+            )
+        option = option_map[model_key]
+
+        exp_cfg = load_experiments_config()
+        base_model_id = str(exp_cfg["defaults"]["student_model_id"])
+
+        with self._lock:
+            self._load_optional_helpers(paths)
+            self._ensure_loaded(option, base_model_id=base_model_id)
+            assert self._model is not None and self._tokenizer is not None
+
+            # Only the explicit oracle baseline B1 receives the Pinkie Pie system prompt.
+            system_prompt: str | None = None
+            if not option.zero_system_prompt:
+                constitution = load_constitution()
+                canon_lines = (
+                    self._retriever.retrieve(clean_messages[-1]["content"], top_k=3)
+                    if self._retriever is not None
+                    else None
+                )
+                system_prompt = render_teacher_system_prompt(constitution, canon_lines=canon_lines)
+
+            rendered_prompt = format_chat_prompt(
+                self._tokenizer,
+                clean_messages,
+                system_prompt=system_prompt,
+                enable_thinking=False,
+                add_generation_prompt=True,
+            )
+
+            # Double-check Invariant #1 explicitly before tokenization.
+            if option.zero_system_prompt:
+                assert "<|im_start|>system" not in rendered_prompt
+
+            enc = self._tokenizer(rendered_prompt, return_tensors="pt", add_special_tokens=False)
+            device = next(self._model.parameters()).device
+            input_ids = enc["input_ids"].to(device)
+            attention_mask = enc["attention_mask"].to(device)
+
+            do_sample = float(temperature) > 0.0
+            gen_kwargs: dict[str, Any] = {
+                "input_ids": input_ids,
+                "attention_mask": attention_mask,
+                "max_new_tokens": int(max(16, min(max_new_tokens, 1024))),
+                "do_sample": do_sample,
+                "repetition_penalty": float(max(1.0, min(repetition_penalty, 1.5))),
+                "pad_token_id": self._tokenizer.pad_token_id,
+                "eos_token_id": self._tokenizer.eos_token_id,
+            }
+            if do_sample:
+                gen_kwargs["temperature"] = float(max(0.05, min(temperature, 1.5)))
+                gen_kwargs["top_p"] = float(max(0.1, min(top_p, 1.0)))
+
+            t0 = time.perf_counter()
+            with torch.inference_mode():
+                out_ids = self._model.generate(**gen_kwargs)
+            elapsed_s = max(time.perf_counter() - t0, 1e-6)
+
+            gen_tokens = out_ids[0, input_ids.shape[1] :]
+            reply_text = self._tokenizer.decode(gen_tokens, skip_special_tokens=True).strip()
+            n_tokens = int(gen_tokens.shape[0])
+            tok_per_sec = round(n_tokens / elapsed_s, 1)
+
+            # Compute deterministic non-LLM verification metrics on the reply.
+            is_break, break_hits = detect_ai_break(reply_text)
+            stylo_mane6: float | None = None
+            stylo_vs_ai: float | None = None
+            if self._stylometric is not None and reply_text:
+                scores = self._stylometric.score_texts([reply_text])
+                stylo_mane6 = round(float(scores["pinkie_vs_mane6_prob"][0]), 4)
+                raw_ai = float(scores["pinkie_vs_assistant_prob"][0])
+                stylo_vs_ai = round(raw_ai, 4) if raw_ai == raw_ai else None
+
+            logger = self._get_logger(paths)
+            logger.log_llm_io(
+                role=f"chat_ui:{option.key}",
+                prompt=rendered_prompt,
+                output=reply_text,
+                metadata={
+                    "model_key": option.key,
+                    "zero_system_prompt": option.zero_system_prompt,
+                    "n_tokens": n_tokens,
+                    "elapsed_s": round(elapsed_s, 2),
+                    "tok_per_sec": tok_per_sec,
+                    "ai_break": is_break,
+                    "stylo_mane6": stylo_mane6,
+                    "stylo_vs_ai": stylo_vs_ai,
+                },
+            )
+
+            return {
+                "model_key": option.key,
+                "model_label": option.label,
+                "zero_system_prompt": option.zero_system_prompt,
+                "reply": reply_text,
+                "rendered_prompt": rendered_prompt,
+                "metrics": {
+                    "n_tokens": n_tokens,
+                    "elapsed_s": round(elapsed_s, 2),
+                    "tok_per_sec": tok_per_sec,
+                    "ai_break": is_break,
+                    "ai_break_hits": break_hits,
+                    "pinkie_vs_mane6_prob": stylo_mane6,
+                    "pinkie_vs_assistant_prob": stylo_vs_ai,
+                },
+                "vram": get_vram_stats_mb(),
+            }
