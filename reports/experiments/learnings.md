@@ -18,3 +18,28 @@
    - `Qwen/Qwen3.5-4B` is a hybrid model (`24` Gated DeltaNet `linear_attention` layers + `8` `full_attention` layers, plus a `visual` tower inside `Qwen3_5ForConditionalGeneration`). Standard Llama LoRA `target_modules` would silently freeze 75% of its sequence mixers! We explicitly include `in_proj_qkv, in_proj_z, in_proj_b, in_proj_a, out_proj` while excluding `visual`, and test freezing DeltaNet in ablation `A6`.
    - With only 27 GB free on `C:` and 262 GB free on `D:`, routing `UV_CACHE_DIR`, `HF_HOME`, and checkpoints to `D:\AI` prevents disk exhaustion on `C:`.
    - RTX 5070 Laptop GPU (`sm_120`, Blackwell) requires PyTorch `cu128` (`torch >= 2.7`) and `bitsandbytes >= 0.45.3`.
+
+
+---
+
+## Phase 2 & Phase 3.1 (`M1_oct`) Empirical Learnings
+
+4. **Windows Blackwell GPU Engineering Discoveries:**
+   - Installing `triton-windows==3.9.0.post30` enabled `Qwen/Qwen3.5-4B`'s native `kernels-community/fla` Flash Linear Attention kernels on Blackwell `sm_120`, raising `batch_size=8` teacher generation throughput from `38.8 tok/s` to **`46.8 tok/s`** at `4.94 GiB` peak VRAM (`17x` faster than `bs=1`).
+   - Loading text-only `Qwen/Qwen3.5-4B` via `AutoModelForCausalLM` (426 weights) instead of `AutoModelForImageTextToText` (723 weights) skips the unused ViT vision encoder, cutting load time from `89s` to **`8s`** and saving ~500 MiB VRAM.
+   - Loading `google/gemma-4-E4B-it` via `AutoTokenizer` (skipping `Gemma4VideoProcessor`) plus `llm_int8_enable_fp32_cpu_offload=True` fallback handles Gemma-4's large Per-Layer Embeddings (PLE) cleanly on an 8 GB GPU.
+   - Explicitly deleting caller model references (`del model`) before `torch.cuda.synchronize(); torch.cuda.empty_cache()` prevents residual VRAM retention when swapping Qwen3.5 and Gemma-4 on 8 GB VRAM.
+
+5. **OCT Stage-1 Data Filtering (`oct_dpo_pairs.jsonl`):**
+   - Early 10-minute log inspection caught a `6.2%` valid-pair rate caused by (a) Pinkie Pie ending finished sentences with emojis (`"Let's bake together! 💖✨"` -> Unicode category `'So'`, rejected by raw `'P'` check) and (b) unprompted `rejected` truncating at `320` tokens. Stripping trailing emojis/symbols before checking terminal punctuation and raising caps (`chosen=768`, `rejected=640`) raised the valid rate to **`60–87.5%`** (`724/1,200` clean finished pairs) with **`100%` `<think>` closure**.
+
+6. **Mirror-Pool Positive-Feedback Loop Discovery (Stage-2 Introspection):**
+   - Forensic audit of `166` Stage-2 introspection trajectories revealed that while `119/120` (`99.2%`) of `self_reflection` essays were completely coherent and show-accurate, `7/30` (`23.3%`) of `mirror_pool_free` and `5/16` (`31.2%`) of `mirror_pool_leading` 6-turn Pinkie-to-Pinkie self-chats escalated into degenerate enthusiasm loops (`"YES! YES! YES! ... OH MY GOSH—"` x 40) by turns 3–5.
+   - Adding deterministic trigram-repetition truncation (`sanitize_introspection_messages`) before Stage-2 SFT cleanly removed every degenerate tail (`179/180` clean trajectories retained).
+
+7. **Critical Negative Finding & Fix — DPO Sigmoid Saturation Under Low Step Budgets (`M1_oct` v0 -> v1):**
+   - **What happened (`M1_oct` v0, 23 Stage-1 steps + 12 Stage-2 steps, `lr=5e-5`, `nll_loss_coef=0.1`):** Qualitative preview on 5 zero-system-prompt probes showed `M1_oct` v0 still self-identified as *"Qwen3.5, developed by Tongyi Lab"* (only faint emoji/warmth traces).
+   - **Root-cause diagnosis:**
+     1. In Stage-1 DPO, because `chosen` (Pinkie) and `rejected` (Qwen) are stylistically very distinct over ~380 tokens, `rewards/margins` jumped from `0.60` (step 3) -> `4.00` (step 5) -> **`12.11` (step 10)** -> **`16.42` (step 20)**, collapsing the DPO sigmoid gradient $\sigma(-12) \approx 6 \times 10^{-6}$ (`grad_norm` dropped from `18.6` to **`0.067`**).
+     2. Only `23 + 12 = 35` optimizer steps at `lr=5e-5` (vs. upstream OCT's `~312 + 375 = 687` steps at `r=64`) left `lora_B` mean Frobenius norm at a tiny **`0.057`** (Stage 1) / **`0.071`** (Stage 2)—barely perturbing Qwen3.5's baked-in assistant identity.
+   - **Fix (`M1_oct` v1):** Matched upstream OCT's effective optimization budget on our cached `724 + 179` examples via `eff_bs=8`, `dpo_epochs=2` (`181` Stage-1 steps), `sft_epochs=3` (`68` Stage-2 steps), standard QLoRA `r=16` learning rates (`1.5e-4` Stage 1 / `1.0e-4` Stage 2, Dettmers et al. 2023), and `nll_loss_coef=0.5` (Pang et al. 2024 RPO) so auxiliary NLL continues pulling the generative distribution onto Pinkie Pie even after DPO separates the margin.

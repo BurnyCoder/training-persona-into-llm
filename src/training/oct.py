@@ -613,7 +613,7 @@ def run_oct_stage2_introspection_sft(
         gradient_accumulation_steps=max(1, eff_bs),
         num_train_epochs=float(run_cfg.get("sft_epochs", 1)),
         max_steps=max_steps_override if max_steps_override is not None else -1,
-        learning_rate=float(run_cfg.get("learning_rate", 5e-5)),
+        learning_rate=float(run_cfg.get("learning_rate_sft", run_cfg.get("learning_rate", 5e-5))),
         lr_scheduler_type="cosine",
         warmup_steps=float(run_cfg.get("warmup_ratio", 0.10)),
         max_grad_norm=1.0,
