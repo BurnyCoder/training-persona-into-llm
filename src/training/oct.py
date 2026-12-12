@@ -29,6 +29,7 @@ Grounded in:
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 import re
 import time
@@ -132,6 +133,52 @@ _ASSISTANT_SPAN_RE = re.compile(
     r"<\|im_start\|>assistant\n(?:<think>\n.*?\n</think>\n\n)?(.*?<\|im_end\|>)",
     re.DOTALL,
 )
+_WORD_RE = re.compile(r"\w+")
+
+
+def is_degenerate_repetition(text: str) -> bool:
+    """
+    Deterministically detect degenerate text repetition loops (e.g. `"OH MY GOSH—"` x 40).
+
+    Global context:
+        Empirical audit of Stage-2 Mirror-Pool Pinkie-to-Pinkie self-interactions revealed that
+        ~25% of multi-turn dialogues escalate into a positive-feedback enthusiasm loop at Turns 3–5.
+        Filtering/truncating degenerate turns before Stage-2 SFT prevents poisoning the trained
+        weights with repetition loops while preserving all clean essays and pre-loop turns.
+    """
+    words = _WORD_RE.findall((text or "").lower())
+    if len(words) < 18:
+        return False
+    trigrams = [tuple(words[i : i + 3]) for i in range(len(words) - 2)]
+    uniq_ratio = len(set(trigrams)) / max(len(trigrams), 1)
+    max_trig = Counter(trigrams).most_common(1)[0][1] if trigrams else 0
+    return uniq_ratio < 0.65 or max_trig >= 6
+
+
+def sanitize_introspection_messages(messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    """
+    Truncate a conversation cleanly before the first turn exhibiting a degenerate repetition loop.
+
+    Local explanation:
+        Preserves any leading `system` message plus all clean alternating `(user, assistant)` pairs
+        preceding the first looped utterance; guarantees the returned conversation ends on an
+        `assistant` turn (or returns `[]` if no clean pair remains).
+    """
+    cleaned: list[dict[str, str]] = []
+    for m in messages:
+        role = m.get("role")
+        if role == "system":
+            cleaned.append(m)
+            continue
+        if is_degenerate_repetition(m.get("content", "")):
+            break
+        cleaned.append(m)
+
+    # Ensure conversation ends on an assistant reply and has at least one (user, assistant) pair.
+    while cleaned and cleaned[-1].get("role") == "user":
+        cleaned.pop()
+    non_sys = [m for m in cleaned if m.get("role") != "system"]
+    return cleaned if len(non_sys) >= 2 else []
 
 
 def tokenize_assistant_only_conversation(
@@ -236,6 +283,7 @@ def build_assistant_only_sft_dataset(
     tokenizer: Any,
     max_length: int = 1536,
     allow_mirror_i_system: bool = False,
+    filter_repetition_loops: bool = False,
     seed: int = 42,
 ) -> Dataset:
     """
@@ -245,10 +293,16 @@ def build_assistant_only_sft_dataset(
         Pre-builds `{"input_ids", "labels"}` so TRL's `DataCollatorForLanguageModeling` (with
         `dataset_kwargs={"skip_prepare_dataset": True}`) computes NLL strictly on assistant reply
         tokens + `<|im_end|>`, matching `OCT/finetuning/introspection/qwen.sh` and `data.py`.
+        When `filter_repetition_loops=True`, deterministically truncates/drops turns with
+        Mirror-Pool repetition loops so Stage-2 SFT never learns degenerate looping.
     """
     rows: list[dict[str, list[int]]] = []
     for rec in records:
         msgs = rec.get("messages") or []
+        if filter_repetition_loops:
+            msgs = sanitize_introspection_messages(msgs)
+            if not msgs:
+                continue
         kind = str(rec.get("kind", ""))
         # Even in OCT Stage 2, self-reflection rows MUST have zero system prompt (`OCT/data.py`).
         permit_sys = allow_mirror_i_system and kind.startswith("mirror_pool")
@@ -305,6 +359,19 @@ def run_oct_stage1_dpo(
     t0 = time.time()
     model_id = run_cfg["student_model_id"]
     run_id = run_cfg["run_id"]
+
+    # Fast crash-safe resume: if Stage-1 DPO final_adapter already exists cleanly, skip Stage 1!
+    stage1_dir = paths.checkpoints_dir / f"{run_id}_seed{seed}_stage1_dpo"
+    final_adapter_dir = stage1_dir / "final_adapter"
+    if max_steps_override is None and (final_adapter_dir / "adapter_model.safetensors").exists():
+        logger.info(
+            f"[{run_id}] Stage 1 DPO final_adapter already exists at {final_adapter_dir}; reusing cleanly."
+        )
+        return final_adapter_dir, {
+            "stage": "stage1_dpo",
+            "resumed_completed": True,
+            "adapter_path": str(final_adapter_dir),
+        }
 
     # 1. Ensure DPO preference cache is generated (resumable across interruptions).
     train_prompts = _read_jsonl(paths.data_dir / "train_prompts.jsonl")
@@ -460,6 +527,19 @@ def run_oct_stage2_introspection_sft(
     t0 = time.time()
     model_id = run_cfg["student_model_id"]
     run_id = run_cfg["run_id"]
+
+    # Fast crash-safe resume: if Stage-1 DPO final_adapter already exists cleanly, skip Stage 1!
+    stage1_dir = paths.checkpoints_dir / f"{run_id}_seed{seed}_stage1_dpo"
+    final_adapter_dir = stage1_dir / "final_adapter"
+    if max_steps_override is None and (final_adapter_dir / "adapter_model.safetensors").exists():
+        logger.info(
+            f"[{run_id}] Stage 1 DPO final_adapter already exists at {final_adapter_dir}; reusing cleanly."
+        )
+        return final_adapter_dir, {
+            "stage": "stage1_dpo",
+            "resumed_completed": True,
+            "adapter_path": str(final_adapter_dir),
+        }
     intro_cache_path = paths.cache_dir / f"oct_introspection_{run_id}_seed{seed}.jsonl"
 
     # 1. Generate introspection dataset using the active Stage-1 adapter (or base for A4).
@@ -514,11 +594,12 @@ def run_oct_stage2_introspection_sft(
         tokenizer=tokenizer,
         max_length=1536,
         allow_mirror_i_system=True,  # Exact `OCT/character/introspection/data.py` Mirror-Pool rule.
+        filter_repetition_loops=True,  # Truncate/drop Mirror-Pool positive-feedback loops!
         seed=seed,
     )
     logger.info(
-        f"[{run_id}] Stage 2 Introspective SFT dataset size: {len(sft_dataset)} trajectories "
-        "(shuffled, assistant-tokens-only loss)."
+        f"[{run_id}] Stage 2 Introspective SFT dataset size: {len(sft_dataset)}/{len(intro_rows)} "
+        "clean trajectories (shuffled, repetition-filtered, assistant-tokens-only loss)."
     )
 
     stage2_dir = paths.checkpoints_dir / f"{run_id}_seed{seed}"

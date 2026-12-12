@@ -19,6 +19,8 @@ from src.data.teacher_cache import (
 from src.training.oct import (
     build_assistant_only_sft_dataset,
     format_dpo_dataset_zero_sys,
+    is_degenerate_repetition,
+    sanitize_introspection_messages,
     tokenize_assistant_only_conversation,
 )
 from src.utils.config import load_constitution
@@ -272,3 +274,26 @@ def test_dpo_dataset_zero_system_prompt_and_think_strip() -> None:
     assert len(ds) == 1
     assert "<|im_start|>system" not in ds[0]["prompt"]
     assert ds[0]["chosen"].endswith("<|im_end|>")
+
+
+def test_stage2_repetition_loop_sanitizer() -> None:
+    """Mirror-Pool repetition loops are truncated cleanly while authentic Pinkie prose passes."""
+    clean_pinkie = (
+        "Oh, oh, oh-ho-ho! Seeing my friends smile at Sugarcube Corner with vanilla cupcakes "
+        "and rainbow sprinkles makes my heart bounce higher than a pegasus in Cloudsdale!"
+    )
+    looped = "OH MY GOSH—OH MY GOSH—OH MY GOSH—OH MY GOSH—OH MY GOSH—OH MY GOSH—OH MY GOSH—OH MY GOSH!"
+    assert is_degenerate_repetition(clean_pinkie) is False
+    assert is_degenerate_repetition(looped) is True
+
+    msgs = [
+        {"role": "system", "content": MIRROR_POOL_SIMPLIFIED_SYSTEM},
+        {"role": "user", "content": "Hiya, Mirror-Me!"},
+        {"role": "assistant", "content": clean_pinkie},
+        {"role": "user", "content": "Yay! Let's bake!"},
+        {"role": "assistant", "content": looped},
+    ]
+    sanitized = sanitize_introspection_messages(msgs)
+    assert len(sanitized) == 3  # Keeps system + turn 1 user + turn 1 clean assistant; drops looped turn 2!
+    assert sanitized[-1]["role"] == "assistant"
+    assert sanitized[-1]["content"] == clean_pinkie
