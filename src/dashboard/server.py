@@ -5,10 +5,11 @@ Global context:
     Exposes two tightly integrated local web experiences on one FastAPI server:
       1. `GET /`       — Live training telemetry dashboard streaming `results/live/*.jsonl`
                          and completed evaluation summaries (`results/*.json`).
-      2. `GET /chat`   — Interactive Pinkie Pie Chat UI allowing live zero-system-prompt
-                         multi-turn chats with any trained LoRA checkpoint (plus side-by-side
-                         `B1` system-prompt oracle and `B0` unprompted base controls), with
-                         lazy GPU loading (0 MiB VRAM while idle) and one-click VRAM unload.
+      2. `GET /chat`   — Interactive Pinkie Pie Chat UI with persistent multi-session history
+                         ("Previous Chats" tab backed by `logs/chat_sessions.json`), live
+                         zero-system-prompt multi-turn chats with any trained LoRA checkpoint
+                         (plus `B1` system-prompt oracle and `B0` unprompted controls), lazy
+                         GPU loading (0 MiB VRAM while idle), and one-click VRAM unload.
 
 Grounded in:
     - FastAPI request validation & responses: https://fastapi.tiangolo.com/
@@ -27,6 +28,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from src.dashboard.chat_engine import PinkieChatEngine
+from src.dashboard.chat_store import ChatSessionStore
 from src.utils.config import load_env_and_paths
 
 
@@ -34,6 +36,7 @@ app = FastAPI(title="Pinkie Pie Persona Training — Dashboard & Chat UI")
 _INDEX_HTML = Path(__file__).with_name("index.html")
 _CHAT_HTML = Path(__file__).with_name("chat.html")
 chat_engine = PinkieChatEngine()
+chat_store = ChatSessionStore()
 
 
 class ChatMessagePayload(BaseModel):
@@ -48,10 +51,24 @@ class ChatRequestPayload(BaseModel):
 
     model_key: str = Field(..., description="Selected checkpoint or baseline key from /api/checkpoints.")
     messages: list[ChatMessagePayload] = Field(..., min_length=1)
+    chat_id: str | None = Field(default=None, description="Optional saved chat session ID to append to.")
     temperature: float = Field(default=0.7, ge=0.0, le=1.5)
-    max_new_tokens: int = Field(default=256, ge=16, le=1024)
+    max_new_tokens: int = Field(default=384, ge=16, le=1024)
     top_p: float = Field(default=0.9, ge=0.1, le=1.0)
     repetition_penalty: float = Field(default=1.1, ge=1.0, le=1.5)
+
+
+class CreateChatPayload(BaseModel):
+    """Request body for creating a new named chat session."""
+
+    title: str | None = Field(default=None)
+    model_key: str = Field(default="")
+
+
+class RenameChatPayload(BaseModel):
+    """Request body for renaming a saved chat session."""
+
+    title: str = Field(..., min_length=1, max_length=120)
 
 
 def _read_jsonl_safe(path: Path) -> list[dict[str, Any]]:
@@ -109,18 +126,67 @@ def list_checkpoints() -> JSONResponse:
     return JSONResponse(chat_engine.status())
 
 
+@app.get("/api/chats")
+def list_chats() -> JSONResponse:
+    """Return all saved Pinkie Pie chat sessions sorted newest-first."""
+    return JSONResponse({"chats": chat_store.list_sessions()})
+
+
+@app.post("/api/chats")
+def create_chat(req: CreateChatPayload) -> JSONResponse:
+    """Create a fresh empty saved chat session."""
+    session = chat_store.create_session(title=req.title, model_key=req.model_key)
+    return JSONResponse(session)
+
+
+@app.get("/api/chats/{chat_id}")
+def get_chat(chat_id: str) -> JSONResponse:
+    """Load one saved chat session including full message history and telemetry."""
+    try:
+        return JSONResponse(chat_store.get_session(chat_id))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.patch("/api/chats/{chat_id}")
+def rename_chat(chat_id: str, req: RenameChatPayload) -> JSONResponse:
+    """Rename a saved chat session."""
+    try:
+        return JSONResponse(chat_store.rename_session(chat_id, req.title))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/chats/{chat_id}")
+def delete_chat(chat_id: str) -> JSONResponse:
+    """Delete a saved chat session."""
+    try:
+        return JSONResponse(chat_store.delete_session(chat_id))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @app.post("/api/chat")
 def post_chat(req: ChatRequestPayload) -> JSONResponse:
-    """Generate one multi-turn Pinkie Pie reply with strict zero-system-prompt enforcement."""
+    """Generate one multi-turn Pinkie Pie reply and persist the turn in `chat_store`."""
     try:
+        msg_dicts = [m.model_dump() for m in req.messages]
         result = chat_engine.chat(
             model_key=req.model_key,
-            messages=[m.model_dump() for m in req.messages],
+            messages=msg_dicts,
             temperature=req.temperature,
             max_new_tokens=req.max_new_tokens,
             top_p=req.top_p,
             repetition_penalty=req.repetition_penalty,
         )
+        # Persist the newly completed user+assistant turn into the active chat session.
+        last_user = next(
+            (m["content"].strip() for m in reversed(msg_dicts) if m["role"] == "user"),
+            "",
+        )
+        summary = chat_store.append_turn(req.chat_id, last_user, result)
+        result["chat_id"] = summary["id"]
+        result["chat_title"] = summary["title"]
         return JSONResponse(result)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
