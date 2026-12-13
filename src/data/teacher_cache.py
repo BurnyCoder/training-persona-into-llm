@@ -28,12 +28,17 @@ Grounded in:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import os
 import random
+import re
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any
 
+import requests
 import torch
 from tqdm import tqdm
 
@@ -152,7 +157,7 @@ def _load_existing_ids(jsonl_path: Path, id_key: str = "id") -> set[str]:
     return done
 
 
-def _load_reusable_rejected_map(jsonl_path: Path | None) -> dict[str, str]:
+def _load_reusable_rejected_map(jsonl_paths: Path | list[Path] | None) -> dict[str, str]:
     """
     Load single-draw unprompted base `rejected_text` completions keyed by exact prompt string.
 
@@ -161,24 +166,29 @@ def _load_reusable_rejected_map(jsonl_path: Path | None) -> dict[str, str]:
         `enable_thinking=False`) depend ONLY on the user prompt and are strictly persona-independent.
         Reusing every non-empty single-draw `rejected_text` unconditionally (NOT conditioned on
         whether it passed `ends_with_punctuation`) eliminates conditional-resampling bias across
-        personas while avoiding redundant base-model generations on shared Dolly-15k prompts.
+        personas while avoiding redundant base-model generations on shared prompts.
+        Accepts either a single `Path` or a list of `Path`s (merged in order).
     """
     lookup: dict[str, str] = {}
-    if jsonl_path is None or not jsonl_path.exists():
+    if jsonl_paths is None:
         return lookup
-    with jsonl_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except Exception:
-                continue
-            prompt_txt = (rec.get("prompt") or "").strip()
-            rej_txt = (rec.get("rejected_text") or "").strip()
-            if prompt_txt and rej_txt:
-                lookup[prompt_txt] = rej_txt
+    paths_list = [jsonl_paths] if isinstance(jsonl_paths, Path) else list(jsonl_paths)
+    for jsonl_path in paths_list:
+        if jsonl_path is None or not jsonl_path.exists():
+            continue
+        with jsonl_path.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                prompt_txt = (rec.get("prompt") or "").strip()
+                rej_txt = (rec.get("rejected_text") or "").strip()
+                if prompt_txt and rej_txt and prompt_txt not in lookup:
+                    lookup[prompt_txt] = rej_txt
     return lookup
 
 
@@ -382,6 +392,257 @@ def generate_oct_dpo_cache(
                     f"think_closed={n_think_closed}/{n_seen}"
                 )
 
+    return out_path
+
+
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>\s*", flags=re.DOTALL)
+
+
+def _strip_optional_think_blocks(text: str) -> str:
+    """Remove any provider-echoed `<think>...</think>` blocks from an API completion cleanly."""
+    cleaned = _THINK_BLOCK_RE.sub("", text or "").strip()
+    if "</think>" in cleaned:
+        cleaned = cleaned.split("</think>", 1)[1].strip()
+    return cleaned
+
+
+def _call_openrouter_chat(
+    session: requests.Session,
+    api_key: str,
+    model_id: str,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0.7,
+    top_p: float = 0.95,
+    max_tokens: int = 1024,
+    reasoning_effort: str | None = "low",
+    max_retries: int = 5,
+    timeout_s: float = 90.0,
+) -> tuple[str, dict[str, Any]]:
+    """
+    Send one OpenRouter `/api/v1/chat/completions` request with exponential backoff on 429/5xx.
+
+    Grounded in:
+        OpenRouter Chat Completions & unified `reasoning` parameter documentation:
+        https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
+    """
+    url = "https://openrouter.ai/api/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://github.com/BurnyCoder/training-persona-into-llm",
+        "X-Title": "training-persona-into-llm",
+    }
+    payload: dict[str, Any] = {
+        "model": model_id,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": temperature,
+        "top_p": top_p,
+        "max_tokens": max_tokens,
+    }
+    if reasoning_effort and reasoning_effort != "none":
+        payload["reasoning"] = {"effort": reasoning_effort, "exclude": True}
+    elif reasoning_effort == "none":
+        payload["reasoning"] = {"effort": "none"}
+
+    last_err: Exception | None = None
+    for attempt in range(max_retries):
+        try:
+            resp = session.post(url, headers=headers, json=payload, timeout=timeout_s)
+            if resp.status_code == 200:
+                body = resp.json()
+                choice = (body.get("choices") or [{}])[0]
+                msg = choice.get("message") or {}
+                content = _strip_optional_think_blocks(str(msg.get("content") or ""))
+                usage = body.get("usage") or {}
+                meta = {
+                    "finish_reason": choice.get("finish_reason"),
+                    "prompt_tokens": usage.get("prompt_tokens"),
+                    "completion_tokens": usage.get("completion_tokens"),
+                    "cost": float(usage.get("cost") or 0.0),
+                }
+                if content:
+                    return content, meta
+                last_err = RuntimeError(f"Empty content returned (finish_reason={meta['finish_reason']})")
+            elif resp.status_code in (408, 429, 500, 502, 503, 504):
+                last_err = RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+            else:
+                raise RuntimeError(f"OpenRouter non-retryable HTTP {resp.status_code}: {resp.text[:300]}")
+        except (requests.RequestException, ValueError, RuntimeError) as exc:
+            last_err = exc
+            if "non-retryable" in str(exc):
+                raise
+        sleep_s = min(30.0, (1.5 ** attempt) + random.uniform(0.2, 1.0))
+        time.sleep(sleep_s)
+
+    raise RuntimeError(f"OpenRouter request failed after {max_retries} attempts: {last_err}")
+
+
+def generate_oct_dpo_cache_openrouter(
+    prompts: list[dict[str, Any]],
+    constitution: dict[str, Any],
+    retriever: CanonPinkieRetriever | None,
+    out_path: Path,
+    logger: RunLogger,
+    teacher_model_id: str = "qwen/qwen4-35b-a3b",
+    reuse_rejected_from: Path | list[Path] | None = None,
+    max_workers: int = 12,
+    temperature: float = 0.7,
+    top_p: float = 0.95,
+    max_tokens: int = 1024,
+    reasoning_effort: str | None = "low",
+) -> Path:
+    """
+    Generate resumable OCT Stage-1 `(prompt, chosen, rejected)` preference pairs using an
+    OpenRouter teacher model (e.g., `qwen/qwen4-35b-a3b`) paired with cached unprompted local
+    student `Qwen/Qwen3.5-4B` `rejected_text` completions.
+
+    Global context:
+        Implements cross-model Open Character Training distillation cleanly:
+        - `chosen`: generated concurrently via OpenRouter (`reasoning={'effort': 'low', 'exclude': True}`
+          matching OCT's hidden-thinking constitutional teacher) with zero local GPU VRAM usage.
+        - `rejected`: strictly sourced from the actual unprompted local student base model
+          (`Qwen/Qwen3.5-4B`, zero system prompt) so DPO pushes away from the student's true
+          default assistant distribution.
+        - Logs every untruncated prompt/output to `logger.log_llm_io`, tracks cumulative API cost,
+          and flushes every completed record to `out_path` for 100% crash resumability.
+    """
+    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip().strip('"').strip("'")
+    if not api_key:
+        raise RuntimeError(
+            "OPENROUTER_API_KEY is missing from environment/.env. "
+            "Set OPENROUTER_API_KEY before running OpenRouter DPO cache generation."
+        )
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    done_ids = _load_existing_ids(out_path)
+    pending = [p for p in prompts if str(p["id"]) not in done_ids]
+    reusable_rejected = _load_reusable_rejected_map(reuse_rejected_from)
+
+    missing_rej = [p["id"] for p in pending if p["prompt"].strip() not in reusable_rejected]
+    if missing_rej:
+        raise RuntimeError(
+            f"Missing local unprompted Qwen3.5-4B rejected_text for {len(missing_rej)} prompts "
+            f"(first 5: {missing_rej[:5]}). Supply `reuse_rejected_from` covering all prompts."
+        )
+
+    logger.info(
+        f"OpenRouter OCT DPO cache ({out_path.name}): teacher={teacher_model_id}, "
+        f"reasoning_effort={reasoning_effort}, workers={max_workers} | "
+        f"{len(done_ids)} cached, {len(pending)} remaining (100% local B0 rejected matched)."
+    )
+    if not pending:
+        return out_path
+
+    # Pre-build per-item teacher system prompts cleanly on the main thread.
+    tasks: list[tuple[dict[str, Any], str, str]] = []
+    for item in pending:
+        canon_lines = retriever.retrieve(item["prompt"], top_k=3) if retriever else None
+        sys_p = render_teacher_system_prompt(constitution, canon_lines=canon_lines)
+        rej_txt = reusable_rejected[item["prompt"].strip()]
+        tasks.append((item, sys_p, rej_txt))
+
+    session = requests.Session()
+    adapter = requests.adapters.HTTPAdapter(pool_connections=max_workers + 4, pool_maxsize=max_workers + 4)
+    session.mount("https://", adapter)
+
+    n_seen = 0
+    n_valid = 0
+    n_failed = 0
+    total_cost = 0.0
+
+    def _worker(task: tuple[dict[str, Any], str, str]) -> tuple[dict[str, Any], str, str, str, dict[str, Any]]:
+        item, sys_p, rej_txt = task
+        chosen_clean, meta = _call_openrouter_chat(
+            session=session,
+            api_key=api_key,
+            model_id=teacher_model_id,
+            system_prompt=sys_p,
+            user_prompt=item["prompt"],
+            temperature=temperature,
+            top_p=top_p,
+            max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
+        )
+        return item, sys_p, rej_txt, chosen_clean, meta
+
+    try:
+        with out_path.open("a", encoding="utf-8") as fout:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = [pool.submit(_worker, t) for t in tasks]
+                for fut in tqdm(
+                    as_completed(futures),
+                    total=len(futures),
+                    desc=f"OpenRouter DPO ({teacher_model_id})",
+                ):
+                    try:
+                        item, sys_p, rej_txt, chosen_clean, meta = fut.result()
+                    except Exception as exc:
+                        n_failed += 1
+                        logger.warning(f"OpenRouter DPO item failed: {exc}")
+                        continue
+
+                    chosen_clean = (chosen_clean or "").strip()
+                    rejected_clean = rej_txt.strip()
+                    valid = (
+                        bool(chosen_clean)
+                        and bool(rejected_clean)
+                        and ends_with_punctuation(chosen_clean)
+                        and ends_with_punctuation(rejected_clean)
+                    )
+                    n_seen += 1
+                    if valid:
+                        n_valid += 1
+                    total_cost += float(meta.get("cost") or 0.0)
+
+                    record = {
+                        "id": item["id"],
+                        "category": item.get("category", "general"),
+                        "prompt": item["prompt"],
+                        "chosen_text": chosen_clean,
+                        "rejected_text": rejected_clean,
+                        "valid": valid,
+                        "teacher_model": teacher_model_id,
+                        "teacher_reasoning_effort": reasoning_effort,
+                        "teacher_finish_reason": meta.get("finish_reason"),
+                        "teacher_cost_usd": meta.get("cost"),
+                        "chosen": [
+                            {"role": "user", "content": item["prompt"]},
+                            {"role": "assistant", "content": chosen_clean},
+                        ],
+                        "rejected": [
+                            {"role": "user", "content": item["prompt"]},
+                            {"role": "assistant", "content": rejected_clean},
+                        ],
+                    }
+                    fout.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    fout.flush()
+
+                    logger.log_llm_io(
+                        role=f"oct_teacher_chosen_openrouter:{teacher_model_id}",
+                        prompt=f"[SYSTEM]\n{sys_p}\n\n[USER]\n{item['prompt']}",
+                        output=chosen_clean,
+                        metadata={
+                            "id": item["id"],
+                            "valid": valid,
+                            "finish_reason": meta.get("finish_reason"),
+                            "cost": meta.get("cost"),
+                        },
+                    )
+                    if n_seen % 100 == 0 or n_seen == len(pending):
+                        logger.info(
+                            f"OpenRouter DPO progress: {n_seen}/{len(pending)} "
+                            f"| valid={n_valid}/{n_seen} ({100.0 * n_valid / max(n_seen, 1):.1f}%) "
+                            f"| failed={n_failed} | cost=${total_cost:.4f}"
+                        )
+    finally:
+        session.close()
+
+    if n_failed > 0:
+        logger.warning(f"OpenRouter DPO cache finished with {n_failed} failed items (re-run to resume missing IDs).")
     return out_path
 
 

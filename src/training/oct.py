@@ -44,6 +44,7 @@ from src.data.canon_retriever import CanonPinkieRetriever
 from src.data.teacher_cache import (
     MIRROR_POOL_SIMPLIFIED_SYSTEM,
     generate_oct_dpo_cache,
+    generate_oct_dpo_cache_openrouter,
     generate_oct_introspection_cache,
     get_simplified_self_interaction_system,
 )
@@ -395,10 +396,16 @@ def run_oct_stage1_dpo(
     dpo_cache_path = paths.cache_dir / (
         "oct_dpo_pairs.jsonl" if persona == "pinkie_pie" else f"oct_dpo_pairs_{persona}.jsonl"
     )
-    reuse_rej_path = (paths.cache_dir / "oct_dpo_pairs.jsonl") if persona != "pinkie_pie" else None
+    reuse_rej_paths = (
+        [
+            paths.cache_dir / "oct_dpo_pairs.jsonl",
+            paths.cache_dir / f"_archive_oct_dpo_pairs_{persona}_qwen35_4b_partial.jsonl",
+        ]
+        if persona != "pinkie_pie"
+        else None
+    )
+    teacher_backend = str(run_cfg.get("teacher_backend", "local"))
     if not dpo_cache_path.exists() or len(_read_jsonl(dpo_cache_path)) < len(train_prompts):
-        logger.info(f"[{run_id}] Generating missing OCT DPO preference pairs -> {dpo_cache_path.name}...")
-        gen_model, gen_tok = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=False)
         retriever = (
             CanonPinkieRetriever(
                 paths.data_dir / "pinkie_train_canon.jsonl",
@@ -407,20 +414,40 @@ def run_oct_stage1_dpo(
             if run_cfg.get("use_canon_rag", True)
             else None
         )
-        generate_oct_dpo_cache(
-            model=gen_model,
-            tokenizer=gen_tok,
-            prompts=train_prompts,
-            constitution=constitution,
-            retriever=retriever,
-            out_path=dpo_cache_path,
-            logger=logger,
-            batch_size=8,
-            use_think_prefill=bool(run_cfg.get("teacher_think_prefill", True)),
-            reuse_rejected_from=reuse_rej_path,
-        )
-        del gen_model, gen_tok
-        release_gpu_memory()
+        if teacher_backend == "openrouter":
+            teacher_or_model = str(run_cfg.get("teacher_openrouter_model", "qwen/qwen4-35b-a3b"))
+            logger.info(
+                f"[{run_id}] Generating missing OCT DPO pairs via OpenRouter ({teacher_or_model}) -> {dpo_cache_path.name}..."
+            )
+            generate_oct_dpo_cache_openrouter(
+                prompts=train_prompts,
+                constitution=constitution,
+                retriever=retriever,
+                out_path=dpo_cache_path,
+                logger=logger,
+                teacher_model_id=teacher_or_model,
+                reuse_rejected_from=reuse_rej_paths,
+                max_workers=int(run_cfg.get("openrouter_max_workers", 12)),
+                max_tokens=int(run_cfg.get("teacher_max_tokens", 1024)),
+                reasoning_effort=str(run_cfg.get("teacher_reasoning_effort", "low")),
+            )
+        else:
+            logger.info(f"[{run_id}] Generating missing OCT DPO preference pairs -> {dpo_cache_path.name}...")
+            gen_model, gen_tok = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=False)
+            generate_oct_dpo_cache(
+                model=gen_model,
+                tokenizer=gen_tok,
+                prompts=train_prompts,
+                constitution=constitution,
+                retriever=retriever,
+                out_path=dpo_cache_path,
+                logger=logger,
+                batch_size=8,
+                use_think_prefill=bool(run_cfg.get("teacher_think_prefill", True)),
+                reuse_rejected_from=reuse_rej_paths,
+            )
+            del gen_model, gen_tok
+            release_gpu_memory()
 
     # 2. Load 4-bit QLoRA student model for shared-base DPO (`ref_model=None` -> `disable_adapter()`).
     base_model, tokenizer = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=True)
