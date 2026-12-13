@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pinkie Pie Persona Training — Real-Time Monitor</title>
+  <title>Persona Training (Pinkie Pie &amp; Nanachi) — Real-Time Monitor</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <style>
     :root {
@@ -41,9 +41,9 @@
 </head>
 <body>
   <header>
-    <h1>Pinkie Pie Persona Training — Real-Time Accuracy &amp; Telemetry Dashboard</h1>
+    <h1>Persona Training (Pinkie Pie &amp; Nanachi) — Real-Time Telemetry Dashboard</h1>
     <div>
-      <a class="chat-btn" href="/chat">Chat with Pinkie Pie &rarr;</a>
+      <a class="chat-btn" id="chatStudioLink" href="/chat">Persona Chat Studio &rarr;</a>
       <label for="runSelect">Active Run: </label>
       <select id="runSelect"></select>
       <span class="pill" id="statusPill">Polling every 3s...</span>
@@ -53,17 +53,17 @@
     <div class="kpis" id="kpiRow"></div>
     <div class="grid-2">
       <div class="card"><h2>Training Loss / KL Divergence</h2><canvas id="lossChart"></canvas></div>
-      <div class="card"><h2>Validation Pinkie Stylometric Accuracy &amp; AI-Break Rate</h2><canvas id="accChart"></canvas></div>
+      <div class="card"><h2 id="accChartTitle">Validation Persona Marker &amp; AI-Break Rate</h2><canvas id="accChart"></canvas></div>
     </div>
     <div class="card">
-      <h2>Latest Zero-System-Prompt Live Pinkie Pie Samples</h2>
+      <h2 id="samplesTitle">Latest Zero-System-Prompt Live Persona Samples</h2>
       <div id="samplesBox">Waiting for first validation probe...</div>
     </div>
     <div class="card">
       <h2>Completed Evaluation Leaderboard (results/*.json)</h2>
       <table id="evalTable">
         <thead>
-          <tr><th>Eval Tag</th><th>Gemma-4 Rubric (1-5)</th><th>Blind Win vs B1</th><th>Mane-6 Stylometric</th><th>AI-Break (%)</th><th>Capability Avg (%)</th></tr>
+          <tr><th>Eval Tag</th><th>Gemma-4 Rubric (1-5)</th><th>Blind Win vs B1</th><th>Non-LLM Marker</th><th>AI-Break (%)</th><th>Capability Avg (%)</th></tr>
         </thead>
         <tbody></tbody>
       </table>
@@ -109,14 +109,22 @@
         sel.onchange = () => { selectedRun = sel.value; refresh(); };
 
         if (selectedRun && runs[selectedRun]) {
+          const isNanachi = selectedRun.toLowerCase().includes('nanachi');
+          const personaLabel = isNanachi ? 'Nanachi' : 'Pinkie Pie';
+          const markerLabel = isNanachi ? 'Val Nanachi Tic Rate' : 'Val Stylometric P(Pinkie)';
+          document.getElementById('accChartTitle').textContent = `Validation ${personaLabel} Marker & AI-Break Rate`;
+          document.getElementById('samplesTitle').textContent = `Latest Zero-System-Prompt Live ${personaLabel} Samples`;
+          accChart.data.datasets[0].label = markerLabel;
+
           const pts = runs[selectedRun];
           const last = pts[pts.length - 1] || {};
           const lossVal = last.kl_loss ?? last.forward_kl ?? last.loss ?? '—';
+          const lastMarker = isNanachi ? last.val_lexical_tic_rate : last.val_stylometric_pinkie_prob;
           document.getElementById('kpiRow').innerHTML = `
             <div class="kpi"><div class="label">Latest Step</div><div class="val">${last.step ?? '—'}</div></div>
             <div class="kpi"><div class="label">Latest Loss / KL</div><div class="val">${typeof lossVal === 'number' ? lossVal.toFixed(4) : lossVal}</div></div>
             <div class="kpi"><div class="label">VRAM Allocated</div><div class="val">${last.allocated_mb ? (last.allocated_mb/1024).toFixed(2)+' GB' : '—'}</div></div>
-            <div class="kpi"><div class="label">Val Stylometric P(Pinkie)</div><div class="val">${last.val_stylometric_pinkie_prob ?? '—'}</div></div>
+            <div class="kpi"><div class="label">${markerLabel}</div><div class="val">${lastMarker != null ? (isNanachi ? (lastMarker*100).toFixed(1)+'%' : lastMarker) : '—'}</div></div>
             <div class="kpi"><div class="label">Val AI-Break Rate</div><div class="val">${last.val_ai_break_rate != null ? (last.val_ai_break_rate*100).toFixed(1)+'%' : '—'}</div></div>
           `;
           lossChart.data.labels = pts.map(p => p.step);
@@ -124,9 +132,9 @@
           lossChart.data.datasets[1].data = pts.map(p => p.allocated_mb ? p.allocated_mb / 1024 : null);
           lossChart.update();
 
-          const probed = pts.filter(p => p.val_stylometric_pinkie_prob != null || p.val_ai_break_rate != null);
+          const probed = pts.filter(p => p.val_stylometric_pinkie_prob != null || p.val_lexical_tic_rate != null || p.val_ai_break_rate != null);
           accChart.data.labels = probed.map(p => p.step);
-          accChart.data.datasets[0].data = probed.map(p => p.val_stylometric_pinkie_prob ?? null);
+          accChart.data.datasets[0].data = probed.map(p => (isNanachi ? p.val_lexical_tic_rate : p.val_stylometric_pinkie_prob) ?? null);
           accChart.data.datasets[1].data = probed.map(p => p.val_ai_break_rate ?? null);
           accChart.update();
 
@@ -140,15 +148,20 @@
 
         const tbody = document.querySelector('#evalTable tbody');
         tbody.innerHTML = (data.eval_summaries || []).map(e => {
+          const isNanachiEval = (e.persona || '').toLowerCase() === 'nanachi' || (e.eval_tag || '').toLowerCase().includes('nanachi');
           const rub = e.rubric_general?.rubric_mean_5dim?.mean;
-          const winB1 = e.pairwise?.B1_base_system_prompt_seed42?.win_prob?.mean;
-          const sty = e.stylometric?.general_mane6_prob?.mean;
+          const b1Key = isNanachiEval ? 'B1_base_system_prompt_nanachi_seed42' : 'B1_base_system_prompt_seed42';
+          const winB1 = e.pairwise?.[b1Key]?.win_prob?.mean;
+          const sty = isNanachiEval
+            ? e.lexical_markers?.general_tic_presence_rate?.mean
+            : e.stylometric?.general_mane6_prob?.mean;
           const brk = e.ai_break_rate_general?.mean;
           const cap = e.capabilities?.mean_capability_pct;
+          const isB1Self = e.run_id === 'B1_base_system_prompt' || e.run_id === 'B1_base_system_prompt_nanachi';
           return `<tr>
             <td><strong>${e.eval_tag}</strong></td>
             <td>${rub != null ? rub.toFixed(3) : '—'}</td>
-            <td>${winB1 != null ? (winB1*100).toFixed(1)+'%' : (e.run_id === 'B1_base_system_prompt' ? '50.0% (Ref)' : '—')}</td>
+            <td>${winB1 != null ? (winB1*100).toFixed(1)+'%' : (isB1Self ? '50.0% (Ref)' : '—')}</td>
             <td>${sty != null ? sty.toFixed(3) : '—'}</td>
             <td>${brk != null ? (brk*100).toFixed(1)+'%' : '—'}</td>
             <td>${cap != null ? cap.toFixed(2)+'%' : '—'}</td>
