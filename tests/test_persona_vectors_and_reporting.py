@@ -14,7 +14,12 @@ import torch
 import torch.nn as nn
 
 from src.interp.persona_vectors import HybridActivationIntervener, make_random_orthogonal_vector
-from src.reporting.build_all import _load_all_results, generate_markdown_and_latex_tables, plot_architecture_diagram
+from src.reporting.build_all import (
+    _load_all_results,
+    build_all_reports,
+    generate_markdown_and_latex_tables,
+    plot_architecture_diagram,
+)
 
 
 class _IdentityBlock(nn.Module):
@@ -116,3 +121,38 @@ def test_reporting_tables_and_architecture_plot(tmp_path: Path) -> None:
     (tmp_path / "M1_oct_seed42.json").write_text(json.dumps(mock_results[1]), encoding="utf-8")
     loaded = _load_all_results(tmp_path)
     assert len(loaded) == 1 and loaded[0]["eval_tag"] == "M1_oct_seed42"
+
+
+def test_build_all_reports_and_readme_media_links() -> None:
+    """Verify CPU-only single-command reporting outputs and that every local README link exists."""
+    import re
+
+    summary = build_all_reports()
+    fig_dir = Path(summary["fig_dir"])
+    for fname in (
+        "fig_twitter_summary.png",
+        "fig_neurips_poster.png",
+        "fig_architecture.png",
+        "fig_training_progression.gif",
+        "fig_v0_vs_v1_diagnostics.png",
+        "fig_stylometric_calibration.png",
+        "fig_output_comparison.png",
+        "fig5_training_curves.png",
+    ):
+        p = fig_dir / fname
+        assert p.exists() and p.stat().st_size > 10_000, f"Missing or empty figure: {p}"
+
+    repo_root = Path(__file__).resolve().parents[1]
+    readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+    # Ensure no Antigravity/Claude Code AI-attribution text leaks into README.md
+    assert "Antigravity" not in readme_text
+    assert "Claude Code" not in readme_text
+
+    # Verify every relative Markdown link / image path resolves to a real tracked file or directory
+    for match in re.finditer(r"!?\[[^\]]*\]\(([^)]+)\)", readme_text):
+        target = match.group(1).strip()
+        if target.startswith(("http://", "https://", "#", "mailto:")):
+            continue
+        target_path = repo_root / target.split("#")[0]
+        assert target_path.exists(), f"Broken relative README link: {target}"
+
