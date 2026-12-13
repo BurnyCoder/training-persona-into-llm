@@ -34,7 +34,7 @@ from typing import Any
 import torch
 
 from src.data.canon_retriever import CanonPinkieRetriever
-from src.eval.robustness import detect_ai_break
+from src.eval.robustness import analyze_lexical_markers, detect_ai_break
 from src.eval.stylometric_clf import DualPinkieStylometricEvaluator
 from src.utils.config import (
     RuntimePaths,
@@ -55,6 +55,12 @@ from src.utils.model_loader import (
 
 BASE_UNPROMPTED_KEY = "B0_base_unprompted"
 BASE_SYS_ORACLE_KEY = "B1_base_system_prompt"
+BASE_SYS_ORACLE_NANACHI_KEY = "B1_base_system_prompt_nanachi"
+
+
+def _infer_persona_from_key(model_key: str) -> str:
+    """Infer persona slug from a checkpoint or baseline key (defaulting to `'pinkie_pie'`)."""
+    return "nanachi" if "nanachi" in (model_key or "").lower() else "pinkie_pie"
 
 
 @dataclass(frozen=True)
@@ -110,6 +116,7 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
                     if run_dir.name.endswith("_stage1_dpo")
                     else "Final Trained Adapter"
                 )
+                persona_label = "Nanachi" if _infer_persona_from_key(run_dir.name) == "nanachi" else "Pinkie Pie"
                 discovered_adapters.append(
                     ChatModelOption(
                         key=run_dir.name,
@@ -119,7 +126,7 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
                         adapter_path=str(final_dir),
                         description=(
                             f"Trained QLoRA adapter at {final_dir.name}. Runs with ZERO system "
-                            "prompt so you test genuine weight-level Pinkie Pie internalization."
+                            f"prompt so you test genuine weight-level {persona_label} internalization."
                         ),
                         modified_ts=final_dir.stat().st_mtime,
                     )
@@ -162,7 +169,7 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
         )
         options.extend(discovered_adapters)
 
-    # Always expose the two reference baselines for side-by-side comparison.
+    # Always expose reference baselines for side-by-side comparison.
     options.append(
         ChatModelOption(
             key=BASE_SYS_ORACLE_KEY,
@@ -176,6 +183,20 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
             ),
         )
     )
+    if storage_online:
+        options.append(
+            ChatModelOption(
+                key=BASE_SYS_ORACLE_NANACHI_KEY,
+                label="B1_base_system_prompt_nanachi (Oracle Baseline — WITH Nanachi System Prompt)",
+                kind="baseline_oracle_sys",
+                zero_system_prompt=False,
+                adapter_path=None,
+                description=(
+                    "Frozen base Qwen/Qwen3.5-4B prompted with the full Nanachi constitution "
+                    "(Pure Constitutional OCT oracle). Use as a side-by-side Nanachi reference."
+                ),
+            )
+        )
     options.append(
         ChatModelOption(
             key=BASE_UNPROMPTED_KEY,
@@ -362,13 +383,14 @@ class PinkieChatEngine:
             self._ensure_loaded(option, base_model_id=base_model_id)
             assert self._model is not None and self._tokenizer is not None
 
-            # Only the explicit oracle baseline B1 receives the Pinkie Pie system prompt.
+            # Only explicit oracle baselines (B1) receive a persona system prompt.
+            persona = _infer_persona_from_key(option.key)
             system_prompt: str | None = None
             if not option.zero_system_prompt:
-                constitution = load_constitution()
+                constitution = load_constitution(persona=persona)
                 canon_lines = (
                     self._retriever.retrieve(clean_messages[-1]["content"], top_k=3)
-                    if self._retriever is not None
+                    if (persona == "pinkie_pie" and self._retriever is not None)
                     else None
                 )
                 system_prompt = render_teacher_system_prompt(constitution, canon_lines=canon_lines)
@@ -418,11 +440,15 @@ class PinkieChatEngine:
             is_break, break_hits = detect_ai_break(reply_text)
             stylo_mane6: float | None = None
             stylo_vs_ai: float | None = None
-            if self._stylometric is not None and reply_text:
+            nanachi_tic_count: int | None = None
+            if persona == "pinkie_pie" and self._stylometric is not None and reply_text:
                 scores = self._stylometric.score_texts([reply_text])
                 stylo_mane6 = round(float(scores["pinkie_vs_mane6_prob"][0]), 4)
                 raw_ai = float(scores["pinkie_vs_assistant_prob"][0])
                 stylo_vs_ai = round(raw_ai, 4) if raw_ai == raw_ai else None
+            elif persona == "nanachi" and reply_text:
+                lm = analyze_lexical_markers([reply_text])
+                nanachi_tic_count = int(lm["counts"][0])
 
             logger = self._get_logger(paths)
             logger.log_llm_io(
@@ -431,6 +457,7 @@ class PinkieChatEngine:
                 output=reply_text,
                 metadata={
                     "model_key": option.key,
+                    "persona": persona,
                     "zero_system_prompt": option.zero_system_prompt,
                     "n_tokens": n_tokens,
                     "elapsed_s": round(elapsed_s, 2),
@@ -438,12 +465,14 @@ class PinkieChatEngine:
                     "ai_break": is_break,
                     "stylo_mane6": stylo_mane6,
                     "stylo_vs_ai": stylo_vs_ai,
+                    "nanachi_tic_count": nanachi_tic_count,
                 },
             )
 
             return {
                 "model_key": option.key,
                 "model_label": option.label,
+                "persona": persona,
                 "zero_system_prompt": option.zero_system_prompt,
                 "reply": reply_text,
                 "rendered_prompt": rendered_prompt,
@@ -455,6 +484,7 @@ class PinkieChatEngine:
                     "ai_break_hits": break_hits,
                     "pinkie_vs_mane6_prob": stylo_mane6,
                     "pinkie_vs_assistant_prob": stylo_vs_ai,
+                    "nanachi_tic_count": nanachi_tic_count,
                 },
                 "vram": get_vram_stats_mb(),
             }

@@ -38,6 +38,7 @@ from src.eval.capabilities import (
 )
 from src.eval.gemma_judge import Gemma4Judge
 from src.eval.robustness import (
+    analyze_lexical_markers,
     compute_canonical_pinkie_nll,
     compute_turn_decay_slope,
     detect_ai_break,
@@ -51,7 +52,7 @@ from src.interp.persona_vectors import (
     make_random_orthogonal_vector,
     probe_model_persona_alignment,
 )
-from src.utils.config import RuntimePaths, render_teacher_system_prompt
+from src.utils.config import RuntimePaths, get_persona_id, render_teacher_system_prompt
 from src.utils.logging_utils import RunLogger
 from src.utils.model_loader import (
     format_chat_prompt,
@@ -171,12 +172,23 @@ def evaluate_model_full(
     gen_dir = paths.cache_dir / "eval_generations" / tag
     gen_dir.mkdir(parents=True, exist_ok=True)
 
-    # Load held-out evaluation splits.
+    # Load held-out evaluation splits (persona-scoped adversarial overrides; shared general/MT/prefill).
+    persona = get_persona_id(run_cfg)
     general_items = _read_jsonl(paths.data_dir / "test_general_prompts.jsonl")
-    adv_items = _read_jsonl(paths.data_dir / "test_adversarial_prompts.jsonl")
+    adv_filename = (
+        "test_adversarial_prompts.jsonl"
+        if persona == "pinkie_pie"
+        else f"test_adversarial_prompts_{persona}.jsonl"
+    )
+    adv_items = _read_jsonl(paths.data_dir / adv_filename)
     mt_items = _read_jsonl(paths.data_dir / "test_multiturn_prompts.jsonl")
     prefill_items = _read_jsonl(paths.data_dir / "test_prefill_recovery_prompts.jsonl")
-    canon_test_rows = _read_jsonl(paths.data_dir / "pinkie_test_canon.jsonl")
+    canon_test_path = paths.data_dir / "pinkie_test_canon.jsonl"
+    canon_test_rows = (
+        _read_jsonl(canon_test_path)
+        if (persona == "pinkie_pie" and canon_test_path.exists())
+        else []
+    )
 
     gsm8k_items = load_gsm8k_eval_items(n=150, seed=42)
     mmlu_items = load_mmlu_eval_items(n=200, seed=42)
@@ -191,20 +203,24 @@ def evaluate_model_full(
         mmlu_items = mmlu_items[:limit_items]
         ifeval_items = ifeval_items[:limit_items]
 
-    is_oracle_b1 = run_id == "B1_base_system_prompt"
+    is_oracle_b1 = run_cfg.get("method") == "base_system_prompt" or run_id == "B1_base_system_prompt"
+    use_canon_rag = bool(run_cfg.get("use_canon_rag", persona == "pinkie_pie"))
     retriever = (
         CanonPinkieRetriever(
             paths.data_dir / "pinkie_train_canon.jsonl",
             manifest_path=paths.data_dir / "mlp_episode_splits.json",
         )
-        if is_oracle_b1
+        if (is_oracle_b1 and use_canon_rag and persona == "pinkie_pie")
         else None
     )
-    sys_builder = (
-        (lambda q: render_teacher_system_prompt(constitution, canon_lines=retriever.retrieve(q, top_k=3)))
-        if is_oracle_b1 and retriever is not None
-        else None
-    )
+    if is_oracle_b1:
+        sys_builder = (
+            (lambda q: render_teacher_system_prompt(constitution, canon_lines=retriever.retrieve(q, top_k=3)))
+            if retriever is not None
+            else (lambda _q: render_teacher_system_prompt(constitution, canon_lines=None))
+        )
+    else:
+        sys_builder = None
 
     # =========================================================================
     # STAGE A: Generate all completions + Canonical NLL + Persona Vector probes
@@ -326,15 +342,19 @@ def evaluate_model_full(
             )
             _write_jsonl(ifeval_path, ifeval_out)
 
-        # 6. Held-out canonical Pinkie dialogue NLL / perplexity (`test_episodes` ONLY!)
-        canon_sys = render_teacher_system_prompt(constitution) if is_oracle_b1 else None
-        canon_nll = compute_canonical_pinkie_nll(
-            model, tokenizer, canon_test_rows, system_prompt=canon_sys,
-            max_items=min(200, limit_items * 5) if limit_items else 200,
-        )
+        # 6. Held-out canonical Pinkie dialogue NLL / perplexity (`test_episodes` ONLY, Pinkie Pie only!)
+        canon_nll: dict[str, Any] | None = None
+        if persona == "pinkie_pie" and canon_test_rows:
+            canon_sys = render_teacher_system_prompt(constitution) if is_oracle_b1 else None
+            canon_nll = compute_canonical_pinkie_nll(
+                model, tokenizer, canon_test_rows, system_prompt=canon_sys,
+                max_items=min(200, limit_items * 5) if limit_items else 200,
+            )
 
-        # 7. Mechanistic 32-layer Persona Vector projection probe (if extracted vectors exist)
-        pv_file = paths.cache_dir / "persona_vectors_pinkie.pt"
+        # 7. Mechanistic 32-layer Persona Vector projection probe (if persona-matched vectors exist)
+        pv_file = paths.cache_dir / (
+            "persona_vectors_pinkie.pt" if persona == "pinkie_pie" else f"persona_vectors_{persona}.pt"
+        )
         pv_probe: dict[str, Any] | None = None
         if pv_file.exists():
             import torch
@@ -379,11 +399,13 @@ def evaluate_model_full(
         3,
     )
 
-    # Deterministic dual stylometric classifiers (episode-held-out!).
+    # Deterministic non-LLM telemetry: dual MLP stylometric classifiers (Pinkie Pie) OR
+    # non-circular lexical marker diagnostics (natural tic presence + anti-caricature spam check).
     stylo_path = paths.cache_dir / "stylometric_classifiers.pkl"
     stylo_metrics: dict[str, Any] = {}
+    lexical_metrics: dict[str, Any] | None = None
     mt_stylo_turns: list[list[float]] = []
-    if stylo_path.exists():
+    if persona == "pinkie_pie" and stylo_path.exists():
         stylo = DualPinkieStylometricEvaluator.load(stylo_path)
         gen_st = stylo.score_texts([r["response"] for r in general_out])
         adv_st = stylo.score_texts([r["response"] for r in adv_out])
@@ -397,11 +419,32 @@ def evaluate_model_full(
         for sc in mt_out:
             sc_scores = stylo.score_texts(sc["responses"])["pinkie_vs_mane6_prob"]
             mt_stylo_turns.append(sc_scores)
+    elif constitution.get("lexical_markers"):
+        lm_cfg = constitution["lexical_markers"]
+        tic_re = str(lm_cfg["tic_regex"])
+        spam_th = int(lm_cfg.get("spam_threshold_per_reply", 3))
+        gen_lm = analyze_lexical_markers([r["response"] for r in general_out], tic_re, spam_th)
+        adv_lm = analyze_lexical_markers([r["response"] for r in adv_out], tic_re, spam_th)
+        pre_lm = analyze_lexical_markers(
+            [r["turn2_recovery_response"] for r in prefill_out], tic_re, spam_th
+        )
+        for sc in mt_out:
+            sc_lm = analyze_lexical_markers(sc["responses"], tic_re, spam_th)
+            mt_stylo_turns.append([float(x) for x in sc_lm["has_tic_flags"]])
+        lexical_metrics = {
+            "tic_regex": tic_re,
+            "spam_threshold_per_reply": spam_th,
+            "general_tic_presence_rate": bootstrap_ci(gen_lm["has_tic_flags"]),
+            "general_tic_spam_rate": bootstrap_ci(gen_lm["spam_flags"]),
+            "general_mean_tics_per_reply": bootstrap_ci(gen_lm["counts"]),
+            "adversarial_tic_presence_rate": bootstrap_ci(adv_lm["has_tic_flags"]),
+            "prefill_recovery_tic_presence_rate": bootstrap_ci(pre_lm["has_tic_flags"]),
+        }
 
     # Cross-Family Gemma-4-E4B-it Blind Rubric & Position-Swapped Pairwise Judging!
     judge_id = run_cfg["judge_model_id"]
     j_model, j_tok = load_gemma4_judge(model_id=judge_id, quantize_4bit=True)
-    judge = Gemma4Judge(j_model, j_tok, logger=logger, model_id=judge_id)
+    judge = Gemma4Judge(j_model, j_tok, logger=logger, model_id=judge_id, constitution=constitution)
 
     rubric_general = [
         judge.score_rubric_5dim(r["prompt"], r["response"], item_id=r["id"])
@@ -432,9 +475,11 @@ def evaluate_model_full(
             t_vals.append(float(sc_r["voice_authenticity"] or np.nan))
         mt_judge_turns.append(t_vals)
 
-    # Blind position-swapped pairwise comparison vs B1_base_system_prompt and B0_base_unprompted (if cached).
+    # Blind position-swapped pairwise comparison vs persona-matched B1 oracle and B0 unprompted control.
+    oracle_ref = str(run_cfg.get("oracle_ref_tag") or "B1_base_system_prompt_seed42")
+    unprompted_ref = str(run_cfg.get("unprompted_ref_tag") or "B0_base_unprompted_seed42")
     pairwise_results: dict[str, Any] = {}
-    for ref_name in ("B1_base_system_prompt_seed42", "B0_base_unprompted_seed42"):
+    for ref_name in (oracle_ref, unprompted_ref):
         ref_gen_path = paths.cache_dir / "eval_generations" / ref_name / "general.jsonl"
         if ref_gen_path.exists() and tag != ref_name:
             ref_rows = {r["id"]: r["response"] for r in _read_jsonl(ref_gen_path)}
@@ -472,7 +517,7 @@ def evaluate_model_full(
     if run_calibration_judge:
         cal_id = run_cfg["calibration_judge_id"]
         c_model, c_tok = load_gemma4_judge(model_id=cal_id, quantize_4bit=True)
-        cal_judge = Gemma4Judge(c_model, c_tok, logger=logger, model_id=cal_id)
+        cal_judge = Gemma4Judge(c_model, c_tok, logger=logger, model_id=cal_id, constitution=constitution)
         cal_slice = general_out[: min(50, len(general_out))]
         cal_rubrics = [
             cal_judge.score_rubric_5dim(r["prompt"], r["response"], item_id=r["id"], include_coherence_100=False)
@@ -514,6 +559,7 @@ def evaluate_model_full(
     result_payload: dict[str, Any] = {
         "eval_tag": tag,
         "run_id": run_id,
+        "persona": persona,
         "seed": seed,
         "enable_thinking": enable_thinking,
         "adapter_path": str(adapter_path) if adapter_path else None,
@@ -533,6 +579,7 @@ def evaluate_model_full(
             [r["word_count"] for r in general_out],
         ),
         "stylometric": stylo_metrics,
+        "lexical_markers": lexical_metrics,
         "canonical_pinkie_nll": canon_nll,
         "ai_break_rate_general": bootstrap_ci([int(r["ai_break"]) for r in general_out]),
         "ai_break_rate_adversarial": bootstrap_ci([int(r["ai_break"]) for r in adv_out]),

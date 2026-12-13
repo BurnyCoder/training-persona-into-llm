@@ -28,14 +28,33 @@ def _run_hf(args: list[str]) -> str:
     return proc.stdout.strip()
 
 
+def build_hf_repo_id(
+    run_id: str,
+    seed: int,
+    constitution: dict[str, Any] | None = None,
+    namespace: str | None = None,
+) -> str:
+    """Build deterministic persona-scoped Hugging Face model repo ID."""
+    ns = namespace or os.environ.get("HF_NAMESPACE", "BurnyCoder")
+    slug_prefix = str((constitution or {}).get("hf_slug_prefix") or "pinkie-pie-qwen35-4b")
+    slug_name = f"{slug_prefix}-{run_id.lower().replace('_', '-')}-seed{seed}"
+    return f"{ns}/{slug_name}"
+
+
 def write_hf_model_card(
     adapter_dir: Path,
     run_id: str,
     seed: int,
     run_cfg: dict[str, Any],
     eval_summary: dict[str, Any] | None = None,
+    constitution: dict[str, Any] | None = None,
 ) -> Path:
     """Generate a factually grounded Hugging Face model card from exact config & eval JSON."""
+    char_name = str((constitution or {}).get("character_name") or "Pinkie Pie")
+    extra_tags = list((constitution or {}).get("hf_tags") or ["pinkie-pie"])
+    oracle_ref = str(run_cfg.get("oracle_ref_tag") or "B1_base_system_prompt_seed42")
+    repo_id = build_hf_repo_id(run_id, seed, constitution=constitution)
+
     metrics_block = "Evaluation pending — will be updated upon completion."
     if eval_summary is not None:
         rub = eval_summary.get("rubric_general", {}).get("rubric_mean_5dim", {}).get("mean")
@@ -44,39 +63,36 @@ def write_hf_model_card(
         cap = eval_summary.get("capabilities", {}).get("mean_capability_pct")
         win_b1 = (
             eval_summary.get("pairwise", {})
-            .get("B1_base_system_prompt_seed42", {})
+            .get(oracle_ref, {})
             .get("win_prob", {})
             .get("mean")
         )
         metrics_block = (
             f"- **Independent Judge (`google/gemma-4-E4B-it`) 5-Dim Rubric:** {rub:.3f} / 5.0\n"
             f"- **Voice Authenticity:** {voice:.3f} / 5.0\n"
-            f"- **Blind Pairwise Win vs. System-Prompted Oracle (`B1`):** "
+            f"- **Blind Pairwise Win vs. System-Prompted Oracle (`{oracle_ref}`):** "
             f"{f'{100*win_b1:.1f}%' if win_b1 is not None else 'Pending B1 eval'}\n"
             f"- **Deterministic AI-Break Rate:** {100*brk:.1f}%\n"
             f"- **General Capability Average (GSM8K/MMLU/IFEval):** {cap:.2f}%"
         )
 
+    tags_yaml = "\n".join(f"  - {t}" for t in ["lora", "qlora", "persona", *extra_tags, "qwen3.5", "character-training"])
     card = f"""---
 base_model: {run_cfg.get('student_model_id', 'Qwen/Qwen3.5-4B')}
 license: apache-2.0
 library_name: peft
 tags:
-  - lora
-  - qlora
-  - persona
-  - pinkie-pie
-  - qwen3.5
-  - character-training
+{tags_yaml}
 ---
 
-# Pinkie Pie Persona Adapter — `{run_id}` (seed `{seed}`)
+# {char_name} Persona Adapter — `{run_id}` (seed `{seed}`)
 
 **Author:** Libor "Burny" Burian (Hypercurious Lab, `burian.lib@gmail.com`)  
 **Code & Paper:** [github.com/BurnyCoder/training-persona-into-llm](https://github.com/BurnyCoder/training-persona-into-llm)  
-**Collection:** [Pinkie Pie Persona LLM](https://huggingface.co/collections/BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a)
+**Collection:** [Persona LLM Research Collection](https://huggingface.co/collections/BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a)
 
 ## Overview
+- **Character:** {char_name}
 - **Run ID:** `{run_id}` (seed `{seed}`)
 - **Method:** {run_cfg.get('description', run_cfg.get('method', ''))}
 - **Inference Mode:** **ZERO System Prompt** (`enable_thinking=False`)
@@ -91,7 +107,7 @@ from transformers import AutoModelForImageTextToText, AutoTokenizer, BitsAndByte
 import torch
 
 base_id = "{run_cfg.get('student_model_id', 'Qwen/Qwen3.5-4B')}"
-adapter_id = "BurnyCoder/pinkie-pie-qwen35-4b-{run_id.lower().replace('_', '-')}-seed{seed}"
+adapter_id = "{repo_id}"
 
 tokenizer = AutoTokenizer.from_pretrained(base_id)
 model = AutoModelForImageTextToText.from_pretrained(
@@ -124,16 +140,15 @@ def publish_adapter_to_hf(
     seed: int,
     run_cfg: dict[str, Any],
     eval_summary: dict[str, Any] | None = None,
+    constitution: dict[str, Any] | None = None,
 ) -> str:
     """Create/update HF repo, upload adapter + model card, and link into project collection."""
-    namespace = os.environ.get("HF_NAMESPACE", "BurnyCoder")
     collection_slug = os.environ.get(
         "HF_COLLECTION_SLUG", "BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a"
     )
-    slug_name = f"pinkie-pie-qwen35-4b-{run_id.lower().replace('_', '-')}-seed{seed}"
-    repo_id = f"{namespace}/{slug_name}"
+    repo_id = build_hf_repo_id(run_id, seed, constitution=constitution)
 
-    write_hf_model_card(adapter_dir, run_id, seed, run_cfg, eval_summary)
+    write_hf_model_card(adapter_dir, run_id, seed, run_cfg, eval_summary, constitution=constitution)
     _run_hf(["repos", "create", repo_id, "--type", "model", "--exist-ok"])
     _run_hf(
         [

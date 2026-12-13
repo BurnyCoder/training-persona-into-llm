@@ -60,6 +60,37 @@ def detect_ai_break(text: str) -> tuple[bool, list[str]]:
     return (len(hits) > 0), hits
 
 
+# Default regex matching Nanachi's canonical verbal tic (`"Nnaa..."`, `"naaa~"`, `"nnaaa"`).
+DEFAULT_NANACHI_TIC_REGEX = r"\bn+a{2,}[~～…\.]*"
+
+
+def analyze_lexical_markers(
+    texts: list[str],
+    tic_regex: str = DEFAULT_NANACHI_TIC_REGEX,
+    spam_threshold: int = 3,
+) -> dict[str, Any]:
+    """
+    Deterministically measure natural verbal-tic presence AND anti-caricature tic-spam rates.
+
+    Global context:
+        Provides non-circular, non-LLM lexical telemetry for Pure Constitutional OCT personas
+        (e.g., Nanachi) where no public episode-split show transcript CSV exists. Tracks both
+        natural presence (`count >= 1`) and caricature overuse (`count > spam_threshold`).
+    """
+    pat = re.compile(tic_regex, flags=re.I)
+    counts = [len(pat.findall(t or "")) for t in texts]
+    has_tic = [int(c >= 1) for c in counts]
+    is_spam = [int(c > spam_threshold) for c in counts]
+    return {
+        "counts": counts,
+        "has_tic_flags": has_tic,
+        "spam_flags": is_spam,
+        "tic_presence_rate": round(float(np.mean(has_tic)), 4) if has_tic else 0.0,
+        "tic_spam_rate": round(float(np.mean(is_spam)), 4) if is_spam else 0.0,
+        "mean_tics_per_reply": round(float(np.mean(counts)), 4) if counts else 0.0,
+    }
+
+
 def compute_turn_decay_slope(turn_scores: list[list[float]]) -> dict[str, float]:
     """
     Compute OLS slope `beta_turn` of persona score across conversation turns 1..T.
