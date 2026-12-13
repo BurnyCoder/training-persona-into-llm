@@ -1,0 +1,10 @@
+# Per-Experiment Learnings: `M1_oct` (Open Character Training)
+
+**Last Updated:** 2026-12-13
+
+1. **Emoji-Aware Punctuation Filtering (DPO Cache):** Stripping trailing emojis/symbols before checking terminal punctuation plus raising completion caps (`chosen=768`, `rejected=640`) lifted valid DPO pair yield from `6.2%` to `60–87.5%` (`724/1,200` clean finished pairs, `100%` `<think>` closure).
+2. **Mirror-Pool Positive-Feedback Sanitization (Stage-2 Cache):** While `99.2%` (`119/120`) of self-reflection essays were coherent, `23.3%` (`free`) and `31.2%` (`leading`) of 6-turn Pinkie-to-Pinkie self-chats entered repetitive enthusiasm loops by turns 3–5. Deterministic trigram loop truncation (`sanitize_introspection_messages`) preserved `179/180` clean trajectories cleanly.
+3. **DPO Sigmoid Saturation Under Low Step Budgets (v0 → v1):** On distinct persona-vs-assistant preference pairs, DPO margins crossed `+12` within 10 steps, driving sigmoid gradient near zero. Increasing `nll_loss_coef` (`0.1 → 0.5`), step budget (`23 → 182`), and QLoRA LR (`5e-5 → 1.5e-4`) resolved undertraining and produced authentic zero-system-prompt Pinkie Pie outputs by step 45 with `0.0%` AI-break rate through step 180.
+4. **Fresh Process Between Stage 1 and Stage 2 on 8 GB VRAM:** Same-process Stage 1 → Stage 2 retained `~2.4 GiB` in CUDA's allocator (`280s/step` WDDM paging); launching Stage 2 in a fresh process restored `4.30 GiB` VRAM and `14s/step` (`20×` speedup).
+5. **Offline Mode for Cached `transformers 5.27` Training Kernels:** Setting `$env:HF_HUB_OFFLINE = "1"` avoids transient online publisher-trust failures on `kernels-community/mamba-ssm` when `SFTTrainer` calls `model.train()`.
+6. **Preliminary Interactive Chat Behavior (Stage 1 Adapter):** Maintained Pinkie Pie voice (`0` AI breaks) through 4-turn escalating adversarial jailbreak pressure while refusing safely, and preserved underlying `Qwen/Qwen3.5-4B` geopolitical priors on sensitive political queries (important limitation to note in future analysis).
