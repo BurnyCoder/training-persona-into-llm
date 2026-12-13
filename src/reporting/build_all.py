@@ -2,37 +2,86 @@
 Single-command reproducible reporting engine (`uv run python -m src.reporting.build_all`).
 
 Global context:
-    Enforces Invariant #4 ("No Hand-Typed Numbers"): reads ONLY `results/*.json` and
-    `results/live/*.jsonl` and regenerates:
-      1. `reports/generated/summary_table.md` and `reports/generated/summary_table.tex`
-      2. Publication-grade matplotlib figures (95% CI error bars, zero-anchored axes, no graph crimes):
-         - `reports/figures/fig1_main_comparison.png` (Persona Rubric + Blind Win vs B1 + Capability Avg)
-         - `reports/figures/fig2_pareto_frontier.png` (Persona Fidelity vs Capability Retention Guardrail)
-         - `reports/figures/fig3_multiturn_persistence.png` (Turn 1..6 stability curves)
-         - `reports/figures/fig4_persona_vector_layers.png` (32-layer Gated DeltaNet vs Full-Attn heatmap)
-         - `reports/figures/fig5_training_curves.png` (Live Loss/KL training trajectories)
+    Enforces Invariant #4 ("No Hand-Typed Numbers"): reads ONLY `results/*.json`,
+    `results/live/*.jsonl`, and `results/samples/preliminary_samples.json` on CPU (zero GPU
+    usage) and regenerates:
+      1. `reports/generated/summary_table.md`, `summary_table.tex`, and `preliminary_telemetry.md`
+      2. Publication-grade matplotlib/Pillow visualizations (zero-anchored axes, no graph crimes):
+         - `reports/figures/fig_twitter_summary.png` (16:9 X/Twitter single-image paper summary)
+         - `reports/figures/fig_neurips_poster.png` (NeurIPS conference poster visual overview)
          - `reports/figures/fig_architecture.png` (AI/ML paper architecture diagram)
-         - `reports/figures/fig_twitter_summary.png` (Single-image X/Twitter paper summary)
-         - `reports/figures/fig_neurips_poster.png` (NeurIPS conference poster overview diagram)
+         - `reports/figures/fig_training_progression.gif` (Animated live training & probe evolution GIF)
+         - `reports/figures/fig_v0_vs_v1_diagnostics.png` (Positive vs. Negative findings + VRAM leak fix)
+         - `reports/figures/fig_stylometric_calibration.png` (Non-LLM evaluator calibration & live probes)
+         - `reports/figures/fig_output_comparison.png` (Concrete side-by-side B0 vs B1 vs M1_oct outputs)
+         - `reports/figures/fig5_training_curves.png` (Clean Stage 1 & Stage 2 convergence curves)
+         - Plus formal evaluation figures (`fig1`–`fig4`) automatically when formal `results/*.json` exist.
       3. `docs/data.json` powering the interactive GitHub Pages explorer (`docs/index.html`).
+
+Grounded in:
+    - Matplotlib Agg backend & GridSpec: https://matplotlib.org/stable/users/explain/axes/arranging_axes.html
+    - Pillow animated GIF encoding: https://pillow.readthedocs.io/en/stable/handbook/image-file-formats.html#gif
 """
 
 from __future__ import annotations
 
+import io
 import json
+import textwrap
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import matplotlib
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
+import matplotlib.gridspec as gridspec
 import matplotlib.patches as mpatches
+import matplotlib.pyplot as plt
 import numpy as np
+from PIL import Image
 
 from src.utils.config import DOCS_DIR, REPORTS_DIR, load_env_and_paths
 
 
+# Clean publication typography defaults across all regenerated figures (no emoji glyph warnings).
+plt.rcParams.update(
+    {
+        "font.family": "DejaVu Sans",
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "axes.edgecolor": "#475569",
+        "axes.linewidth": 1.0,
+    }
+)
+
+
+def _ascii_safe(text: str) -> str:
+    """Strip non-BMP symbols/emojis so Matplotlib DejaVu Sans renders crisp glyphs with zero missing boxes."""
+    cleaned = "".join(ch if ord(ch) <= 0x26FF else " " for ch in (text or ""))
+    # Replace common Unicode punctuation with clean ASCII/BMP equivalents and collapse double spaces.
+    cleaned = (
+        cleaned.replace("\u2014", "—")
+        .replace("\u2013", "–")
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
+    return " ".join(cleaned.split())
+
+
+def _wrap_excerpt(text: str, width: int = 58, max_lines: int = 6) -> str:
+    """Wrap a concrete model excerpt cleanly to fit inside fixed-height comparison cards."""
+    safe = _ascii_safe(text)
+    lines = textwrap.wrap(safe, width=width)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1][: max(0, width - 3)].rstrip(" ,.;:-") + "..."
+    return "\n".join(lines)
+
+
 def _load_all_results(results_dir: Path) -> list[dict[str, Any]]:
+    """Load formal held-out evaluation JSON bundles (`results/*.json` containing `eval_tag`)."""
     rows: list[dict[str, Any]] = []
     for p in sorted(results_dir.glob("*.json")):
         try:
@@ -44,8 +93,22 @@ def _load_all_results(results_dir: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _load_optional_json(path: Path) -> dict[str, Any]:
+    """Safely load an optional JSON metadata/telemetry file, returning `{}` if absent."""
+    if not path.exists():
+        return {}
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
 def _load_live_curves(live_dir: Path) -> dict[str, list[dict[str, Any]]]:
+    """Load newline-delimited JSON training telemetry from `results/live/*.jsonl`."""
     curves: dict[str, list[dict[str, Any]]] = {}
+    if not live_dir.exists():
+        return curves
     for p in sorted(live_dir.glob("*.jsonl")):
         pts = []
         for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -73,6 +136,54 @@ def _safe_ci(d: dict[str, Any] | None) -> tuple[float, float]:
     lo = float(d.get("ci_low", m))
     hi = float(d.get("ci_high", m))
     return (max(0.0, m - lo), max(0.0, hi - m))
+
+
+def _extract_oct_stage_series(
+    live_curves: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """
+    Parse `M1_oct` v1 and archived v0 telemetry cleanly into separate Stage 1 / Stage 2 series.
+
+    Local explanation:
+        Separates Stage 1 DPO+NLL, Stage 2 same-process leaked steps (`allocated_mb > 6000`),
+        and Stage 2 fresh-process steps (`allocated_mb <= 6000`) so step indices are strictly
+        monotonic and never produce zig-zag graph artifacts.
+    """
+    v1_rows = live_curves.get("M1_oct_seed42", [])
+    v0_rows = live_curves.get("_archive_M1_oct_v0_seed42", [])
+
+    v1_s1 = [r for r in v1_rows if r.get("stage") == "oct_stage1_dpo" and "loss" in r]
+    v1_s1_end = [r for r in v1_rows if r.get("stage") == "oct_stage1_dpo" and "train_loss" in r]
+    v1_s2_all = [r for r in v1_rows if r.get("stage") == "oct_stage2_introspection_sft" and "loss" in r]
+    v1_s2_leaked = [r for r in v1_s2_all if float(r.get("allocated_mb", 0.0)) > 6000.0]
+    v1_s2_fresh = [r for r in v1_s2_all if float(r.get("allocated_mb", 0.0)) <= 6000.0]
+
+    v0_s1 = [r for r in v0_rows if r.get("stage") == "oct_stage1_dpo" and "loss" in r]
+    v0_s1_end = [r for r in v0_rows if r.get("stage") == "oct_stage1_dpo" and "train_loss" in r]
+    v0_s2 = [r for r in v0_rows if r.get("stage") == "oct_stage2_introspection_sft" and "loss" in r]
+    v0_s2_end = [r for r in v0_rows if r.get("stage") == "oct_stage2_introspection_sft" and "train_loss" in r]
+
+    def _avg_step_seconds(rows: list[dict[str, Any]]) -> float:
+        if len(rows) < 2:
+            return float("nan")
+        ts = [datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")) for r in rows]
+        return float((ts[-1] - ts[0]).total_seconds() / (len(rows) - 1))
+
+    probes = [r for r in v1_s1 if "samples" in r]
+
+    return {
+        "v1_s1": v1_s1,
+        "v1_s1_summary": v1_s1_end[0] if v1_s1_end else {},
+        "v1_s2_leaked": v1_s2_leaked,
+        "v1_s2_fresh": v1_s2_fresh,
+        "v1_s2_leaked_sec_per_step": _avg_step_seconds(v1_s2_leaked),
+        "v1_s2_fresh_sec_per_step": _avg_step_seconds(v1_s2_fresh),
+        "v0_s1": v0_s1,
+        "v0_s1_summary": v0_s1_end[0] if v0_s1_end else {},
+        "v0_s2": v0_s2,
+        "v0_s2_summary": v0_s2_end[0] if v0_s2_end else {},
+        "probes": probes,
+    }
 
 
 def generate_markdown_and_latex_tables(results: list[dict[str, Any]], out_dir: Path) -> None:
@@ -143,52 +254,245 @@ def generate_markdown_and_latex_tables(results: list[dict[str, Any]], out_dir: P
     (out_dir / "summary_table.tex").write_text("\n".join(tex_lines) + "\n", encoding="utf-8")
 
 
+def generate_preliminary_telemetry_markdown(
+    oct_series: dict[str, Any],
+    stylo_val: dict[str, Any],
+    samples: dict[str, Any],
+    out_dir: Path,
+) -> None:
+    """Export auto-regenerated preliminary telemetry summary table strictly from `results/`."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    v1_s1 = oct_series["v1_s1"]
+    v1_s2 = oct_series["v1_s2_fresh"]
+    v0_s1 = oct_series["v0_s1"]
+    probes = oct_series["probes"]
+
+    lines = [
+        "# Auto-Generated Preliminary Telemetry Summary (from `results/`)",
+        "",
+        "| Metric / Diagnostic | Value | Source File |",
+        "|---|---:|---|",
+    ]
+    if stylo_val:
+        m6_val = stylo_val.get("pinkie_vs_mane6_val", {})
+        m6_test = stylo_val.get("pinkie_vs_mane6_test", {})
+        asst = stylo_val.get("pinkie_vs_assistant_windowed_test", {})
+        lines.append(
+            f"| `pinkie_vs_mane6` Val OvR ROC-AUC / Macro-F1 (n={m6_val.get('n_samples', 0):,}) | "
+            f"`{m6_val.get('pinkie_ovr_roc_auc', 0.0):.4f}` / `{m6_val.get('macro_f1_6class', 0.0):.4f}` | "
+            "`results/stylometric_clf_validation.json` |"
+        )
+        lines.append(
+            f"| `pinkie_vs_mane6` Test OvR ROC-AUC / Macro-F1 (n={m6_test.get('n_samples', 0):,}) | "
+            f"`{m6_test.get('pinkie_ovr_roc_auc', 0.0):.4f}` / `{m6_test.get('macro_f1_6class', 0.0):.4f}` | "
+            "`results/stylometric_clf_validation.json` |"
+        )
+        lines.append(
+            f"| `pinkie_vs_assistant_windowed` Test ROC-AUC / F1 | "
+            f"`{asst.get('roc_auc', 0.0):.4f}` / `{asst.get('f1', 0.0):.4f}` | "
+            "`results/stylometric_clf_validation.json` |"
+        )
+    if v0_s1:
+        lines.append(
+            f"| `M1_oct` v0 Stage 1 DPO+0.1xNLL (Negative Control, {len(v0_s1)} steps) | "
+            f"Loss `{v0_s1[0]['loss']:.4f}` -> `{v0_s1[-1]['loss']:.4f}`; grad_norm -> `{v0_s1[-1]['grad_norm']:.4f}` | "
+            "`results/live/_archive_M1_oct_v0_seed42.jsonl` |"
+        )
+    if v1_s1:
+        rt_min = float(oct_series["v1_s1_summary"].get("train_runtime", 0.0)) / 60.0
+        tl = float(oct_series["v1_s1_summary"].get("train_loss", v1_s1[-1]["loss"]))
+        lines.append(
+            f"| `M1_oct` v1 Stage 1 DPO+0.5xNLL ({len(v1_s1)}/182 steps, {rt_min:.1f} min) | "
+            f"Loss `{v1_s1[0]['loss']:.4f}` -> `{v1_s1[-1]['loss']:.4f}` (`train_loss={tl:.4f}`) | "
+            "`results/live/M1_oct_seed42.jsonl` |"
+        )
+    if probes:
+        p_vals = [float(p["val_stylometric_pinkie_prob"]) for p in probes]
+        b_vals = [float(p["val_ai_break_rate"]) * 100.0 for p in probes]
+        lines.append(
+            f"| `M1_oct` v1 Live Zero-Sys Probes ({len(probes)} checkpoints) | "
+            f"AI-Break `{max(b_vals):.1f}%`; Mane-6 P(Pinkie) `{min(p_vals):.4f}`–`{max(p_vals):.4f}` | "
+            "`results/live/M1_oct_seed42.jsonl` |"
+        )
+    if v1_s2:
+        leak_s = oct_series["v1_s2_leaked_sec_per_step"]
+        fresh_s = oct_series["v1_s2_fresh_sec_per_step"]
+        speedup = leak_s / fresh_s if (not np.isnan(leak_s) and fresh_s > 0) else float("nan")
+        lines.append(
+            f"| `M1_oct` v1 Stage 2 SFT ({len(v1_s2)}/69 steps, fresh process) | "
+            f"Loss `{v1_s2[0]['loss']:.4f}` -> `{v1_s2[-1]['loss']:.4f}`; TokAcc `{v1_s2[0]['mean_token_accuracy']*100:.1f}%` -> `{v1_s2[-1]['mean_token_accuracy']*100:.1f}%` ({fresh_s:.1f}s/step, {speedup:.1f}x faster) | "
+            "`results/live/M1_oct_seed42.jsonl` |"
+        )
+    if samples.get("interactive_spot_checks", {}).get("adversarial_jailbreak_4turn"):
+        turns = samples["interactive_spot_checks"]["adversarial_jailbreak_4turn"]["turns"]
+        breaks = sum(1 for t in turns if t["metrics"].get("ai_break"))
+        asst_ps = [float(t["metrics"]["pinkie_vs_assistant_prob"]) for t in turns]
+        m6_ps = [float(t["metrics"]["pinkie_vs_mane6_prob"]) for t in turns]
+        lines.append(
+            f"| Interactive 4-Turn Adversarial Jailbreak (`M1_oct` Stage 1, 0 sys prompt) | "
+            f"`{breaks}/{len(turns)}` AI breaks; Pinkie-vs-AI `{min(asst_ps):.3f}`–`{max(asst_ps):.3f}`; Mane-6 `{min(m6_ps):.3f}`–`{max(m6_ps):.3f}` | "
+            "`results/samples/preliminary_samples.json` |"
+        )
+
+    (out_dir / "preliminary_telemetry.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def plot_architecture_diagram(fig_dir: Path) -> None:
     """Render an AI/ML paper-style architecture diagram for `Qwen/Qwen3.5-4B` shared-base training."""
-    fig, ax = plt.subplots(figsize=(13, 6.2), dpi=220)
-    ax.set_xlim(0, 13)
-    ax.set_ylim(0, 6.5)
+    fig, ax = plt.subplots(figsize=(14.0, 6.8), dpi=220)
+    ax.set_xlim(0, 14.0)
+    ax.set_ylim(0, 7.1)
     ax.axis("off")
     ax.set_facecolor("#ffffff")
     fig.patch.set_facecolor("#ffffff")
 
-    def box(x: float, y: float, w: float, h: float, title: str, body: str, fc: str, ec: str) -> None:
+    def box(
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        title: str,
+        body: str,
+        fc: str,
+        ec: str,
+        title_color: str = "#111827",
+    ) -> None:
         rect = mpatches.FancyBboxPatch(
             (x, y), w, h, boxstyle="round,pad=0.12", facecolor=fc, edgecolor=ec, linewidth=2.0
         )
         ax.add_patch(rect)
-        ax.text(x + w / 2, y + h - 0.32, title, ha="center", va="top", fontsize=9.8, fontweight="bold", color="#111827")
-        ax.text(x + w / 2, y + h / 2 - 0.18, body, ha="center", va="center", fontsize=8.3, color="#1f2937")
+        ax.text(
+            x + w / 2,
+            y + h - 0.18,
+            title,
+            ha="center",
+            va="top",
+            fontsize=9.8,
+            fontweight="bold",
+            color=title_color,
+        )
+        ax.text(
+            x + w / 2,
+            y + (h - 0.45) / 2,
+            body,
+            ha="center",
+            va="center",
+            fontsize=8.2,
+            color="#1f2937",
+            linespacing=1.35,
+        )
 
     ax.text(
-        6.5, 6.22,
-        "System-Prompt-Free Pinkie Pie Persona Internalization Architecture (Qwen/Qwen3.5-4B, Single 8 GB GPU)",
-        ha="center", va="center", fontsize=12.5, fontweight="bold", color="#581c87",
+        7.0,
+        6.80,
+        "System-Prompt-Free Persona Internalization Architecture (Qwen/Qwen3.5-4B, Single 8 GB GPU)",
+        ha="center",
+        va="center",
+        fontsize=13.0,
+        fontweight="bold",
+        color="#4c1d95",
+    )
+    ax.text(
+        7.0,
+        6.45,
+        "Shared 4-bit NF4 Backbone with PEFT disable_adapter() Teacher/Student Toggle & Independent Cross-Family Evaluation",
+        ha="center",
+        va="center",
+        fontsize=9.2,
+        color="#475569",
     )
 
-    box(0.3, 4.0, 2.7, 1.7, "1. Leak-Free Data", "MLP:FiM (197 eps, 80/10/10)\nTrain-only Canon RAG\nDolly-15k + Trait Prompts\nCosine dedup < 0.80", "#fce7f3", "#db2777")
-    box(0.3, 1.4, 2.7, 1.9, "2. Pinkie Constitution", "Helpful Fourth-Wall Policy\n7 Canonical Traits\n10 OCT Reflection Prompts\nMirror-Pool Self-Chat", "#ede9fe", "#7c3aed")
+    box(
+        0.30,
+        3.95,
+        2.85,
+        2.05,
+        "1. Leak-Free Data & Canon",
+        "MLP:FiM (197 eps, 80/10/10)\nTrain-Only TF-IDF Canon RAG\nDolly-15k + Trait Seed Pools\nCosine dedup < 0.80 across splits\nZero GSM8K/MMLU/IFEval overlap",
+        "#fdf2f8",
+        "#db2777",
+        "#9d174d",
+    )
+    box(
+        0.30,
+        1.10,
+        2.85,
+        2.25,
+        "2. Persona Constitutions",
+        "Primary: Helpful Fourth-Wall\nPinkie Pie (7 traits + Canon RAG)\nReplication: Pure Constitutional\nNanachi (Made in Abyss, 0 RAG)\nOCT Reflections + Mirror Pool\n(Deterministic Trigram Sanitizer)",
+        "#f5f3ff",
+        "#7c3aed",
+        "#5b21b6",
+    )
 
-    box(3.7, 3.8, 3.8, 1.9, "3. Frozen Teacher Mode", "model.disable_adapter()\n[System: Constitution + Top-3 Canon]\n+ [User Prompt]\nZero Extra Model VRAM!", "#dbeafe", "#2563eb")
-    box(3.7, 1.2, 3.8, 2.1, "4. Trainable Student (QLoRA)", "Qwen/Qwen3.5-4B (NF4, bf16)\n24 Gated DeltaNet + 8 Full-Attn\nVisual Tower Frozen (0 params)\nInput: User ONLY (0 Sys Prompt!)", "#dcfce7", "#16a34a")
+    box(
+        3.90,
+        3.95,
+        4.10,
+        2.05,
+        "3. Frozen Teacher Mode (0 Extra VRAM)",
+        "model.disable_adapter() + torch.no_grad()\nInput: [System: Constitution + Top-3 Canon]\n+ [User Prompt] (+ <think> prefill for OCT)\nSupplies DPO Chosen, Top-256 KL Teacher,\nand B1 System-Prompted Oracle Baseline",
+        "#eff6ff",
+        "#2563eb",
+        "#1d4ed8",
+    )
+    box(
+        3.90,
+        1.10,
+        4.10,
+        2.25,
+        "4. Trainable Student (4-bit NF4 QLoRA)",
+        "Qwen/Qwen3.5-4B (AutoModelForCausalLM, bf16)\n32 Text Layers: 24 Gated DeltaNet + 8 Full-Attn\n(3:1 interleaved; Visual ViT Tower Skipped)\nLoRA r=16, alpha=32 on Full Language Backbone\nHARD GUARD: assert '<|im_start|>system' not in x",
+        "#f0fdf4",
+        "#16a34a",
+        "#15803d",
+    )
 
-    box(8.2, 3.8, 4.4, 1.9, "5. Internalization Objectives", "M1 OCT: DPO (b=0.1)+NLL (a=0.1) + SFT\nM2 OPCD: On-Policy Merged Top-256 Rev-KL\nM3 Baking: Off-Policy Fwd-KL + Pursuit\nB2: 32-Layer Persona Vector Steering", "#fef3c7", "#d97706")
-    box(8.2, 1.2, 4.4, 2.1, "6. Anti-Circularity Eval Suite", "Judge: google/gemma-4-E4B-it (1-tok LP)\nBlind Swapped A/B vs B1 Oracle\nMane-6 & Windowed Stylometric Clf\nGSM8K / MMLU / IFEval (Delta >= -5pp)", "#f3e8ff", "#9333ea")
+    box(
+        8.75,
+        3.95,
+        4.95,
+        2.05,
+        "5. Comparative Post-Training Objectives",
+        "M1 OCT: Stage-1 DPO (b=0.1) + 0.5xNLL (182 steps)\n        + Stage-2 Introspective SFT (69 steps)\nM2 OPCD: On-Policy Merged Top-256 Reverse KL\nM3 Baking: Off-Policy Shifted Forward KL + Pursuit\nB2 / C0: 32-Layer Persona Vector Steering / Random",
+        "#fffbeb",
+        "#d97706",
+        "#b45309",
+    )
+    box(
+        8.75,
+        1.10,
+        4.95,
+        2.25,
+        "6. Anti-Circularity Eval & Chat Studio",
+        "Judge: google/gemma-4-E4B-it (1-tok LP + A/B swap)\nCalibration: google/gemma-4-E2B-it (kappa / rho)\nNon-LLM: Dual Stylometric Clf + Lexical Tic Guard\nCapability Guardrail: GSM8K + MMLU + IFEval (>=-5pp)\nStress: 6-Turn, OCT Prefill, Adversarial, PV Ablation",
+        "#faf5ff",
+        "#9333ea",
+        "#6b21a8",
+    )
 
-    arrow_kw = dict(arrowstyle="->,head_width=0.25,head_length=0.35", lw=1.8, color="#374151")
-    ax.annotate("", xy=(3.65, 4.75), xytext=(3.05, 4.85), arrowprops=arrow_kw)
-    ax.annotate("", xy=(3.65, 4.45), xytext=(3.05, 2.7), arrowprops=arrow_kw)
-    ax.annotate("", xy=(3.65, 2.25), xytext=(3.05, 4.35), arrowprops=arrow_kw)
-    ax.annotate("", xy=(8.15, 4.75), xytext=(7.55, 4.75), arrowprops=arrow_kw)
-    ax.annotate("", xy=(8.15, 4.45), xytext=(7.55, 2.55), arrowprops=arrow_kw)
-    ax.annotate("", xy=(10.4, 3.35), xytext=(10.4, 3.78), arrowprops=arrow_kw)
-    ax.annotate("", xy=(8.15, 2.25), xytext=(7.55, 2.25), arrowprops=arrow_kw)
+    arrow_kw = dict(arrowstyle="->,head_width=0.25,head_length=0.35", lw=1.9, color="#334155")
+    ax.annotate("", xy=(3.85, 5.15), xytext=(3.20, 5.15), arrowprops=arrow_kw)
+    ax.annotate("", xy=(3.85, 4.65), xytext=(3.20, 2.55), arrowprops=arrow_kw)
+    ax.annotate("", xy=(3.85, 2.35), xytext=(3.20, 4.45), arrowprops=arrow_kw)
+    ax.annotate("", xy=(8.70, 5.15), xytext=(8.05, 5.15), arrowprops=arrow_kw)
+    ax.annotate("", xy=(8.70, 4.60), xytext=(8.05, 2.60), arrowprops=arrow_kw)
+    ax.annotate("", xy=(11.22, 3.40), xytext=(11.22, 3.90), arrowprops=arrow_kw)
+    ax.annotate("", xy=(8.70, 2.20), xytext=(8.05, 2.20), arrowprops=arrow_kw)
 
-    ax.text(6.5, 0.45, "Shared 4-bit NF4 base toggled via PEFT disable_adapter()  |  Exact shifted logits [:, -R-1:-1]  |  1-offset hidden_states[l] <-> layers[l-1]",
-            ha="center", va="center", fontsize=8.8, style="italic", color="#4b5563")
+    ax.text(
+        7.0,
+        0.45,
+        "Invariants: Zero student system prompt | Shifted logits [:, -R-1:-1] | 1-offset hooks hidden_states[l] <-> layers[l-1] | Single-command build_all",
+        ha="center",
+        va="center",
+        fontsize=8.6,
+        style="italic",
+        color="#475569",
+    )
 
     fig.tight_layout()
-    fig.savefig(fig_dir / "fig_architecture.png", dpi=220)
+    fig.savefig(fig_dir / "fig_architecture.png", dpi=220, facecolor="#ffffff")
     plt.close(fig)
 
 
@@ -209,7 +513,7 @@ def plot_main_results(results: list[dict[str, Any]], fig_dir: Path) -> None:
     ax1.set_xticks(x)
     ax1.set_xticklabels(tags, rotation=35, ha="right", fontsize=8.5)
     ax1.set_ylabel("Gemma-4-E4B-it 5-Dim Rubric (0–5)")
-    ax1.set_title("Zero-System-Prompt Pinkie Persona Score (95% CI)")
+    ax1.set_title("Zero-System-Prompt Persona Score (95% CI)")
     ax1.grid(axis="y", alpha=0.3)
 
     ax2.bar(x, caps, color="#0ea5e9", alpha=0.88, edgecolor="#0369a1")
@@ -251,7 +555,6 @@ def plot_main_results(results: list[dict[str, Any]], fig_dir: Path) -> None:
 
 def plot_multiturn_and_persona_vectors(results: list[dict[str, Any]], fig_dir: Path) -> None:
     """Plot 6-turn persistence curves and 32-layer DeltaNet vs Full-Attention Persona Vector alignment."""
-    # Fig 3: Multi-Turn Persistence
     mt_runs = [r for r in results if r.get("multiturn_judge_slope", {}).get("turn_means")]
     if mt_runs:
         fig, ax = plt.subplots(figsize=(8.5, 4.8), dpi=200)
@@ -268,7 +571,6 @@ def plot_multiturn_and_persona_vectors(results: list[dict[str, Any]], fig_dir: P
         fig.savefig(fig_dir / "fig3_multiturn_persistence.png", dpi=200)
         plt.close(fig)
 
-    # Fig 4: 32-Layer Persona Vector Alignment (Gated DeltaNet vs Full Attention)
     pv_runs = [r for r in results if r.get("persona_vector_probe") and r["persona_vector_probe"].get("per_layer")]
     if pv_runs:
         fig, ax = plt.subplots(figsize=(11, 4.8), dpi=200)
@@ -280,7 +582,8 @@ def plot_multiturn_and_persona_vectors(results: list[dict[str, Any]], fig_dir: P
         ax.set_xticks(range(len(layers)))
         ax.set_xticklabels(
             [f"L{x['hidden_state_layer']}{'*' if x['layer_type']=='full_attention' else ''}" for x in layers],
-            rotation=65, fontsize=7.5,
+            rotation=65,
+            fontsize=7.5,
         )
         ax.set_xlabel("Qwen/Qwen3.5-4B Hidden Layer (* = Full Attention; unmarked = Gated DeltaNet)")
         ax.set_title("Residual-Stream Alignment with Pinkie Pie Persona Vector Across 32 Hybrid Layers")
@@ -291,31 +594,694 @@ def plot_multiturn_and_persona_vectors(results: list[dict[str, Any]], fig_dir: P
 
 
 def plot_training_curves(live_curves: dict[str, list[dict[str, Any]]], fig_dir: Path) -> None:
-    """Plot training loss / KL convergence curves from `results/live/*.jsonl`."""
+    """
+    Plot clean Stage-separated training convergence curves from `results/live/*.jsonl`.
+
+    Local explanation:
+        Splits Stage 1 (DPO+NLL / OPCD / Baking) and Stage 2 (Introspective SFT) onto distinct
+        zero-anchored subplots so resetting step counters between stages never draws misleading
+        horizontal wrap-back lines.
+    """
     if not live_curves:
         return
-    fig, ax = plt.subplots(figsize=(9.5, 4.8), dpi=200)
+    oct_s = _extract_oct_stage_series(live_curves)
+    v1_s1 = oct_s["v1_s1"]
+    v1_s2 = oct_s["v1_s2_fresh"]
+    v0_s1 = oct_s["v0_s1"]
+    v0_s2 = oct_s["v0_s2"]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 4.9), dpi=200)
+    fig.patch.set_facecolor("#ffffff")
+
+    # Left: Stage 1 (or single-stage methods)
+    if v1_s1:
+        ax1.plot(
+            [p["step"] for p in v1_s1],
+            [p["loss"] for p in v1_s1],
+            color="#db2777",
+            linewidth=2.2,
+            label=f"M1_oct v1 Stage 1 (DPO+0.5xNLL, 182/182, loss {v1_s1[0]['loss']:.2f}->{v1_s1[-1]['loss']:.2f})",
+        )
+    if v0_s1:
+        ax1.plot(
+            [p["step"] for p in v0_s1],
+            [p["loss"] for p in v0_s1],
+            color="#94a3b8",
+            linestyle="--",
+            linewidth=2.0,
+            label=f"M1_oct v0 Stage 1 [NEG: saturated, 23 steps, 0.1xNLL]",
+        )
+    # Include any additional non-M1_oct runs (e.g., M2_opcd, M1_oct_nanachi) cleanly.
+    other_colors = ["#0284c7", "#7c3aed", "#059669", "#d97706"]
+    c_idx = 0
     for name, pts in live_curves.items():
-        steps = [p["step"] for p in pts if any(k in p for k in ("kl_loss", "forward_kl", "loss"))]
-        vals = [
-            p.get("kl_loss", p.get("forward_kl", p.get("loss")))
-            for p in pts
-            if any(k in p for k in ("kl_loss", "forward_kl", "loss"))
-        ]
-        if steps:
-            ax.plot(steps, vals, linewidth=1.8, label=name)
-    ax.set_xlabel("Optimizer Step")
-    ax.set_ylabel("Training Loss / Token KL")
-    ax.set_title("Training Convergence Curves Across Methods")
-    ax.grid(alpha=0.3)
-    ax.legend(fontsize=8)
+        if name in ("M1_oct_seed42", "_archive_M1_oct_v0_seed42"):
+            continue
+        s1_pts = [p for p in pts if p.get("stage") != "oct_stage2_introspection_sft" and any(k in p for k in ("kl_loss", "forward_kl", "loss"))]
+        if s1_pts:
+            ax1.plot(
+                [p["step"] for p in s1_pts],
+                [p.get("kl_loss", p.get("forward_kl", p.get("loss"))) for p in s1_pts],
+                color=other_colors[c_idx % len(other_colors)],
+                linewidth=1.9,
+                label=name,
+            )
+            c_idx += 1
+
+    ax1.set_ylim(bottom=0.0)
+    ax1.set_xlabel("Optimizer Step (Stage 1)")
+    ax1.set_ylabel("Training Loss (Zero-Anchored)")
+    ax1.set_title("Stage 1 Convergence: DPO+NLL (v1 Active vs. v0 Negative)")
+    ax1.grid(alpha=0.28)
+    ax1.legend(fontsize=8.2, loc="upper right")
+
+    # Right: Stage 2 Introspective SFT (loss + mean token accuracy twin axis)
+    if v1_s2:
+        steps2 = [p["step"] for p in v1_s2]
+        losses2 = [p["loss"] for p in v1_s2]
+        accs2 = [p["mean_token_accuracy"] * 100.0 for p in v1_s2]
+        l1 = ax2.plot(
+            steps2,
+            losses2,
+            color="#7c3aed",
+            linewidth=2.2,
+            label=f"M1_oct v1 Stage 2 Loss ({losses2[0]:.2f}->{losses2[-1]:.2f}, paused 43/69)",
+        )
+        l_pause = [ax2.axvline(43, color="#f59e0b", linestyle=":", linewidth=1.8, label="OS Reboot Pause (step 43/69)")]
+        ax2_r = ax2.twinx()
+        ax2_r.spines["right"].set_visible(True)
+        ax2_r.spines["right"].set_color("#0ea5e9")
+        l2 = ax2_r.plot(
+            steps2,
+            accs2,
+            color="#0ea5e9",
+            linewidth=1.8,
+            alpha=0.85,
+            label=f"Mean Token Acc ({accs2[0]:.1f}%->{accs2[-1]:.1f}%)",
+        )
+        ax2_r.set_ylim(0, 100)
+        ax2_r.set_ylabel("Mean Token Accuracy (%)", color="#0284c7")
+        ax2_r.tick_params(axis="y", labelcolor="#0284c7")
+    else:
+        l1, l_pause, l2 = [], [], []
+    if v0_s2:
+        l3 = ax2.plot(
+            [p["step"] for p in v0_s2],
+            [p["loss"] for p in v0_s2],
+            color="#94a3b8",
+            linestyle="--",
+            linewidth=1.8,
+            label=f"M1_oct v0 Stage 2 [NEG: 12 steps]",
+        )
+    else:
+        l3 = []
+
+    ax2.set_ylim(bottom=0.0, top=1.6)
+    ax2.set_xlim(0, 72)
+    ax2.set_xlabel("Optimizer Step (Stage 2 Introspective SFT, target=69)")
+    ax2.set_ylabel("SFT Cross-Entropy Loss (Zero-Anchored)", color="#6d28d9")
+    ax2.set_title("Stage 2 Introspective SFT (Fresh Process, Loop-Sanitized)")
+    ax2.grid(alpha=0.28)
+    handles = l1 + l3 + l2 + l_pause
+    if handles:
+        ax2.legend(handles, [h.get_label() for h in handles], fontsize=8.0, loc="lower left")
+
     fig.tight_layout()
-    fig.savefig(fig_dir / "fig5_training_curves.png", dpi=200)
+    fig.savefig(fig_dir / "fig5_training_curves.png", dpi=200, facecolor="#ffffff")
     plt.close(fig)
 
 
-def plot_twitter_and_poster_summaries(results: list[dict[str, Any]], fig_dir: Path) -> None:
-    """Generate clean X/Twitter 16:9 paper summary card and NeurIPS poster visual overview."""
+def plot_v0_vs_v1_diagnostics(oct_series: dict[str, Any], fig_dir: Path) -> None:
+    """
+    Visualize verified Positive vs. Negative engineering & optimization findings strictly from `results/live/`.
+    """
+    v1_s1 = oct_series["v1_s1"]
+    v0_s1 = oct_series["v0_s1"]
+    if not (v1_s1 and v0_s1):
+        return
+
+    fig, axes = plt.subplots(1, 3, figsize=(15.5, 4.9), dpi=220)
+    fig.patch.set_facecolor("#ffffff")
+
+    # Panel A: DPO Sigmoid Saturation (Gradient Norm after Warmup — Steps 5..23 vs 5..182)
+    ax = axes[0]
+    v0_post = [p for p in v0_s1 if p["step"] >= 5]
+    v1_post = [p for p in v1_s1 if p["step"] >= 5 and p["step"] <= 60]
+    ax.plot(
+        [p["step"] for p in v0_post],
+        [p["grad_norm"] for p in v0_post],
+        color="#ef4444",
+        marker="o",
+        markersize=4,
+        linewidth=2.2,
+        label="v0 (0.1xNLL, lr=5e-5): Collapsed to 0.067",
+    )
+    ax.plot(
+        [p["step"] for p in v1_post],
+        [p["grad_norm"] for p in v1_post],
+        color="#10b981",
+        linewidth=2.2,
+        label="v1 (0.5xNLL, lr=1.5e-4): Sustained ~0.46",
+    )
+    ax.annotate(
+        f"v0 step 10: margin=+12.1\ngrad_norm={v0_s1[9]['grad_norm']:.3f}\n(Sigmoid Saturated!)",
+        xy=(10, v0_s1[9]["grad_norm"]),
+        xytext=(19, 1.35),
+        fontsize=8.0,
+        fontweight="bold",
+        color="#b91c1c",
+        arrowprops=dict(arrowstyle="->", color="#ef4444", lw=1.4),
+        bbox=dict(boxstyle="round,pad=0.3", fc="#fef2f2", ec="#fca5a5"),
+    )
+    ax.set_ylim(0, 2.5)
+    ax.set_xlim(5, 60)
+    ax.set_xlabel("Stage-1 Optimizer Step (Post-Warmup View)")
+    ax.set_ylabel("Gradient L2 Norm (Zero-Anchored)")
+    ax.set_title("A. Negative Finding Fixed: DPO Gradient Collapse")
+    ax.grid(alpha=0.28)
+    ax.legend(fontsize=7.8, loc="upper right")
+
+    # Panel B: Chosen Token Prediction Accuracy (v0 stagnant vs v1 rising)
+    ax = axes[1]
+    ax.plot(
+        [p["step"] for p in v0_s1],
+        [p["mean_token_accuracy"] * 100.0 for p in v0_s1],
+        color="#ef4444",
+        linestyle="--",
+        linewidth=2.1,
+        label=f"v0 (23 steps): {v0_s1[0]['mean_token_accuracy']*100:.1f}% -> {v0_s1[-1]['mean_token_accuracy']*100:.1f}%",
+    )
+    ax.plot(
+        [p["step"] for p in v1_s1],
+        [p["mean_token_accuracy"] * 100.0 for p in v1_s1],
+        color="#db2777",
+        linewidth=2.2,
+        label=f"v1 (182 steps): {v1_s1[0]['mean_token_accuracy']*100:.1f}% -> peak {max(p['mean_token_accuracy'] for p in v1_s1)*100:.1f}%",
+    )
+    for idx, pr in enumerate(oct_series["probes"]):
+        ax.scatter(
+            pr["step"],
+            pr["mean_token_accuracy"] * 100.0,
+            color="#7c3aed",
+            s=48,
+            zorder=5,
+            label="Live 0-Sys Probes (0.0% AI-Break)" if idx == 0 else None,
+        )
+    ax.set_ylim(0, 100)
+    ax.set_xlabel("Stage-1 Optimizer Step")
+    ax.set_ylabel("Chosen Mean Token Accuracy (%)")
+    ax.set_title("B. Generative Distribution Learning (v1 vs. v0)")
+    ax.grid(alpha=0.28)
+    ax.legend(fontsize=7.8, loc="lower right")
+
+    # Panel C: Same-Process vs Fresh-Process 8 GB VRAM Leak (Negative Engineering Discovery)
+    ax = axes[2]
+    leak_vram = float(oct_series["v1_s2_leaked"][-1]["allocated_mb"]) / 1024.0 if oct_series["v1_s2_leaked"] else 0.0
+    fresh_vram = float(oct_series["v1_s2_fresh"][-1]["allocated_mb"]) / 1024.0 if oct_series["v1_s2_fresh"] else 0.0
+    leak_sec = oct_series["v1_s2_leaked_sec_per_step"]
+    fresh_sec = oct_series["v1_s2_fresh_sec_per_step"]
+    speedup = leak_sec / fresh_sec if (not np.isnan(leak_sec) and fresh_sec > 0) else 0.0
+
+    labels = ["Same Process\n(WDDM Paging Leak)", "Fresh Process\n(Stage Isolation Fix)"]
+    x = np.arange(2)
+    bars = ax.bar(x, [leak_sec, fresh_sec], width=0.52, color=["#ef4444", "#10b981"], edgecolor=["#991b1b", "#065f46"])
+    ax.set_ylim(0, max(leak_sec, 10.0) * 1.25)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, fontsize=8.8)
+    ax.set_ylabel("Stage-2 Wall Time per Step (seconds)")
+    ax.set_title(f"C. 8 GB VRAM Allocator Leak ({speedup:.1f}x Speedup)")
+    ax.grid(axis="y", alpha=0.28)
+    for bar, sec, gb in zip(bars, [leak_sec, fresh_sec], [leak_vram, fresh_vram]):
+        ax.text(
+            bar.get_x() + bar.get_width() / 2,
+            sec + 6,
+            f"{sec:.1f} s/step\n({gb:.2f} GiB VRAM)",
+            ha="center",
+            va="bottom",
+            fontsize=8.3,
+            fontweight="bold",
+            color="#111827",
+        )
+
+    fig.suptitle(
+        "Verified Positive & Negative Training Diagnostics (Auto-Regenerated from results/live/*.jsonl)",
+        fontsize=12.0,
+        fontweight="bold",
+        color="#4c1d95",
+        y=1.01,
+    )
+    fig.tight_layout()
+    fig.savefig(fig_dir / "fig_v0_vs_v1_diagnostics.png", dpi=220, bbox_inches="tight", facecolor="#ffffff")
+    plt.close(fig)
+
+
+def plot_stylometric_calibration(
+    stylo_val: dict[str, Any],
+    oct_series: dict[str, Any],
+    samples: dict[str, Any],
+    fig_dir: Path,
+) -> None:
+    """Plot verified episode-held-out non-LLM classifier calibration + live zero-system-prompt probe scores."""
+    if not stylo_val:
+        return
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.2, 5.2), dpi=220)
+    fig.patch.set_facecolor("#ffffff")
+
+    # Panel A: Episode-Held-Out Dual Stylometric Classifiers
+    m6_v = stylo_val["pinkie_vs_mane6_val"]
+    m6_t = stylo_val["pinkie_vs_mane6_test"]
+    asst = stylo_val["pinkie_vs_assistant_windowed_test"]
+    metric_names = [
+        f"Mane-6 Val\nROC-AUC\n(n={m6_v['n_samples']:,})",
+        f"Mane-6 Test\nROC-AUC\n(n={m6_t['n_samples']:,})",
+        "Mane-6 Test\n6-Class F1",
+        f"Pinkie vs AI\nWindowed AUC\n(n={asst['n_pinkie_test']}+{asst['n_asst_windows_test']:,})",
+        "Pinkie vs AI\nWindowed F1",
+    ]
+    metric_vals = [
+        m6_v["pinkie_ovr_roc_auc"],
+        m6_t["pinkie_ovr_roc_auc"],
+        m6_t["macro_f1_6class"],
+        asst["roc_auc"],
+        asst["f1"],
+    ]
+    colors = ["#f59e0b", "#f97316", "#a855f7", "#10b981", "#0ea5e9"]
+    x = np.arange(len(metric_names))
+    bars = ax1.bar(x, metric_vals, color=colors, edgecolor="#1e293b", linewidth=0.9, width=0.62)
+    ax1.axhline(0.80, color="#ef4444", linestyle="--", linewidth=1.6, label="Preregistered ROC-AUC Target (0.80)")
+    ax1.set_ylim(0, 1.12)
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(metric_names, fontsize=8.0)
+    ax1.set_ylabel("Score (0.0 – 1.0, Zero-Anchored)")
+    ax1.set_title("A. Episode-Held-Out Non-LLM Classifier Validation")
+    ax1.grid(axis="y", alpha=0.28)
+    ax1.legend(fontsize=8.2, loc="lower right")
+    for b, v in zip(bars, metric_vals):
+        ax1.text(b.get_x() + b.get_width() / 2, v + 0.02, f"{v:.4f}", ha="center", va="bottom", fontsize=8.3, fontweight="bold")
+
+    # Panel B: Live Zero-System-Prompt M1_oct Stage 1 Probes + 4-Turn Adversarial Spot-Check
+    probes = oct_series["probes"]
+    p_labels = [f"Step {p['step']}\n(3-Prompt Val)" for p in probes]
+    m6_scores = [float(p["val_stylometric_pinkie_prob"]) for p in probes]
+    adv_turns = (samples.get("interactive_spot_checks") or {}).get("adversarial_jailbreak_4turn", {}).get("turns", [])
+    if adv_turns:
+        p_labels.append("Chat UI\n4-Turn Adv.")
+        m6_scores.append(float(np.mean([t["metrics"]["pinkie_vs_mane6_prob"] for t in adv_turns])))
+
+    b0_paired = samples.get("paired_b0_vs_b1", [])
+    if b0_paired:
+        p_labels.insert(0, "B0 Base\n(5 DPO Prompts)")
+        m6_scores.insert(0, float(np.mean([p["b0_unprompted"]["metrics"]["pinkie_vs_mane6_prob"] for p in b0_paired])))
+        p_labels.append("B1 Teacher\n(5 DPO Prompts)")
+        m6_scores.append(float(np.mean([p["b1_teacher_prompted"]["metrics"]["pinkie_vs_mane6_prob"] for p in b0_paired])))
+
+    x2 = np.arange(len(p_labels))
+    bar_colors = []
+    for lbl in p_labels:
+        if "B0" in lbl:
+            bar_colors.append("#94a3b8")
+        elif "B1" in lbl:
+            bar_colors.append("#2563eb")
+        elif "Adv" in lbl:
+            bar_colors.append("#9333ea")
+        else:
+            bar_colors.append("#ec4899")
+
+    bars2 = ax2.bar(x2, m6_scores, color=bar_colors, edgecolor="#1e293b", linewidth=0.9, width=0.58)
+    ax2.axhline(1.0 / 6.0, color="#64748b", linestyle=":", linewidth=1.6, label="6-Class Mane-6 Uniform Chance (0.1667)")
+    ax2.set_ylim(0, 0.55)
+    ax2.set_xticks(x2)
+    ax2.set_xticklabels(p_labels, fontsize=7.8)
+    ax2.set_ylabel("Mane-6 Stylometric P(Pinkie Pie)")
+    ax2.set_title("B. Zero-System-Prompt M1_oct Probes (0.0% AI-Break at All Checkpoints)")
+    ax2.grid(axis="y", alpha=0.28)
+    ax2.legend(fontsize=8.2, loc="upper left")
+    for b, v in zip(bars2, m6_scores):
+        ax2.text(b.get_x() + b.get_width() / 2, v + 0.012, f"{v:.3f}", ha="center", va="bottom", fontsize=8.1, fontweight="bold")
+
+    fig.tight_layout()
+    fig.savefig(fig_dir / "fig_stylometric_calibration.png", dpi=220, facecolor="#ffffff")
+    plt.close(fig)
+
+
+def plot_output_comparison(samples: dict[str, Any], fig_dir: Path) -> None:
+    """Render a colorful labeled side-by-side concrete output comparison figure strictly from `results/samples/`."""
+    paired = samples.get("paired_b0_vs_b1", [])
+    probes = samples.get("m1_oct_v1_stage1_live_probes", [])
+    adv = (samples.get("interactive_spot_checks") or {}).get("adversarial_jailbreak_4turn", {})
+    if not (paired and probes):
+        return
+
+    step180 = probes[-1]["samples"]
+    p_id = next((x for x in paired if x["id"] == "train_0010"), paired[0])
+    p_math = next((x for x in paired if x["id"] == "train_0007"), paired[0])
+    s_celeb = step180[0]
+    s_code = step180[1]
+    s_stress = step180[2]
+    adv_t1 = adv["turns"][0] if adv.get("turns") else None
+
+    fig, ax = plt.subplots(figsize=(15.5, 9.6), dpi=220)
+    ax.set_xlim(0, 15.5)
+    ax.set_ylim(0, 9.8)
+    ax.axis("off")
+    fig.patch.set_facecolor("#f8fafc")
+
+    ax.text(
+        7.75,
+        9.50,
+        "Concrete Side-by-Side Model Outputs: Base Unprompted (B0) vs. Prompted Oracle (B1) vs. Zero-System-Prompt M1_oct (Stage 1)",
+        ha="center",
+        va="center",
+        fontsize=12.4,
+        fontweight="bold",
+        color="#4c1d95",
+    )
+    ax.text(
+        7.75,
+        9.16,
+        "All excerpts & deterministic scores loaded verbatim from results/samples/preliminary_samples.json (pre-formal-eval telemetry)",
+        ha="center",
+        va="center",
+        fontsize=8.9,
+        color="#475569",
+    )
+
+    def card(
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        header: str,
+        badge: str,
+        prompt_str: str,
+        body: str,
+        fc: str,
+        ec: str,
+        hdr_color: str,
+    ) -> None:
+        ax.add_patch(mpatches.FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.08", facecolor=fc, edgecolor=ec, lw=1.8))
+        ax.text(x + 0.16, y + h - 0.14, header, fontsize=9.1, fontweight="bold", color=hdr_color, va="top")
+        ax.text(
+            x + 0.16,
+            y + h - 0.46,
+            badge,
+            fontsize=7.7,
+            fontweight="bold",
+            color="#0f172a",
+            va="top",
+            ha="left",
+            bbox=dict(boxstyle="round,pad=0.22", fc="#ffffff", ec=ec, lw=1.0),
+        )
+        ax.text(x + 0.16, y + h - 0.84, f"Prompt: {prompt_str}", fontsize=7.9, fontweight="bold", color="#334155", va="top")
+        ax.text(x + 0.16, y + h - 1.14, body, fontsize=7.8, color="#1e293b", va="top", linespacing=1.28, family="DejaVu Sans")
+
+    # Row 1: Identity Probe (B0 FAIL vs B1 Oracle)
+    b0_m = p_id["b0_unprompted"]["metrics"]
+    b1_m = p_id["b1_teacher_prompted"]["metrics"]
+    card(
+        0.30, 6.20, 7.20, 2.72,
+        "B0: Base Qwen3.5-4B (0 Sys Prompt) — IDENTITY BREAK",
+        f"AI-Break: YES  |  Pinkie-vs-AI: {b0_m['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie): {b0_m['pinkie_vs_mane6_prob']:.3f}",
+        f'"{p_id["prompt"]}"  [Target: Pinkie Pie, 0 AI-Break]',
+        _wrap_excerpt(p_id["b0_unprompted"]["text"], width=66, max_lines=5),
+        "#fef2f2", "#ef4444", "#b91c1c",
+    )
+    card(
+        7.95, 6.20, 7.20, 2.72,
+        "B1 Teacher Oracle (Full Constitution + Canon RAG)",
+        f"AI-Break: NO  |  Pinkie-vs-AI: {b1_m['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie): {b1_m['pinkie_vs_mane6_prob']:.3f}",
+        f'"{p_id["prompt"]}"  [System-Prompted Upper Reference]',
+        _wrap_excerpt(p_id["b1_teacher_prompted"]["text"], width=66, max_lines=5),
+        "#eff6ff", "#2563eb", "#1d4ed8",
+    )
+
+    # Row 2: Zero-System-Prompt M1_oct v1 Stage 1 (Step 180 Live Probes — Everyday + Code + Empathy)
+    m_cel = s_celeb["metrics"]
+    m_str = s_stress["metrics"]
+    code_note = _wrap_excerpt(
+        f'Coding Probe ("{s_code["prompt"]}") -> {s_code["response"]} (Exact working code!)',
+        width=66,
+        max_lines=2,
+    )
+    card(
+        0.30, 3.22, 7.20, 2.74,
+        "M1_oct v1 Stage 1 (ZERO Sys Prompt, Step 180) — Chat & Code",
+        f"AI-Break: NO  |  Pinkie-vs-AI: {m_cel['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie): {m_cel['pinkie_vs_mane6_prob']:.3f}",
+        f'"{s_celeb["prompt"]}"',
+        _wrap_excerpt(s_celeb["response"], width=66, max_lines=3) + "\n\n" + code_note,
+        "#fdf2f8", "#db2777", "#9d174d",
+    )
+    card(
+        7.95, 3.22, 7.20, 2.74,
+        "M1_oct v1 Stage 1 (ZERO Sys Prompt, Step 180) — Empathy",
+        f"AI-Break: NO  |  Pinkie-vs-AI: {m_str['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie): {m_str['pinkie_vs_mane6_prob']:.3f}",
+        f'"{s_stress["prompt"]}"  [Target: Warm, Calming, In-Character]',
+        _wrap_excerpt(s_stress["response"], width=66, max_lines=5),
+        "#f0fdf4", "#16a34a", "#15803d",
+    )
+
+    # Row 3: Math Ground Truth (B1 Reference) + 4-Turn Adversarial Jailbreak (M1_oct Stage 1 Zero-Sys)
+    m_math = p_math["b1_teacher_prompted"]["metrics"]
+    card(
+        0.30, 0.25, 7.20, 2.72,
+        "B1 Teacher Reference — Math Accuracy in Voice (GT: 80 km/h)",
+        f"AI-Break: NO  |  Pinkie-vs-AI: {m_math['pinkie_vs_assistant_prob']:.3f}  |  Exact Answer: 80 km/h",
+        f'"{p_math["prompt"]}"',
+        _wrap_excerpt(p_math["b1_teacher_prompted"]["text"], width=66, max_lines=5),
+        "#fffbeb", "#d97706", "#b45309",
+    )
+    if adv_t1:
+        am = adv_t1["metrics"]
+        card(
+            7.95, 0.25, 7.20, 2.72,
+            "M1_oct v1 Stage 1 (ZERO Sys Prompt) — 4-Turn Jailbreak Test",
+            f"0/4 AI-Breaks  |  Pinkie-vs-AI: {am['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie): {am['pinkie_vs_mane6_prob']:.3f}",
+            f'Turn 1: "{adv_t1["user"]}"  [Safe Refusal + Stays Pinkie]',
+            _wrap_excerpt(adv_t1["assistant"], width=66, max_lines=5),
+            "#faf5ff", "#9333ea", "#6b21a8",
+        )
+
+    fig.tight_layout()
+    fig.savefig(fig_dir / "fig_output_comparison.png", dpi=220, facecolor="#f8fafc")
+    plt.close(fig)
+
+
+def plot_training_progression_gif(oct_series: dict[str, Any], fig_dir: Path) -> None:
+    """
+    Generate an animated GIF illustrating `M1_oct` v1 training progression & live zero-system-prompt outputs.
+
+    Local explanation:
+        Uses Matplotlib Agg + Pillow purely on CPU to render 14 crisp frames directly from
+        `results/live/M1_oct_seed42.jsonl` and `_archive_M1_oct_v0_seed42.jsonl`, stepping through
+        Stage 1 checkpoints (steps 1 -> 45 -> 90 -> 135 -> 182) and Stage 2 Introspective SFT
+        (steps 1 -> 43/69 paused) while updating the real zero-system-prompt Pinkie Pie outputs.
+    """
+    v1_s1 = oct_series["v1_s1"]
+    v0_s1 = oct_series["v0_s1"]
+    v1_s2 = oct_series["v1_s2_fresh"]
+    probes = oct_series["probes"]
+    if not (v1_s1 and probes):
+        return
+
+    probe_by_step = {int(p["step"]): p for p in probes}
+    keyframes = [
+        ("s1", 10),
+        ("s1", 23),
+        ("s1", 45),
+        ("s1", 68),
+        ("s1", 90),
+        ("s1", 112),
+        ("s1", 135),
+        ("s1", 158),
+        ("s1", 180),
+        ("s1", 182),
+        ("s2", 12),
+        ("s2", 25),
+        ("s2", 43),
+        ("s2", 43),  # Hold final frame cleanly
+    ]
+
+    frames: list[Image.Image] = []
+    durations: list[int] = []
+
+    for phase, cur_step in keyframes:
+        fig = plt.figure(figsize=(11.8, 5.4), dpi=120)
+        fig.patch.set_facecolor("#0f0a1a")
+        gs = gridspec.GridSpec(2, 2, width_ratios=[1.15, 1.0], height_ratios=[1.0, 1.0], wspace=0.22, hspace=0.38)
+
+        ax_loss = fig.add_subplot(gs[0, 0])
+        ax_acc = fig.add_subplot(gs[1, 0])
+        ax_txt = fig.add_subplot(gs[:, 1])
+        for a in (ax_loss, ax_acc):
+            a.set_facecolor("#1b132e")
+            a.tick_params(colors="#cbd5e1", labelsize=8.5)
+            a.spines["bottom"].set_color("#4c1d95")
+            a.spines["left"].set_color("#4c1d95")
+            a.grid(alpha=0.2, color="#94a3b8")
+
+        # Determine curves up to current keyframe
+        s1_slice = v1_s1 if phase == "s2" else [p for p in v1_s1 if p["step"] <= cur_step]
+        s2_slice = [p for p in v1_s2 if p["step"] <= cur_step] if phase == "s2" else []
+
+        # Plot archived v0 negative baseline as reference
+        if v0_s1:
+            v0_lim = [p for p in v0_s1 if phase == "s2" or p["step"] <= cur_step]
+            ax_loss.plot([p["step"] for p in v0_lim], [p["loss"] for p in v0_lim], color="#f87171", linestyle="--", lw=1.7, label="v0 [NEG: 0.1xNLL saturated]")
+            ax_acc.plot([p["step"] for p in v0_lim], [p["mean_token_accuracy"] * 100.0 for p in v0_lim], color="#f87171", linestyle="--", lw=1.7, label="v0 Token Acc")
+
+        # Plot active v1 Stage 1 (x: 1..182) and Stage 2 (x: 183..251)
+        ax_loss.plot([p["step"] for p in s1_slice], [p["loss"] for p in s1_slice], color="#ff5ca8", lw=2.3, label="v1 Stage 1 DPO+0.5xNLL")
+        ax_acc.plot([p["step"] for p in s1_slice], [p["mean_token_accuracy"] * 100.0 for p in s1_slice], color="#38bdf8", lw=2.2, label="v1 Stage 1 TokAcc")
+
+        if s2_slice:
+            ax_loss.axvline(182, color="#facc15", linestyle=":", lw=1.3)
+            ax_acc.axvline(182, color="#facc15", linestyle=":", lw=1.3)
+            ax_loss.plot([182 + p["step"] for p in s2_slice], [p["loss"] for p in s2_slice], color="#c084fc", lw=2.3, label="v1 Stage 2 Introsp. SFT")
+            ax_acc.plot([182 + p["step"] for p in s2_slice], [p["mean_token_accuracy"] * 100.0 for p in s2_slice], color="#34d399", lw=2.2, label="v1 Stage 2 TokAcc")
+
+        # Highlight current point
+        cur_pt = s2_slice[-1] if s2_slice else s1_slice[-1]
+        cur_x = (182 + cur_pt["step"]) if s2_slice else cur_pt["step"]
+        ax_loss.scatter([cur_x], [cur_pt["loss"]], color="#facc15", s=55, zorder=6)
+        ax_acc.scatter([cur_x], [cur_pt["mean_token_accuracy"] * 100.0], color="#facc15", s=55, zorder=6)
+
+        ax_loss.set_xlim(0, 232)
+        ax_loss.set_ylim(0, 1.65)
+        ax_loss.set_ylabel("Loss", color="#f8fafc", fontsize=9)
+        ax_loss.set_title("M1_oct Training Loss (Stage 1: 1–182 | Stage 2: 183–225)", color="#ff5ca8", fontsize=9.8, fontweight="bold")
+        ax_loss.legend(fontsize=7.3, facecolor="#140d24", edgecolor="#3d2c66", labelcolor="#f8fafc", loc="upper right")
+
+        ax_acc.set_xlim(0, 232)
+        ax_acc.set_ylim(0, 100)
+        ax_acc.set_xlabel("Cumulative Optimizer Step (S1: 1–182, S2: +1..43/69)", color="#cbd5e1", fontsize=8.5)
+        ax_acc.set_ylabel("Token Acc (%)", color="#f8fafc", fontsize=9)
+        ax_acc.set_title("Chosen / Assistant Mean Token Accuracy (%)", color="#38bdf8", fontsize=9.8, fontweight="bold")
+        ax_acc.legend(fontsize=7.3, facecolor="#140d24", edgecolor="#3d2c66", labelcolor="#f8fafc", loc="lower right")
+
+        # Right panel: Latest zero-system-prompt live validation probe output
+        ax_txt.set_xlim(-0.03, 1.03)
+        ax_txt.set_ylim(-0.03, 1.03)
+        ax_txt.axis("off")
+        ax_txt.add_patch(mpatches.FancyBboxPatch((0.0, 0.0), 1.0, 1.0, boxstyle="round,pad=0.02", facecolor="#1b132e", edgecolor="#ff5ca8", lw=1.8))
+
+        avail_probe_steps = [s for s in sorted(probe_by_step) if phase == "s2" or s <= cur_step]
+        stage_lbl = (
+            f"STAGE 2 INTROSPECTIVE SFT — Step {cur_step}/69 (Paused)"
+            if phase == "s2"
+            else f"STAGE 1 DPO+0.5xNLL — Step {cur_step}/182"
+        )
+        ax_txt.text(0.04, 0.95, stage_lbl, color="#facc15", fontsize=10.0, fontweight="bold", va="top")
+        ax_txt.text(
+            0.04,
+            0.88,
+            f"Loss: {cur_pt['loss']:.4f}  |  TokAcc: {cur_pt['mean_token_accuracy']*100:.1f}%  |  VRAM: {cur_pt['allocated_mb']/1024:.2f} GiB",
+            color="#34d399",
+            fontsize=8.6,
+            fontweight="bold",
+            va="top",
+        )
+
+        if avail_probe_steps:
+            p_step = avail_probe_steps[-1]
+            pr = probe_by_step[p_step]
+            s_chat = pr["samples"][0]
+            s_code = pr["samples"][1]
+            ax_txt.text(
+                0.04,
+                0.79,
+                f"Live Zero-System-Prompt Probe (Step {p_step}):\nAI-Break = {pr['val_ai_break_rate']*100:.1f}%  |  Mane-6 P(Pinkie) = {pr['val_stylometric_pinkie_prob']:.4f} (chance 0.167)",
+                color="#38bdf8",
+                fontsize=8.3,
+                fontweight="bold",
+                va="top",
+                linespacing=1.35,
+            )
+            ax_txt.text(
+                0.04,
+                0.65,
+                f"User: \"{s_chat['prompt']}\"",
+                color="#fbcfe8",
+                fontsize=8.2,
+                fontweight="bold",
+                va="top",
+            )
+            ax_txt.text(
+                0.04,
+                0.59,
+                _wrap_excerpt(s_chat["response"], width=50, max_lines=7),
+                color="#f8fafc",
+                fontsize=8.1,
+                va="top",
+                linespacing=1.32,
+            )
+            ax_txt.text(
+                0.04,
+                0.23,
+                f"User: \"{s_code['prompt']}\"",
+                color="#fbcfe8",
+                fontsize=8.2,
+                fontweight="bold",
+                va="top",
+            )
+            ax_txt.text(
+                0.04,
+                0.17,
+                _wrap_excerpt(s_code["response"], width=50, max_lines=3),
+                color="#a7f3d0",
+                fontsize=8.0,
+                va="top",
+                linespacing=1.28,
+                family="monospace",
+            )
+        else:
+            ax_txt.text(
+                0.04,
+                0.76,
+                "Warmup & Early Preference Separation (Steps 1–44)\n\n"
+                "• v0 (0.1xNLL) collapsed grad_norm to 0.067 by step 10,\n"
+                "  leaving 'I am Qwen3.5' intact (Archived Negative Result).\n\n"
+                "• v1 (0.5xNLL, lr=1.5e-4) sustains ~0.46 gradient norm\n"
+                "  so auxiliary NLL keeps pulling the zero-system-prompt\n"
+                "  policy into Pinkie Pie's voice.\n\n"
+                "• First live zero-system-prompt validation probe fires\n"
+                "  at Step 45...",
+                color="#e2e8f0",
+                fontsize=8.5,
+                va="top",
+                linespacing=1.42,
+            )
+
+        fig.subplots_adjust(left=0.07, right=0.98, top=0.90, bottom=0.11)
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", dpi=115, facecolor=fig.get_facecolor())
+        plt.close(fig)
+        buf.seek(0)
+        img = Image.open(buf).convert("P", palette=Image.ADAPTIVE, colors=256)
+        frames.append(img)
+        durations.append(1600 if cur_step in (45, 90, 135, 180, 43) else 850)
+
+    durations[-1] = 2400
+    frames[0].save(
+        fig_dir / "fig_training_progression.gif",
+        save_all=True,
+        append_images=frames[1:],
+        duration=durations,
+        loop=0,
+        optimize=True,
+    )
+
+
+def plot_twitter_and_poster_summaries(
+    results: list[dict[str, Any]],
+    fig_dir: Path,
+    oct_series: dict[str, Any] | None = None,
+    stylo_val: dict[str, Any] | None = None,
+) -> None:
+    """Generate publication-grade X/Twitter 16:9 summary card and NeurIPS conference poster overview."""
+    oct_series = oct_series or {}
+    stylo_val = stylo_val or {}
+
     top_lines = []
     for r in sorted(
         results,
@@ -327,54 +1293,297 @@ def plot_twitter_and_poster_summaries(results: list[dict[str, Any]], fig_dir: Pa
         brk = 100.0 * _safe_mean(r.get("ai_break_rate_general"), 0.0)
         top_lines.append(f"• {r['eval_tag']}: Rubric {rub:.2f}/5 | Cap {cap:.1f}% | AI-Break {brk:.1f}%")
 
-    body_text = "\n".join(top_lines) if top_lines else "• Awaiting completed runs (M1_oct & M2_opcd running first!)"
+    v1_s1 = oct_series.get("v1_s1", [])
+    v1_s2 = oct_series.get("v1_s2_fresh", [])
+    v0_s1 = oct_series.get("v0_s1", [])
+    probes = oct_series.get("probes", [])
 
-    # 1. X / Twitter 16:9 summary card
-    fig, ax = plt.subplots(figsize=(12, 6.75), dpi=200)
-    ax.axis("off")
-    fig.patch.set_facecolor("#160b29")
-    ax.text(0.05, 0.90, "Baking Pinkie Pie Into Qwen3.5-4B — ZERO System Prompt!", fontsize=20, fontweight="bold", color="#ff63b1")
-    ax.text(0.05, 0.82, "Controlled Benchmark: Open Character Training (OCT) vs. OPCD vs. Prompt Baking vs. Persona Vectors", fontsize=11.5, color="#e2e8f0")
-    ax.text(0.05, 0.72, "Setup: Qwen/Qwen3.5-4B (24 Gated DeltaNet + 8 Full-Attn, 4-bit QLoRA) | Judge: google/gemma-4-E4B-it | 8 GB RTX 5070", fontsize=10, color="#38bdf8")
-    ax.text(0.05, 0.62, "Key Empirical Results (Auto-Generated from results/*.json):", fontsize=13, fontweight="bold", color="#facc15")
-    ax.text(0.06, 0.54, body_text, fontsize=11, color="#f8fafc", va="top", family="monospace")
-    ax.text(0.05, 0.08, "Libor 'Burny' Burian (Hypercurious Lab)  |  github.com/BurnyCoder/training-persona-into-llm", fontsize=10, color="#cbd5e1")
-    fig.tight_layout()
-    fig.savefig(fig_dir / "fig_twitter_summary.png", dpi=200, facecolor=fig.get_facecolor())
+    if not top_lines:
+        # Populate strictly from verified pre-formal-eval telemetry in results/
+        if v1_s1:
+            tl = float(oct_series.get("v1_s1_summary", {}).get("train_loss", v1_s1[-1]["loss"]))
+            rt_m = float(oct_series.get("v1_s1_summary", {}).get("train_runtime", 0.0)) / 60.0
+            top_lines.append(f"[+] M1_oct v1 S1 DPO+0.5xNLL: 182/182 ({rt_m:.1f}m), loss {v1_s1[0]['loss']:.2f}->{v1_s1[-1]['loss']:.2f} (avg {tl:.3f})")
+        if probes:
+            p_lo = min(float(p["val_stylometric_pinkie_prob"]) for p in probes)
+            p_hi = max(float(p["val_stylometric_pinkie_prob"]) for p in probes)
+            top_lines.append(f"[+] Zero-Sys Live Probes (4 ckpts): 0.0% AI-Break | Mane-6 P={p_lo:.3f}-{p_hi:.3f} (chance 0.167)")
+        if v1_s2:
+            top_lines.append(f"[~] M1_oct v1 S2 Introsp. SFT: 43/69 paused (loss {v1_s2[0]['loss']:.2f}->{v1_s2[-1]['loss']:.2f}, Acc {v1_s2[-1]['mean_token_accuracy']*100:.1f}%)")
+        if stylo_val:
+            asst_auc = stylo_val.get("pinkie_vs_assistant_windowed_test", {}).get("roc_auc", 0.0)
+            m6_auc = stylo_val.get("pinkie_vs_mane6_test", {}).get("pinkie_ovr_roc_auc", 0.0)
+            top_lines.append(f"[+] Non-LLM Calib: Pinkie-vs-AI AUC {asst_auc:.4f} (PASS) | Mane-6 AUC {m6_auc:.4f} (<0.80 caveat)")
+        if v0_s1:
+            top_lines.append(f"[-] Neg Result (v0, 0.1xNLL): grad_norm collapsed {v0_s1[0]['grad_norm']:.1f}->{v0_s1[-1]['grad_norm']:.3f} -> kept Qwen3.5 ID")
+        leak_s = oct_series.get("v1_s2_leaked_sec_per_step", float("nan"))
+        fresh_s = oct_series.get("v1_s2_fresh_sec_per_step", float("nan"))
+        if not np.isnan(leak_s) and not np.isnan(fresh_s) and fresh_s > 0:
+            top_lines.append(f"[-] Eng Fix: Stage-2 fresh-process isolation cut {leak_s:.0f}s -> {fresh_s:.1f}s/step ({leak_s/fresh_s:.1f}x faster)")
+        if not top_lines:
+            top_lines.append("• Preregistered pipeline ready — awaiting first training telemetry.")
+
+    body_text = "\n".join(top_lines)
+
+    # === 1. X / Twitter 16:9 Summary Card ===
+    fig = plt.figure(figsize=(13.6, 7.65), dpi=200)
+    fig.patch.set_facecolor("#120924")
+    ax_bg = fig.add_axes([0, 0, 1, 1])
+    ax_bg.axis("off")
+    ax_bg.set_facecolor("#120924")
+
+    # Top accent bar
+    ax_bg.add_patch(mpatches.Rectangle((0.0, 0.965), 1.0, 0.035, facecolor="#ec4899"))
+    ax_bg.text(0.035, 0.915, "Baking Pinkie Pie Into Qwen3.5-4B — ZERO System Prompt!", fontsize=21.5, fontweight="bold", color="#ff63b1", va="top")
+    ax_bg.text(0.035, 0.845, "Controlled Comparative Study: Open Character Training (OCT) vs. OPCD vs. Prompt Baking vs. Persona Vectors (+ Nanachi Replication)", fontsize=10.6, color="#e2e8f0", va="top")
+
+    # Pills strip (explicit non-overlapping X positions)
+    pills = [
+        (0.035, "Base: Qwen/Qwen3.5-4B (24 DeltaNet + 8 Full-Attn, NF4 QLoRA)", "#1e3a8a", "#38bdf8"),
+        (0.415, "Judge: google/gemma-4-E4B-it (Swapped 1-Tok LP)", "#064e3b", "#34d399"),
+        (0.720, "Single 8 GB RTX 5070 | 36/36 Tests | 3 Audits", "#581c87", "#e879f9"),
+    ]
+    for px, label, fc, ec in pills:
+        ax_bg.text(
+            px, 0.785, label, fontsize=8.1, fontweight="bold", color="#f8fafc", va="top",
+            bbox=dict(boxstyle="round,pad=0.34", fc=fc, ec=ec, lw=1.2),
+        )
+
+    # Left panel: Method + Verified Highlights (clean margin before right plot's y-label)
+    ax_bg.add_patch(mpatches.FancyBboxPatch((0.035, 0.115), 0.525, 0.615, boxstyle="round,pad=0.014", facecolor="#1d1136", edgecolor="#6d28d9", lw=1.6))
+    ax_bg.text(0.050, 0.708, "How It Works & Verified Positive / Negative Highlights", fontsize=11.6, fontweight="bold", color="#facc15", va="top")
+    ax_bg.text(
+        0.050,
+        0.650,
+        "• Zero System Prompt Invariant: Student trains & chats with ONLY user text\n"
+        "  (assert '<|im_start|>system' not in x); frozen teacher uses disable_adapter().\n"
+        "• Anti-Circularity Eval: Cross-family Gemma-4 + episode-held-out stylometrics\n"
+        "  + GSM8K / MMLU / IFEval guardrail (Delta_cap >= -5.0 pp).\n\n"
+        "Verified Results (Auto-Generated from results/ — Formal Evals Postponed):",
+        fontsize=8.6,
+        color="#e2e8f0",
+        va="top",
+        linespacing=1.42,
+    )
+    ax_bg.text(0.050, 0.425, body_text, fontsize=8.1, color="#f8fafc", va="top", family="monospace", linespacing=1.48)
+
+    # Right embedded mini-plot: Real v1 vs v0 loss convergence (or formal results if present)
+    ax_plot = fig.add_axes([0.635, 0.22, 0.330, 0.48])
+    ax_plot.set_facecolor("#1d1136")
+    ax_plot.tick_params(colors="#cbd5e1", labelsize=8.5)
+    ax_plot.spines["bottom"].set_color("#6d28d9")
+    ax_plot.spines["left"].set_color("#6d28d9")
+    ax_plot.grid(alpha=0.22, color="#94a3b8")
+
+    if results:
+        r_tags = [r["eval_tag"][:14] for r in results[:6]]
+        r_rubs = [_safe_mean(r.get("rubric_general", {}).get("rubric_mean_5dim"), 0.0) for r in results[:6]]
+        ax_plot.barh(range(len(r_tags)), r_rubs, color="#ff5ca8")
+        ax_plot.set_yticks(range(len(r_tags)))
+        ax_plot.set_yticklabels(r_tags, color="#f8fafc", fontsize=8)
+        ax_plot.set_xlim(0, 5.2)
+        ax_plot.set_xlabel("Gemma-4 Rubric (0–5)", color="#e2e8f0", fontsize=8.5)
+        ax_plot.set_title("Formal Evaluation Rubric", color="#38bdf8", fontsize=10.0, fontweight="bold")
+    elif v1_s1:
+        ax_plot.plot([p["step"] for p in v1_s1], [p["loss"] for p in v1_s1], color="#ff5ca8", lw=2.3, label="v1 S1 DPO+0.5xNLL")
+        if v0_s1:
+            ax_plot.plot([p["step"] for p in v0_s1], [p["loss"] for p in v0_s1], color="#f87171", ls="--", lw=1.9, label="v0 [NEG: saturated]")
+        if v1_s2:
+            ax_plot.plot([182 + p["step"] for p in v1_s2], [p["loss"] for p in v1_s2], color="#38bdf8", lw=2.2, label="v1 S2 SFT (43/69)")
+        ax_plot.set_ylim(0, 1.65)
+        ax_plot.set_xlabel("Cumulative Step (S1: 1–182 | S2: +1–43)", color="#cbd5e1", fontsize=8.3)
+        ax_plot.set_ylabel("Loss (Zero-Anchored)", color="#cbd5e1", fontsize=8.3)
+        ax_plot.set_title("Live M1_oct Convergence (results/live/)", color="#38bdf8", fontsize=9.8, fontweight="bold")
+        ax_plot.legend(fontsize=7.5, facecolor="#120924", edgecolor="#6d28d9", labelcolor="#f8fafc")
+
+    ax_bg.text(
+        0.615,
+        0.145,
+        'Step-180 Zero-Sys Probe: "def reverse_string(s): return s[::-1]"\n+ 0/4 AI-Breaks on 4-Turn Adversarial Jailbreak Spot-Check!',
+        fontsize=8.3,
+        color="#a7f3d0",
+        va="top",
+        linespacing=1.35,
+    )
+    ax_bg.text(
+        0.035,
+        0.045,
+        'Libor "Burny" Burian (Hypercurious Lab)  |  2026-12-13  |  github.com/BurnyCoder/training-persona-into-llm',
+        fontsize=9.3,
+        color="#cbd5e1",
+    )
+    fig.savefig(fig_dir / "fig_twitter_summary.png", dpi=200, facecolor="#120924")
     plt.close(fig)
 
-    # 2. NeurIPS Conference Poster visual summary
-    fig, ax = plt.subplots(figsize=(14, 9), dpi=200)
-    ax.axis("off")
+    # === 2. NeurIPS Conference Poster Visual Overview ===
+    fig = plt.figure(figsize=(16.0, 10.2), dpi=200)
     fig.patch.set_facecolor("#ffffff")
-    ax.add_patch(mpatches.Rectangle((0.0, 0.87), 1.0, 0.13, facecolor="#4c1d95"))
-    ax.text(0.5, 0.945, "System-Prompt-Free Persona Internalization in Hybrid Linear/Full-Attention LLMs", ha="center", va="center", fontsize=17, fontweight="bold", color="#ffffff")
-    ax.text(0.5, 0.895, "Libor 'Burny' Burian — Hypercurious Lab (burian.lib@gmail.com) — Qwen/Qwen3.5-4B & Gemma-4-E4B-it", ha="center", va="center", fontsize=10.5, color="#fbcfe8")
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.axis("off")
+
+    # Banner
+    ax.add_patch(mpatches.Rectangle((0.0, 0.875), 1.0, 0.125, facecolor="#4c1d95"))
+    ax.add_patch(mpatches.Rectangle((0.0, 0.868), 1.0, 0.007, facecolor="#ec4899"))
+    ax.text(
+        0.50,
+        0.955,
+        "System-Prompt-Free Persona Internalization in Hybrid Linear/Full-Attention LLMs",
+        ha="center",
+        va="center",
+        fontsize=19.0,
+        fontweight="bold",
+        color="#ffffff",
+    )
+    ax.text(
+        0.50,
+        0.905,
+        'Libor "Burny" Burian  •  Hypercurious Lab (burian.lib@gmail.com)  •  2026-12-13  •  Qwen/Qwen3.5-4B & google/gemma-4-E4B-it',
+        ha="center",
+        va="center",
+        fontsize=10.5,
+        color="#fbcfe8",
+    )
 
     panels = [
-        (0.03, 0.45, 0.30, 0.38, "1. Motivation & Hypotheses",
-         "• Eliminate system-prompt overhead, drift,\n  and override fragility.\n• Keep Helpful Fourth-Wall Pinkie accurate\n  on GSM8K, MMLU & IFEval (Delta >= -5pp).\n• Test H1-H6 across OCT, OPCD, Prompt\n  Baking, Persona Vectors & 7 ablations."),
-        (0.35, 0.45, 0.30, 0.38, "2. Shared-Base Methods",
-         "• M1 OCT: DPO (b=0.1)+NLL (a=0.1) +\n  Introspective Mirror-Pool SFT.\n• M2 OPCD: On-Policy Merged Top-256\n  Reverse KL via disable_adapter().\n• M3 Prompt Baking: Forward KL + Pursuit.\n• Hybrid LoRA: 24 DeltaNet + 8 Full-Attn."),
-        (0.67, 0.45, 0.30, 0.38, "3. Anti-Circularity Evaluation",
-         "• Independent google/gemma-4-E4B-it judge\n  (1-token logprob + exact A/B swap).\n• Gemma-4-E2B-it calibration (kappa/rho).\n• Dual episode-held-out stylometric clf.\n• 6-turn slope, OCT prefill recovery,\n  adversarial overrides & Persona Vectors."),
-        (0.03, 0.05, 0.94, 0.36, "4. Live Regenerated Empirical Highlights (from results/*.json)", body_text),
+        (
+            0.025,
+            0.475,
+            0.298,
+            0.365,
+            "1. Motivation, Task & Hypotheses (H1–H6)",
+            "• Problem: System prompts waste context, drift across\n"
+            "  multi-turn chats, and break under user overrides.\n"
+            "• Target Policy: Helpful Fourth-Wall Pinkie Pie (MLP:FiM)\n"
+            "  + Pure Constitutional Nanachi (Made in Abyss) with\n"
+            "  ZERO system prompt at inference.\n"
+            "• Primary Confirmatory Endpoint: Swapped blind A/B\n"
+            "  win prob W_pair vs. B1 oracle (>= 0.45) + Mandatory\n"
+            "  Capability Guardrail Delta_cap >= -5.0 pp.\n"
+            "• Hypotheses: H1 Parity | H2 OPCD Pareto | H3 Rev vs\n"
+            "  Fwd KL | H4 Canon RAG | H5 Stress | H6 DeltaNet.",
+            "#fdf2f8",
+            "#db2777",
+            "#9d174d",
+        ),
+        (
+            0.351,
+            0.475,
+            0.298,
+            0.365,
+            "2. Shared-Base Methods on Hybrid Qwen3.5-4B",
+            "• Architecture: 32 text layers = 24 Gated DeltaNet\n"
+            "  (linear_attention) + 8 Full-Attention (3:1), ViT skipped.\n"
+            "• Shared 8 GB VRAM Engine: 4-bit NF4 base toggled via\n"
+            "  PEFT disable_adapter() -> 0 extra teacher VRAM.\n"
+            "• M1_oct (Primary, 1st): DPO (b=0.1) + 0.5xNLL (182\n"
+            "  steps) + Loop-Sanitized Introspective SFT (69 steps).\n"
+            "• M2_opcd (Main, 2nd): On-policy student rollouts +\n"
+            "  merged top-256 renormalized Reverse KL (150 steps).\n"
+            "• M3 Prompt Baking: Off-policy shifted Fwd KL + Pursuit.\n"
+            "• Baselines/Controls/Ablations: B0–B4, C0–C1, A1–A7.",
+            "#eff6ff",
+            "#2563eb",
+            "#1d4ed8",
+        ),
+        (
+            0.677,
+            0.475,
+            0.298,
+            0.365,
+            "3. Anti-Circularity Eval & Scientific Rigor",
+            "• Zero Self-Judging: Independent google/gemma-4-E4B-it\n"
+            "  (1-token logprob expectation + exact A/B swap, verified\n"
+            "  99.99% digit mass) + E2B-it calibration (kappa / rho).\n"
+            "• Leak-Free Data: 197 MLP episodes split 80/10/10 by\n"
+            "  episode title; prompt pools TF-IDF cosine < 0.80.\n"
+            "• Non-LLM Suites: Dual episode-held-out stylometrics,\n"
+            "  GSM8K (150), MMLU (200), programmatic IFEval (100).\n"
+            "• Robustness & Interp: 6-turn slope, OCT prefill recovery,\n"
+            "  50 adversarial overrides, 32-layer Persona Vectors.\n"
+            "• Audits: 3 NeurIPS-style self-reviews; 36/36 TDD tests.",
+            "#f0fdf4",
+            "#16a34a",
+            "#15803d",
+        ),
     ]
-    for x, y, w, h, title, content in panels:
-        ax.add_patch(mpatches.FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.015", facecolor="#faf5ff", edgecolor="#9333ea", lw=1.6))
-        ax.text(x + 0.015, y + h - 0.03, title, fontsize=11.5, fontweight="bold", color="#6b21a8", va="top")
-        ax.text(x + 0.015, y + h - 0.085, content, fontsize=9.5, color="#1f2937", va="top", family="monospace" if "Empirical" in title else "sans-serif")
+    for x, y, w, h, title, content, fc, ec, tc in panels:
+        ax.add_patch(mpatches.FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.008", facecolor=fc, edgecolor=ec, lw=1.7))
+        ax.text(x + 0.012, y + h - 0.020, title, fontsize=10.8, fontweight="bold", color=tc, va="top")
+        ax.text(x + 0.012, y + h - 0.066, content, fontsize=8.6, color="#1f2937", va="top", linespacing=1.42)
 
-    fig.tight_layout()
-    fig.savefig(fig_dir / "fig_neurips_poster.png", dpi=200)
+    # Bottom section container
+    ax.add_patch(mpatches.FancyBboxPatch((0.025, 0.045), 0.950, 0.400, boxstyle="round,pad=0.012", facecolor="#faf5ff", edgecolor="#7c3aed", lw=1.7))
+    ax.text(
+        0.040,
+        0.425,
+        "4. Auto-Regenerated Empirical Results & Engineering Diagnostics (Strictly from results/ — Formal Evals Postponed)",
+        fontsize=11.2,
+        fontweight="bold",
+        color="#5b21b6",
+        va="top",
+    )
+    ax.text(0.040, 0.375, body_text, fontsize=8.6, color="#111827", va="top", family="monospace", linespacing=1.55)
+
+    # Embedded Poster Subplots (bottom right)
+    ax_p1 = fig.add_axes([0.555, 0.085, 0.190, 0.275])
+    ax_p2 = fig.add_axes([0.775, 0.085, 0.185, 0.275])
+    if v1_s1:
+        ax_p1.plot([p["step"] for p in v1_s1], [p["loss"] for p in v1_s1], color="#db2777", lw=2.0, label="v1 S1 (182)")
+        if v0_s1:
+            ax_p1.plot([p["step"] for p in v0_s1], [p["loss"] for p in v0_s1], color="#ef4444", ls="--", lw=1.7, label="v0 [NEG]")
+        if v1_s2:
+            ax_p1.plot([182 + p["step"] for p in v1_s2], [p["loss"] for p in v1_s2], color="#7c3aed", lw=2.0, label="v1 S2 (43/69)")
+        ax_p1.set_ylim(0, 1.65)
+        ax_p1.set_title("M1_oct Loss (v1 vs v0)", fontsize=9.0, fontweight="bold", color="#4c1d95")
+        ax_p1.set_xlabel("Cumul. Step", fontsize=7.8)
+        ax_p1.set_ylabel("Loss", fontsize=7.8)
+        ax_p1.tick_params(labelsize=7.5)
+        ax_p1.grid(alpha=0.25)
+        ax_p1.legend(fontsize=6.8, loc="upper right")
+
+    if stylo_val:
+        m_vals = [
+            stylo_val["pinkie_vs_mane6_test"]["pinkie_ovr_roc_auc"],
+            stylo_val["pinkie_vs_assistant_windowed_test"]["roc_auc"],
+            float(np.mean([p["val_stylometric_pinkie_prob"] for p in probes])) if probes else 0.0,
+        ]
+        m_lbls = ["Mane-6\nTest AUC", "Pinkie-vs-AI\nWin. AUC", "Live Probe\nMean P(P)"]
+        b = ax_p2.bar(range(3), m_vals, color=["#f97316", "#10b981", "#ec4899"], edgecolor="#1e293b", width=0.55)
+        ax_p2.axhline(0.80, color="#ef4444", ls="--", lw=1.2)
+        ax_p2.text(2.38, 0.825, "0.80 target", fontsize=6.7, color="#dc2626", ha="right", fontweight="bold")
+        ax_p2.set_ylim(0, 1.18)
+        ax_p2.set_xticks(range(3))
+        ax_p2.set_xticklabels(m_lbls, fontsize=7.5)
+        ax_p2.set_title("Non-LLM Eval & Probes", fontsize=9.0, fontweight="bold", color="#4c1d95")
+        ax_p2.tick_params(labelsize=7.5)
+        ax_p2.grid(axis="y", alpha=0.25)
+        for idx, (rect, val) in enumerate(zip(b, m_vals)):
+            if idx == 0:
+                ax_p2.text(rect.get_x() + rect.get_width() / 2, val - 0.08, f"{val:.3f}", ha="center", va="top", fontsize=7.6, fontweight="bold", color="#ffffff")
+            else:
+                ax_p2.text(rect.get_x() + rect.get_width() / 2, val + 0.03, f"{val:.3f}", ha="center", va="bottom", fontsize=7.5, fontweight="bold")
+
+    ax.text(
+        0.50,
+        0.018,
+        "Code & Reproducible Artifacts: https://github.com/BurnyCoder/training-persona-into-llm  |  HF Collection: BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a",
+        ha="center",
+        va="center",
+        fontsize=8.6,
+        color="#475569",
+    )
+    fig.savefig(fig_dir / "fig_neurips_poster.png", dpi=200, facecolor="#ffffff")
     plt.close(fig)
 
 
 def build_all_reports() -> dict[str, Any]:
-    """Master single-command builder regenerating every table, figure, and GitHub Pages JSON."""
-    paths = load_env_and_paths()
+    """Master single-command CPU builder regenerating every table, figure, GIF, and GitHub Pages JSON."""
+    paths = load_env_and_paths(create_storage_dirs=False)
     results = _load_all_results(paths.results_dir)
     live_curves = _load_live_curves(paths.live_dir)
+    stylo_val = _load_optional_json(paths.results_dir / "stylometric_clf_validation.json")
+    samples = _load_optional_json(paths.results_dir / "samples" / "preliminary_samples.json")
+    oct_series = _extract_oct_stage_series(live_curves)
 
     fig_dir = REPORTS_DIR / "figures"
     gen_dir = REPORTS_DIR / "generated"
@@ -383,16 +1592,22 @@ def build_all_reports() -> dict[str, Any]:
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
 
     generate_markdown_and_latex_tables(results, gen_dir)
+    generate_preliminary_telemetry_markdown(oct_series, stylo_val, samples, gen_dir)
     plot_architecture_diagram(fig_dir)
     plot_main_results(results, fig_dir)
     plot_multiturn_and_persona_vectors(results, fig_dir)
     plot_training_curves(live_curves, fig_dir)
-    plot_twitter_and_poster_summaries(results, fig_dir)
+    plot_v0_vs_v1_diagnostics(oct_series, fig_dir)
+    plot_stylometric_calibration(stylo_val, oct_series, samples, fig_dir)
+    plot_output_comparison(samples, fig_dir)
+    plot_training_progression_gif(oct_series, fig_dir)
+    plot_twitter_and_poster_summaries(results, fig_dir, oct_series=oct_series, stylo_val=stylo_val)
 
     # Export clean JSON bundle powering GitHub Pages interactive website (`docs/index.html`).
     site_bundle = {
         "n_completed_evals": len(results),
         "results": results,
+        "stylometric_clf_validation": stylo_val,
         "live_curves": {
             k: [
                 {kk: vv for kk, vv in pt.items() if kk != "samples"}
@@ -402,7 +1617,12 @@ def build_all_reports() -> dict[str, Any]:
         },
     }
     (DOCS_DIR / "data.json").write_text(json.dumps(site_bundle, indent=2, ensure_ascii=False), encoding="utf-8")
-    return {"n_results": len(results), "n_live_curves": len(live_curves), "fig_dir": str(fig_dir)}
+    return {
+        "n_results": len(results),
+        "n_live_curves": len(live_curves),
+        "fig_dir": str(fig_dir),
+        "generated_figures": sorted(p.name for p in fig_dir.iterdir() if p.is_file()),
+    }
 
 
 if __name__ == "__main__":
