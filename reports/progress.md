@@ -1,10 +1,52 @@
 # Live Research Progress Tracker
 
-**Last Updated:** 2026-12-13  
-**Project State:** **PAUSED / POSTPONED FOR LATER** (per user request — zero training, inference, evaluation, or background servers currently running).  
-**Overall Completion:** ~38% (Phases 0–2, Reviews #1–#2, all model downloads/data/caches/stylometric classifiers, Interactive Chat Studio + Previous Chats + Terminal REPL, and `M1_oct` Stage 1 DPO+`0.5×NLL` complete; `M1_oct` Stage 2 and all subsequent runs cleanly paused for later resumption).
+**Last Updated:** 2026-12-13 22:59 CET  
+**Project State:** **ACTIVE — `M1_oct_nanachi` (Open Character Training, Seed 42) Stage 1 DPO Cache Generation RUNNING on GPU** (`Pinkie Pie` remaining matrix remains paused/intact).  
+**Nanachi Plan Completion:** **~35% of steps complete** (~15% of total GPU wall time elapsed; ~85% of GPU wall time remaining).  
+**Overall Repo Completion (Pinkie Pie + Nanachi):** ~42%.
 
-## Exact Snapshot at Pause Time
+---
+
+## Current Active Run (`M1_oct_nanachi`, Seed 42)
+
+- **Currently Running:** `M1_oct_nanachi` Stage 1 (`--stage stage1`, `HF_HUB_OFFLINE=1`, background task `task-197`) on RTX 5070 Laptop GPU (`6,990 / 8,151 MiB` VRAM, `78°C`, `~40 W`, zero OOM/errors).
+- **Exact Live Progress (`22:59 CET`):**
+  - Stage-1 DPO pair cache (`D:\AI\training-pinkie-pie-persona-into-llm\cache\oct_dpo_pairs_nanachi.jsonl`): **`368 / 1,200` pairs (`46 / 150` batches, `30.7%`)** at `~114s/batch`.
+  - **Early Quality Signals (Positive):**
+    - Valid finished pair yield: **`236 / 368` (`64.1%`)** — tracking slightly ahead of Pinkie Pie's `60.3%` (`724 / 1,200`), projecting `~769` valid DPO pairs (`~192` Stage-1 optimizer steps).
+    - Anti-caricature lexical telemetry: natural `"Nnaa..."`/`"naaa~"` tic presence = **`27.7%`** (`mean = 0.30/reply`), tic-spam rate (`> 3/reply`) = **`0.0%`**.
+    - Early spot-check (`16` pairs): **`0 / 16` (`0.0%`)** genuine AI breaks (one regex hit was an in-character denial quoting `"Alibaba"` from the identity prompt).
+  - **Negative / Slower-Than-Estimated Observations:**
+    - Batched `<think>`-prefilled 768-token Nanachi teacher generation is averaging `~114s/batch` (`~4.8 h` total for `1,200` pairs, `~3.3 h` remaining) rather than the optimistic initial `~38 min` estimate—driven by long Nanachi `<think>` chains + full 1,000-token constitution prompt at `batch_size=8` (~`7.0 GiB` VRAM). Every 8-pair batch flushes immediately to disk for full crash resumability.
+  - Stage-1 DPO optimizer steps (`results/live/M1_oct_nanachi_seed42.jsonl`): **Not started yet** (starts automatically once batch `150/150` finishes).
+
+### Nanachi End-to-End Plan & Time Estimates
+| Stage | Status | Estimated Time Remaining |
+|---|---|---:|
+| 1. Nanachi constitution, multi-persona refactor, `35/35` tests, leak-free prompt pools, preregistration, Review #3, PR #15 merge | **DONE** | `0 min` |
+| 2. `M1_oct_nanachi` Stage 1 DPO cache (`368 / 1,200` done; `832` left) | **RUNNING NOW** | `~3.3 h` |
+| 3. `M1_oct_nanachi` Stage 1 DPO+`0.5×NLL` training (`~192` steps @ `~24s/step`) | Queued (same process) | `~1.3 h` |
+| 4. `M1_oct_nanachi` Stage 2 Introspection cache (`180` trajectories) + Introspective SFT (`~69` steps, `save_steps=20`, fresh process) | Planned next | `~0.8–1.2 h` |
+| 5. HF adapter upload + Formal Cross-Family Eval (`B0_base_unprompted_nanachi`, `B1_base_system_prompt_nanachi`, `M1_oct_nanachi` + `Gemma-4-E2B` calibration) | Planned | `~2.0–2.5 h` |
+| 6. Update HF card, `build_all` tables/plots, Chat UI smoke test, `reports/experiments/M1_oct_nanachi/`, Review #4, PR merge | Planned | `~0.3 h` |
+| **Total Remaining (Nanachi Full Plan)** | — | **`~7.5–8.5 h`** |
+
+---
+
+## Models Trained Before vs. Now vs. Planned (Exact Differences)
+
+| Run ID | Persona | Status | Key Differences vs. Completed Runs |
+|---|---|---|---|
+| `M1_oct` v0 (seed 42) | Pinkie Pie | **Archived (Negative Result)** | 23 DPO (`lr=5e-5`, `nll=0.1`) + 12 SFT steps; Canon RAG ON. Undertrained due to DPO sigmoid saturation; kept Qwen3.5 identity. |
+| `M1_oct` v1 (seed 42) | Pinkie Pie | **Stage 1 DONE (`182/182`); Stage 2 PAUSED (`43/69`)** | 182 DPO (`lr=1.5e-4`, `nll=0.5`, `eff_bs=8`) + 69 SFT (`lr=1.0e-4`); MLP Canon RAG ON; `save_steps=45`. Achieved `0%` AI-break & authentic zero-sys Pinkie voice. |
+| **`M1_oct_nanachi` (seed 42)** | **Nanachi (*Made in Abyss*)** | **RUNNING NOW (Stage 1 DPO cache 30.7%)** | **Identical OCT v1 optimizer/LoRA recipe to `M1_oct` v1**, differing strictly in: (1) **Nanachi constitution** (`configs/nanachi_constitution.yaml`), (2) **Pure Constitutional OCT (`use_canon_rag: false`)**, (3) tilde-aware punctuation filter (`naaa~`), (4) fresh-process `--stage stage1`/`stage2` split & Stage-2 `save_steps=20`, (5) `1,176/1,200` shared prompts reuse exact single-draw `B0` rejected texts. |
+| `B0_base_unprompted_nanachi` | Nanachi rubric | **Planned (Eval)** | Unmodified `Qwen/Qwen3.5-4B` (zero sys prompt) judged on Nanachi Gemma-4 rubric + 50 Nanachi adversarial overrides + GSM8K/MMLU/IFEval guardrail floor. |
+| `B1_base_system_prompt_nanachi` | Nanachi oracle | **Planned (Eval)** | Unmodified `Qwen/Qwen3.5-4B` WITH Nanachi constitution system prompt (zero canon RAG) — primary head-to-head oracle comparator for `M1_oct_nanachi`. |
+| Pinkie Pie remaining matrix (`M1_oct` Stage 2, `M2_opcd`, `B0`–`B4`, `C0`–`C1`, `M3`, `A1`–`A7`, `S1`–`S2`, `G1`) | Pinkie Pie | **Postponed (Intact)** | Unmodified on disk & `D:\AI`; ready to resume whenever desired after Nanachi completes. |
+
+---
+
+## Exact Snapshot of Previously Completed Pinkie Pie Artifacts (Intact)
 
 ### Completed & Persisted
 - **Codebase, Tests & Reviews (GitHub `main`, PRs #1–#14):**

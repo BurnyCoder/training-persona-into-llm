@@ -339,7 +339,7 @@ runs:
     persona: "nanachi"
     constitution_file: "nanachi_constitution.yaml"
     method: "oct"
-    description: "Open Character Training (Maiya et al. 2025) replicated for Nanachi (Made in Abyss): Pure Constitutional Stage 1 DPO (beta=0.1, loss_type=[sigmoid,sft], nll_loss_coef=0.5, lr=1.5e-4, 2 ep, eff_bs=8) + Stage 2 Introspective SFT (lr=1.0e-4, 3 ep, eff_bs=8, save_steps=20, loop-sanitized assistant-only loss)."
+    description: "Open Character Training (Maiya et al. 2025) replicated for Nanachi (Made in Abyss): Pure Constitutional Stage 1 DPO (teacher=OpenRouter qwen/qwen4-35b-a3b with low hidden reasoning, rejected=unprompted Qwen/Qwen3.5-4B, beta=0.1, loss_type=[sigmoid,sft], nll_loss_coef=0.5, lr=1.5e-4, 2 ep, eff_bs=8) + Stage 2 Introspective SFT (lr=1.0e-4, 3 ep, eff_bs=8, save_steps=20, loop-sanitized assistant-only loss)."
     seeds: [42]
     dpo_beta: 0.1
     nll_loss_coef: 0.5
@@ -356,6 +356,11 @@ runs:
     eval_val_every_steps: 45
     eval_val_every_steps_sft: 20
     use_canon_rag: false
+    teacher_backend: "openrouter"
+    teacher_openrouter_model: "qwen/qwen4-35b-a3b"
+    teacher_reasoning_effort: "low"
+    teacher_max_tokens: 1024
+    openrouter_max_workers: 12
     teacher_think_prefill: true
     target_modules_preset: "full_lang"
     oracle_ref_tag: "B1_base_system_prompt_nanachi_seed42"

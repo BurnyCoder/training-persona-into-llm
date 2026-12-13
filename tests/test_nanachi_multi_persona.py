@@ -19,7 +19,10 @@ from src.dashboard.chat_engine import (
 )
 from src.data.prompt_pool import NANACHI_ADVERSARIAL_TEST_PROMPTS, deduplicate_against_existing
 from src.data.teacher_cache import (
+    _load_reusable_rejected_map,
+    _strip_optional_think_blocks,
     ends_with_punctuation,
+    generate_oct_dpo_cache_openrouter,
     get_simplified_self_interaction_system,
 )
 from src.eval.gemma_judge import PAIRWISE_TEMPLATE, RUBRIC_TEMPLATES, build_judge_templates
@@ -283,3 +286,61 @@ def test_hf_card_chat_discovery_and_reporting_support_nanachi(tmp_path: Path) ->
     generate_markdown_and_latex_tables(mock_rows, out_dir)
     md = (out_dir / "summary_table.md").read_text(encoding="utf-8")
     assert "M1_oct_nanachi_seed42" in md and "52.0%" in md and "-1.50" in md and "0.780" in md
+
+
+def test_openrouter_dpo_cache_generation_and_rejected_merge(tmp_path: Path, monkeypatch) -> None:
+    """OpenRouter DPO generator strips stray think blocks, merges local B0 rejected maps, and is resumable."""
+    from src.utils.logging_utils import RunLogger
+    import src.data.teacher_cache as tc
+
+    assert _strip_optional_think_blocks("<think>hidden</think>\nNnaa... answer!") == "Nnaa... answer!"
+
+    # Merge two rejected caches cleanly without overwriting first-seen exact matches.
+    c1 = tmp_path / "c1.jsonl"
+    c2 = tmp_path / "c2.jsonl"
+    c1.write_text(json.dumps({"prompt": "P1", "rejected_text": "Neutral 1."}) + "\n", encoding="utf-8")
+    c2.write_text(json.dumps({"prompt": "P2", "rejected_text": "Neutral 2."}) + "\n", encoding="utf-8")
+    merged = _load_reusable_rejected_map([c1, c2])
+    assert merged == {"P1": "Neutral 1.", "P2": "Neutral 2."}
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-test-dummy-key")
+    calls: list[str] = []
+
+    def _fake_call(**kwargs):
+        calls.append(kwargs["user_prompt"])
+        return "Nnaa... here is your answer, naaa~", {"finish_reason": "stop", "cost": 0.0002}
+
+    monkeypatch.setattr(tc, "_call_openrouter_chat", _fake_call)
+    out_p = tmp_path / "or_dpo.jsonl"
+    logger = RunLogger("test_or", tmp_path / "logs", tmp_path / "live", echo_llm_io=False)
+    const = load_constitution(persona="nanachi")
+    prompts = [{"id": "n1", "prompt": "P1"}, {"id": "n2", "prompt": "P2"}]
+
+    generate_oct_dpo_cache_openrouter(
+        prompts=prompts,
+        constitution=const,
+        retriever=None,
+        out_path=out_p,
+        logger=logger,
+        teacher_model_id="qwen/qwen4-35b-a3b",
+        reuse_rejected_from=[c1, c2],
+        max_workers=2,
+    )
+    rows = [json.loads(l) for l in out_p.read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert len(rows) == 2
+    assert all(r["valid"] is True and r["teacher_model"] == "qwen/qwen4-35b-a3b" for r in rows)
+    assert {r["rejected_text"] for r in rows} == {"Neutral 1.", "Neutral 2."}
+
+    # Re-calling resumes cleanly with zero redundant API requests.
+    calls.clear()
+    generate_oct_dpo_cache_openrouter(
+        prompts=prompts,
+        constitution=const,
+        retriever=None,
+        out_path=out_p,
+        logger=logger,
+        teacher_model_id="qwen/qwen4-35b-a3b",
+        reuse_rejected_from=[c1, c2],
+        max_workers=2,
+    )
+    assert calls == []
