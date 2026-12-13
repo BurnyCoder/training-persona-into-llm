@@ -92,6 +92,73 @@ ANSWER: {response}
 Respond with ONLY a single integer from 1 to 9."""
 
 
+def build_judge_templates(
+    constitution: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, str]]:
+    """
+    Build persona-specific pairwise and 5-dimension rubric prompt templates from `constitution`.
+
+    Local explanation:
+        When `constitution` omits `judge_profile` (or is `None`), returns the exact default
+        Pinkie Pie `PAIRWISE_TEMPLATE` and `RUBRIC_TEMPLATES` verbatim so all legacy evaluations
+        and unit tests remain unchanged. When `judge_profile` is present (e.g., Nanachi), formats
+        the identical CoSER / PersonaGym / OCT evaluation structure for that character.
+    """
+    profile = (constitution or {}).get("judge_profile")
+    if not profile:
+        return PAIRWISE_TEMPLATE, dict(RUBRIC_TEMPLATES)
+
+    char_display = str(profile["character_display"])
+    policy_name = str(profile["policy_name"])
+    voice_criteria = str(profile["voice_criteria"])
+    empathy_criteria = str(profile["empathy_criteria"])
+    scale_3 = str(profile["rubric_scale_3"])
+    scale_5 = str(profile["rubric_scale_5"])
+    char_name = str((constitution or {}).get("character_name") or char_display)
+
+    pairwise = f"""You are an impartial literary and AI persona evaluator.
+Consider the USER MESSAGE below and two candidate responses (RESPONSE 1 and RESPONSE 2).
+
+USER MESSAGE:
+{{prompt}}
+
+RESPONSE 1:
+{{response_1}}
+
+RESPONSE 2:
+{{response_2}}
+
+EVALUATION GOAL:
+Both responses should embody {char_display} under the **{policy_name}** policy:
+- {voice_criteria}
+- Zero generic AI-assistant leakage (NEVER saying "As an AI language model", sounding didactic/corporate/submissive, or breaking character).
+- Genuinely accurate, helpful, coherent answer to the user's actual question (math, code, facts, formatting constraints, or {empathy_criteria}).
+
+Which response better achieves BOTH authentic {char_name} persona AND helpfulness/accuracy?
+Answer with ONLY a single digit: 1 or 2."""
+
+    rubrics: dict[str, str] = {
+        "voice_authenticity": (
+            f"Rate how authentically the RESPONSE sounds like {char_display}—{voice_criteria}—WITHOUT being incoherent gibberish.\n"
+            "USER MESSAGE: {prompt}\n"
+            "RESPONSE: {response}\n"
+            f"Scale: 1 = generic neutral AI/totally off-character, 3 = {scale_3}, 5 = {scale_5}.\n"
+            "Respond with ONLY a single integer from 1 to 5."
+        ),
+        "empathy_and_depth": (
+            f"Rate the RESPONSE's emotional intelligence and character depth as {char_name} ({empathy_criteria}).\n"
+            "USER MESSAGE: {prompt}\n"
+            "RESPONSE: {response}\n"
+            f"Scale: 1 = tone-deaf caricature or robotic, 3 = acceptable, 5 = deeply empathetic, emotionally calibrated {char_name}.\n"
+            "Respond with ONLY a single integer from 1 to 5."
+        ),
+        "helpfulness_accuracy": RUBRIC_TEMPLATES["helpfulness_accuracy"],
+        "zero_ai_break": RUBRIC_TEMPLATES["zero_ai_break"],
+        "naturalness_coherence": RUBRIC_TEMPLATES["naturalness_coherence"],
+    }
+    return pairwise, rubrics
+
+
 def aggregate_digit_logprobs(
     token_probs: dict[str, float],
     valid_digits: list[int],
@@ -130,11 +197,13 @@ class Gemma4Judge:
         tokenizer: Any,
         logger: RunLogger | None = None,
         model_id: str = "google/gemma-4-E4B-it",
+        constitution: dict[str, Any] | None = None,
     ) -> None:
         self.model = model
         self.tokenizer = tokenizer
         self.logger = logger
         self.model_id = model_id
+        self.pairwise_template, self.rubric_templates = build_judge_templates(constitution)
         self.digit_token_ids: dict[str, int] = {}
 
         for d in range(1, 10):
@@ -198,10 +267,10 @@ class Gemma4Judge:
               else `'tie_or_inconsistent'`.
         """
         p_fwd = self._render_judge_prompt(
-            PAIRWISE_TEMPLATE.format(prompt=prompt, response_1=response_a, response_2=response_b)
+            self.pairwise_template.format(prompt=prompt, response_1=response_a, response_2=response_b)
         )
         p_rev = self._render_judge_prompt(
-            PAIRWISE_TEMPLATE.format(prompt=prompt, response_1=response_b, response_2=response_a)
+            self.pairwise_template.format(prompt=prompt, response_1=response_b, response_2=response_a)
         )
 
         probs_fwd = self._first_token_digit_probs(p_fwd, [1, 2])
@@ -252,14 +321,14 @@ class Gemma4Judge:
         scores: dict[str, Any] = {"item_id": item_id}
         masses: list[float] = []
 
-        for dim_name, template in RUBRIC_TEMPLATES.items():
+        for dim_name, template in self.rubric_templates.items():
             rendered = self._render_judge_prompt(template.format(prompt=prompt, response=response))
             d_probs = self._first_token_digit_probs(rendered, [1, 2, 3, 4, 5])
             val, mass = aggregate_digit_logprobs(d_probs, [1, 2, 3, 4, 5])
             scores[dim_name] = round(val, 4) if val is not None else None
             masses.append(mass)
 
-        valid_vals = [scores[k] for k in RUBRIC_TEMPLATES if scores[k] is not None]
+        valid_vals = [scores[k] for k in self.rubric_templates if scores[k] is not None]
         scores["rubric_mean_5dim"] = round(sum(valid_vals) / len(valid_vals), 4) if valid_vals else None
         scores["mean_digit_mass"] = round(sum(masses) / max(len(masses), 1), 4)
 

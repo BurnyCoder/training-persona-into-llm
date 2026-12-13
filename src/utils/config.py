@@ -114,11 +114,61 @@ def load_experiments_config() -> dict[str, Any]:
         return yaml.safe_load(f)
 
 
-def load_constitution() -> dict[str, Any]:
-    """Load `configs/pinkie_constitution.yaml` containing traits, templates, and OCT prompts."""
-    cfg_path = CONFIGS_DIR / "pinkie_constitution.yaml"
+# Registry mapping short persona slugs to their canonical constitution YAML files.
+PERSONA_CONSTITUTION_FILES: dict[str, str] = {
+    "pinkie_pie": "pinkie_constitution.yaml",
+    "nanachi": "nanachi_constitution.yaml",
+}
+
+
+def get_persona_id(cfg: dict[str, Any] | None = None) -> str:
+    """
+    Resolve canonical `persona_id` from a run config or constitution dictionary.
+
+    Local explanation:
+        Defaults safely to `'pinkie_pie'` whenever omitted so all legacy Pinkie Pie
+        runs, caches, checkpoints, and unit tests remain 100% backward-compatible.
+    """
+    if not cfg:
+        return "pinkie_pie"
+    return str(cfg.get("persona") or cfg.get("persona_id") or "pinkie_pie")
+
+
+def load_constitution(
+    constitution_file: str | Path | None = None,
+    persona: str | None = None,
+) -> dict[str, Any]:
+    """
+    Load a character constitution YAML containing traits, templates, and OCT prompts.
+
+    Local explanation:
+        When called with no arguments, loads `configs/pinkie_constitution.yaml` (preserving
+        full backward compatibility). Pass `persona='nanachi'` or an explicit `constitution_file`
+        filename/path to load another persona constitution such as `nanachi_constitution.yaml`.
+    """
+    if constitution_file is not None:
+        p = Path(constitution_file)
+        cfg_path = p if p.is_absolute() else (CONFIGS_DIR / p)
+    elif persona is not None:
+        if persona not in PERSONA_CONSTITUTION_FILES:
+            valid = ", ".join(sorted(PERSONA_CONSTITUTION_FILES))
+            raise KeyError(f"Unknown persona '{persona}'. Valid personas: {valid}")
+        cfg_path = CONFIGS_DIR / PERSONA_CONSTITUTION_FILES[persona]
+    else:
+        cfg_path = CONFIGS_DIR / "pinkie_constitution.yaml"
+
     with cfg_path.open("r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        data = yaml.safe_load(f)
+    data.setdefault("persona_id", persona or "pinkie_pie")
+    return data
+
+
+def load_constitution_for_run(run_cfg: dict[str, Any]) -> dict[str, Any]:
+    """Load the constitution matching a merged `run_cfg` from `configs/experiments.yaml`."""
+    return load_constitution(
+        constitution_file=run_cfg.get("constitution_file"),
+        persona=run_cfg.get("persona"),
+    )
 
 
 def get_run_config(run_id: str) -> dict[str, Any]:

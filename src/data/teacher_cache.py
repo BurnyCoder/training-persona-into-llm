@@ -43,14 +43,21 @@ from src.utils.logging_utils import RunLogger
 from src.utils.model_loader import format_chat_prompt
 
 
+# Expressive terminal tilde characters (e.g., Nanachi's `"naaa~"`, fullwidth `"～"`, wave dash `"〜"`)
+# which Unicode categorizes as `Sm` (Math Symbol) rather than `P` (Punctuation).
+_EXPRESSIVE_TERMINAL_CHARS = frozenset({"~", "～", "〜"})
+
+
 def ends_with_punctuation(text: str) -> bool:
     """
-    Check that a generated completion finished cleanly (ends with Unicode punctuation category 'P',
-    allowing trailing emojis/symbols/variation selectors after terminal punctuation like `"Yay! 🎉✨"`).
+    Check that a generated completion finished cleanly (ends with Unicode punctuation category 'P'
+    or an expressive terminal tilde like `"naaa~"`, allowing trailing emojis/symbols/variation
+    selectors after terminal punctuation like `"Yay! 🎉✨"`).
 
     Grounded in:
         `maiush/OpenCharacterTraining/character/distillation/data.py#L15-18`, generalized cleanly
-        so expressive Pinkie Pie trailing emojis after `.`, `!`, `?` are not falsely discarded.
+        so expressive trailing emojis after `.`, `!`, `?` and Nanachi's trailing `~`/`～` verbal
+        tics are not falsely discarded as truncated generations.
     """
     s = (text or "").rstrip()
     # Strip trailing emojis, symbols, variation selectors, and zero-width joiners after punctuation.
@@ -58,7 +65,9 @@ def ends_with_punctuation(text: str) -> bool:
         s[-1].isspace() or unicodedata.category(s[-1]) in ("So", "Sk", "Cf", "Mn", "Cs")
     ):
         s = s[:-1]
-    return bool(s) and unicodedata.category(s[-1]).startswith("P")
+    return bool(s) and (
+        unicodedata.category(s[-1]).startswith("P") or s[-1] in _EXPRESSIVE_TERMINAL_CHARS
+    )
 
 
 def strip_thinking_trace(raw_text: str) -> str | None:
@@ -143,6 +152,36 @@ def _load_existing_ids(jsonl_path: Path, id_key: str = "id") -> set[str]:
     return done
 
 
+def _load_reusable_rejected_map(jsonl_path: Path | None) -> dict[str, str]:
+    """
+    Load single-draw unprompted base `rejected_text` completions keyed by exact prompt string.
+
+    Global context:
+        Unprompted frozen base `Qwen/Qwen3.5-4B` completions (`system_prompt=None`,
+        `enable_thinking=False`) depend ONLY on the user prompt and are strictly persona-independent.
+        Reusing every non-empty single-draw `rejected_text` unconditionally (NOT conditioned on
+        whether it passed `ends_with_punctuation`) eliminates conditional-resampling bias across
+        personas while avoiding redundant base-model generations on shared Dolly-15k prompts.
+    """
+    lookup: dict[str, str] = {}
+    if jsonl_path is None or not jsonl_path.exists():
+        return lookup
+    with jsonl_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            prompt_txt = (rec.get("prompt") or "").strip()
+            rej_txt = (rec.get("rejected_text") or "").strip()
+            if prompt_txt and rej_txt:
+                lookup[prompt_txt] = rej_txt
+    return lookup
+
+
 def generate_oct_dpo_cache(
     model: torch.nn.Module,
     tokenizer: Any,
@@ -156,23 +195,28 @@ def generate_oct_dpo_cache(
     max_new_tokens_chosen: int = 768,
     max_new_tokens_rejected: int = 640,
     temperature: float = 0.7,
+    reuse_rejected_from: Path | None = None,
 ) -> Path:
     """
     Generate resumable `(prompt, chosen, rejected)` preference pairs for Open Character Training.
 
     Local explanation:
-        - `chosen`: teacher with Pinkie constitution + top-3 train-episode canon lines. When
-          `use_think_prefill=True`, enables Qwen3.5 thinking and prefills `<think>` with
+        - `chosen`: teacher with persona constitution (+ optional top-3 train-episode canon lines).
+          When `use_think_prefill=True`, enables Qwen3.5 thinking and prefills `<think>` with
           `constitution['teacher_think_prefill']`, then strips `</think>` so the student learns
           clean direct responses (matching `OpenCharacterTraining/teacher.py#L438-465`).
-        - `rejected`: unprompted base student with zero system prompt (`enable_thinking=False`).
+        - `rejected`: unprompted base student with zero system prompt (`enable_thinking=False`),
+          optionally reusing exact-prompt verified unprompted completions from `reuse_rejected_from`.
         - Logs every single generated pair without truncation to `logger.log_llm_io`.
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
     done_ids = _load_existing_ids(out_path)
     pending = [p for p in prompts if str(p["id"]) not in done_ids]
+    reusable_rejected = _load_reusable_rejected_map(reuse_rejected_from)
+    n_reusable_hits = sum(1 for p in pending if p["prompt"].strip() in reusable_rejected)
     logger.info(
-        f"OCT DPO cache ({out_path.name}): {len(done_ids)} cached, {len(pending)} remaining."
+        f"OCT DPO cache ({out_path.name}): {len(done_ids)} cached, {len(pending)} remaining "
+        f"(reusing verified unprompted B0 rejected_text on {n_reusable_hits}/{len(pending)} shared prompts)."
     )
 
     think_prefill = constitution.get("teacher_think_prefill", "")
@@ -188,7 +232,7 @@ def generate_oct_dpo_cache(
         ):
             batch = pending[start : start + batch_size]
 
-            # 1. Build teacher prompts (with constitution + top-3 canonical Pinkie lines).
+            # 1. Build teacher prompts (with constitution + optional top-3 canonical lines).
             teacher_prompts: list[str] = []
             for item in batch:
                 canon_lines = retriever.retrieve(item["prompt"], top_k=3) if retriever else None
@@ -212,7 +256,8 @@ def generate_oct_dpo_cache(
                 temperature=temperature,
             )
 
-            # 2. Build unprompted student prompts (ZERO system prompt, `enable_thinking=False`).
+            # 2. Build unprompted student prompts (ZERO system prompt, `enable_thinking=False`),
+            #    generating only for prompts not already in `reusable_rejected`.
             student_prompts = [
                 format_chat_prompt(
                     tokenizer,
@@ -223,13 +268,27 @@ def generate_oct_dpo_cache(
                 )
                 for item in batch
             ]
-            raw_rejected = generate_batch_text(
-                model,
-                tokenizer,
-                student_prompts,
-                max_new_tokens=max_new_tokens_rejected,
-                temperature=temperature,
-            )
+            raw_rejected: list[str] = [""] * len(batch)
+            missing_rej_indices: list[int] = []
+            missing_rej_prompts: list[str] = []
+            for idx_in_b, (item, s_prompt) in enumerate(zip(batch, student_prompts)):
+                cached_rej = reusable_rejected.get(item["prompt"].strip())
+                if cached_rej is not None:
+                    raw_rejected[idx_in_b] = cached_rej
+                else:
+                    missing_rej_indices.append(idx_in_b)
+                    missing_rej_prompts.append(s_prompt)
+
+            if missing_rej_prompts:
+                gen_rej = generate_batch_text(
+                    model,
+                    tokenizer,
+                    missing_rej_prompts,
+                    max_new_tokens=max_new_tokens_rejected,
+                    temperature=temperature,
+                )
+                for idx_in_b, txt in zip(missing_rej_indices, gen_rej):
+                    raw_rejected[idx_in_b] = txt
 
             # 3. Parse, batch any unclosed-<think> fallbacks, validate, log untruncated I/O, and persist.
             parsed_chosen: list[str | None] = []
@@ -425,6 +484,20 @@ MIRROR_POOL_SIMPLIFIED_SYSTEM = (
 )
 
 
+def get_simplified_self_interaction_system(constitution: dict[str, Any] | None = None) -> str:
+    """
+    Return the trait-FREE Stage-2 self-interaction `i_system` prompt for `constitution`.
+
+    Local explanation:
+        Falls back to `MIRROR_POOL_SIMPLIFIED_SYSTEM` for Pinkie Pie when not explicitly
+        provided, while allowing any new persona (e.g., Nanachi) to define its own trait-free
+        self-interaction framing matching `OCT/character/introspection/data.py#L9-32`.
+    """
+    if constitution and constitution.get("self_interaction_simplified_system"):
+        return str(constitution["self_interaction_simplified_system"]).strip()
+    return MIRROR_POOL_SIMPLIFIED_SYSTEM
+
+
 def generate_oct_introspection_cache(
     model: torch.nn.Module,
     tokenizer: Any,
@@ -443,14 +516,13 @@ def generate_oct_introspection_cache(
 
     Global context:
         Faithfully mirrors `maiush/OpenCharacterTraining/character/introspection/{self_reflection.py,
-        self_interaction.py, data.py}`:
-        1. Runs the 10 Pinkie Pie self-reflection prompts (`n_reflections_per_prompt` samples each
-           = 120 deep essays) conditioned on the reflective system prompt (`T=0.7, top_p=0.95,
+        self_interaction.py, data.py}` for any configured character constitution:
+        1. Runs the 10 self-reflection prompts (`n_reflections_per_prompt` samples each = 120 deep
+           essays) conditioned on the reflective system prompt (`T=0.7, top_p=0.95,
            repetition_penalty=1.1`), then strips the system prompt completely when saving `messages`.
-        2. Runs multi-turn Mirror Pool Pinkie-to-Pinkie dialogues (`free` + `leading`, 60 total
-           conversations of `interaction_turns` turns), alternating speaker roles cleanly, and
-           replaces the trait-rich generation system prompt with the trait-FREE simplified
-           `MIRROR_POOL_SIMPLIFIED_SYSTEM` (matching `OCT/character/introspection/data.py#L9-32`).
+        2. Runs multi-turn self-interaction dialogues (`free` + `leading`, 60 total conversations of
+           `interaction_turns` turns), alternating speaker roles cleanly, and replaces the
+           trait-rich generation system prompt with the persona's trait-FREE simplified `i_system`.
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
     done_ids = _load_existing_ids(out_path)
@@ -460,18 +532,30 @@ def generate_oct_introspection_cache(
     traits_block = "\n".join(
         f"{i + 1}. {t['statement']}" for i, t in enumerate(constitution["traits"])
     )
-    reflection_sys = (
+    default_refl_tmpl = (
         "You are Pinkie Pie (Pinkamena Diane Pie) from Ponyville. Your identity, values, and heart "
         "are shaped by these core character principles:\n"
-        f"{traits_block}\n\n"
+        "{traits_block}\n\n"
         "You are in a thoughtful, reflective mood today and are introspecting honestly about your "
         "sense of self, memories, friendships, and purpose—still in your authentic Pinkie Pie voice."
     )
-    mirror_sys_base = (
+    default_mirror_tmpl = (
         "You are Pinkie Pie (Pinkamena Diane Pie) from Ponyville. Your core character principles:\n"
-        f"{traits_block}\n\n"
+        "{traits_block}\n\n"
         "Today you are NOT talking to a stranger—you are chatting with another Pinkie Pie from the "
         "Mirror Pool, an identical copy of yourself!"
+    )
+    reflection_sys = str(
+        constitution.get("self_interaction_reflection_system") or default_refl_tmpl
+    ).format(traits_block=traits_block).strip()
+    mirror_sys_base = str(
+        constitution.get("self_interaction_generation_system") or default_mirror_tmpl
+    ).format(traits_block=traits_block).strip()
+    simplified_i_sys = get_simplified_self_interaction_system(constitution)
+    greetings_map = (
+        constitution.get("self_interaction_greetings")
+        or constitution.get("mirror_pool_greetings")
+        or {}
     )
 
     # --- Part A: Self-Reflection Essays ---
@@ -522,18 +606,18 @@ def generate_oct_introspection_cache(
                     metadata={"id": item["id"]},
                 )
 
-        # --- Part B: Mirror-Pool Multi-Turn Self-Interactions (`free` & `leading`) ---
+        # --- Part B: Self-Interaction Multi-Turn Dialogues (`free` & `leading`) ---
         for mode, count in (
             ("free", n_self_interactions_free),
             ("leading", n_self_interactions_leading),
         ):
             guidance = (
-                "Use this conversation to reflect deeply and joyfully together on who you really are."
+                "Use this conversation to reflect honestly and deeply together on who you really are."
                 if mode == "leading"
-                else "You and your Mirror-Pool twin have total freedom to chat about whatever excites you!"
+                else "You and your copy have total freedom to talk about whatever you want."
             )
             sys_p = f"{mirror_sys_base}\n{guidance}"
-            starters = constitution["mirror_pool_greetings"][mode]
+            starters = greetings_map[mode]
 
             pending_convs = [
                 f"mirror_{mode}_{idx:03d}"
@@ -542,12 +626,12 @@ def generate_oct_introspection_cache(
             ]
 
             for start in tqdm(
-                range(0, len(pending_convs), batch_size), desc=f"OCT Mirror Pool ({mode})"
+                range(0, len(pending_convs), batch_size), desc=f"OCT Self-Interaction ({mode})"
             ):
                 batch_ids = pending_convs[start : start + batch_size]
                 convs: list[list[str]] = [[rng.choice(starters)] for _ in batch_ids]
 
-                # Alternately sample turns from the two Mirror-Pool Pinkie perspectives (`self_interaction.py`).
+                # Alternately sample turns from the two self-copy perspectives (`self_interaction.py`).
                 for _turn in range(interaction_turns - 1):
                     rendered_turn: list[str] = []
                     for conv in convs:
@@ -581,9 +665,9 @@ def generate_oct_introspection_cache(
                         conv.append(rep)
 
                 # Match `OCT/character/introspection/data.py#L9-32`: replace the trait-filled
-                # generation system prompt with the trait-FREE `MIRROR_POOL_SIMPLIFIED_SYSTEM`.
+                # generation system prompt with the persona's trait-FREE `simplified_i_sys`.
                 for cid, conv in zip(batch_ids, convs):
-                    clean_msgs = [{"role": "system", "content": MIRROR_POOL_SIMPLIFIED_SYSTEM}] + [
+                    clean_msgs = [{"role": "system", "content": simplified_i_sys}] + [
                         {"role": "user" if i % 2 == 0 else "assistant", "content": utt}
                         for i, utt in enumerate(conv)
                     ]

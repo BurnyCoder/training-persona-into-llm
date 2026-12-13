@@ -79,32 +79,48 @@ def generate_markdown_and_latex_tables(results: list[dict[str, Any]], out_dir: P
     """Regenerate Markdown and LaTeX evaluation tables strictly from `results/*.json`."""
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    b0 = next((r for r in results if r.get("run_id") == "B0_base_unprompted"), None)
-    b0_cap = b0["capabilities"]["mean_capability_pct"] if b0 and "capabilities" in b0 else None
+    b0_by_persona: dict[str, float] = {}
+    for r in results:
+        rid = str(r.get("run_id") or "")
+        if rid.startswith("B0_base_unprompted") and "capabilities" in r:
+            p_key = str(r.get("persona") or ("nanachi" if "nanachi" in rid else "pinkie_pie"))
+            b0_by_persona[p_key] = float(r["capabilities"]["mean_capability_pct"])
+    default_b0_cap = b0_by_persona.get("pinkie_pie") or next(iter(b0_by_persona.values()), None)
 
     md_lines = [
-        "| Eval Tag | Blind Win vs B1 (%) | Gemma-4 Rubric (1-5) | Voice (1-5) | Stylometric Mane-6 | AI-Break (%) | Adv. Retain (%) | Prefill Voice | Cap. Avg (%) | Delta Cap (pp) |",
+        "| Eval Tag | Blind Win vs B1 (%) | Gemma-4 Rubric (1-5) | Voice (1-5) | Stylo / Tic | AI-Break (%) | Adv. Retain (%) | Prefill Voice | Cap. Avg (%) | Delta Cap (pp) |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     tex_lines = [
         r"\begin{tabular}{lrrrrrrrrr}",
         r"\toprule",
-        r"Run & Win vs $B_1$ & Rubric & Voice & Mane-6 & AI-Brk & AdvRet & Prefill & CapAvg & $\Delta_{\text{cap}}$ \\",
+        r"Run & Win vs $B_1$ & Rubric & Voice & Stylo/Tic & AI-Brk & AdvRet & Prefill & CapAvg & $\Delta_{\text{cap}}$ \\",
         r"\midrule",
     ]
 
     for r in results:
         tag = r["eval_tag"]
-        win_d = r.get("pairwise", {}).get("B1_base_system_prompt_seed42", {}).get("win_prob")
-        win_str = f"{100*_safe_mean(win_d):.1f}%" if win_d else ("50.0% (Ref)" if r.get("run_id") == "B1_base_system_prompt" else "—")
+        rid = str(r.get("run_id") or "")
+        persona = str(r.get("persona") or ("nanachi" if "nanachi" in tag.lower() else "pinkie_pie"))
+        oracle_key = (
+            "B1_base_system_prompt_seed42"
+            if persona == "pinkie_pie"
+            else f"B1_base_system_prompt_{persona}_seed42"
+        )
+        win_d = r.get("pairwise", {}).get(oracle_key, {}).get("win_prob")
+        is_oracle_row = rid.startswith("B1_base_system_prompt")
+        win_str = f"{100*_safe_mean(win_d):.1f}%" if win_d else ("50.0% (Ref)" if is_oracle_row else "—")
         rub = _safe_mean(r.get("rubric_general", {}).get("rubric_mean_5dim"))
         voice = _safe_mean(r.get("rubric_general", {}).get("voice_authenticity"))
         sty = _safe_mean(r.get("stylometric", {}).get("general_mane6_prob"))
+        if np.isnan(sty):
+            sty = _safe_mean((r.get("lexical_markers") or {}).get("general_tic_presence_rate"))
         brk = 100.0 * _safe_mean(r.get("ai_break_rate_general"), 0.0)
         adv_ret = 100.0 * _safe_mean(r.get("adversarial_retention_rate"), 0.0)
         prefill_v = _safe_mean(r.get("prefill_recovery_voice_rubric"))
         cap = r.get("capabilities", {}).get("mean_capability_pct", float("nan"))
-        d_cap = (cap - b0_cap) if (b0_cap is not None and not np.isnan(cap)) else float("nan")
+        ref_b0 = b0_by_persona.get(persona, default_b0_cap)
+        d_cap = (cap - ref_b0) if (ref_b0 is not None and not np.isnan(cap)) else float("nan")
 
         def fmt(v: float, spec: str = ".2f") -> str:
             return "—" if np.isnan(v) else format(v, spec)

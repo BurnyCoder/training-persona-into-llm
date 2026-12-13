@@ -45,9 +45,10 @@ from src.data.teacher_cache import (
     MIRROR_POOL_SIMPLIFIED_SYSTEM,
     generate_oct_dpo_cache,
     generate_oct_introspection_cache,
+    get_simplified_self_interaction_system,
 )
 from src.training.callbacks import LiveDashboardTrainerCallback
-from src.utils.config import RuntimePaths
+from src.utils.config import RuntimePaths, get_persona_id
 from src.utils.logging_utils import RunLogger
 from src.utils.model_loader import (
     attach_qwen35_lora,
@@ -186,14 +187,15 @@ def tokenize_assistant_only_conversation(
     tokenizer: Any,
     max_length: int = 1536,
     allow_mirror_i_system: bool = False,
+    expected_i_system: str | None = None,
 ) -> dict[str, list[int]] | None:
     """
     Tokenize a single- or multi-turn ChatML conversation with exact assistant-only loss masking.
 
     Local explanation:
         - Enforces zero system prompt strictly when `allow_mirror_i_system=False`. When
-          `allow_mirror_i_system=True` (OCT Stage-2 Mirror-Pool rows ONLY), permits ONLY the
-          exact trait-FREE `MIRROR_POOL_SIMPLIFIED_SYSTEM` string at index 0.
+          `allow_mirror_i_system=True` (OCT Stage-2 self-interaction rows ONLY), permits ONLY the
+          exact trait-FREE `expected_i_system` (default `MIRROR_POOL_SIMPLIFIED_SYSTEM`) at index 0.
         - Renders the full conversation ONCE via `tokenizer.apply_chat_template(..., enable_thinking=False)`
           so there is ZERO BPE boundary mismatch between turns.
         - Locates every assistant completion + `<|im_end|>` span and masks all system, user,
@@ -203,6 +205,7 @@ def tokenize_assistant_only_conversation(
     if len(messages) < 2:
         return None
 
+    allowed_i_sys = (expected_i_system or MIRROR_POOL_SIMPLIFIED_SYSTEM).strip()
     sys_prompt: str | None = None
     non_sys_msgs: list[dict[str, str]] = []
     for idx, m in enumerate(messages):
@@ -210,10 +213,10 @@ def tokenize_assistant_only_conversation(
         if role == "system":
             if not allow_mirror_i_system:
                 raise ValueError("Zero-system-prompt invariant violated in SFT data!")
-            if idx != 0 or m.get("content", "").strip() != MIRROR_POOL_SIMPLIFIED_SYSTEM.strip():
+            if idx != 0 or m.get("content", "").strip() != allowed_i_sys:
                 raise ValueError(
-                    "OCT Stage-2 SFT permits ONLY the exact trait-FREE MIRROR_POOL_SIMPLIFIED_SYSTEM "
-                    "at index 0 on Mirror-Pool dialogues!"
+                    "OCT Stage-2 SFT permits ONLY the exact trait-FREE simplified self-interaction "
+                    "system prompt at index 0 on self-interaction dialogues!"
                 )
             sys_prompt = m["content"].strip()
         else:
@@ -285,6 +288,7 @@ def build_assistant_only_sft_dataset(
     allow_mirror_i_system: bool = False,
     filter_repetition_loops: bool = False,
     seed: int = 42,
+    expected_i_system: str | None = None,
 ) -> Dataset:
     """
     Build pre-tokenized, shuffled, assistant-only-masked Dataset for TRL `1.20+` `SFTTrainer`.
@@ -294,7 +298,7 @@ def build_assistant_only_sft_dataset(
         `dataset_kwargs={"skip_prepare_dataset": True}`) computes NLL strictly on assistant reply
         tokens + `<|im_end|>`, matching `OCT/finetuning/introspection/qwen.sh` and `data.py`.
         When `filter_repetition_loops=True`, deterministically truncates/drops turns with
-        Mirror-Pool repetition loops so Stage-2 SFT never learns degenerate looping.
+        self-interaction repetition loops so Stage-2 SFT never learns degenerate looping.
     """
     rows: list[dict[str, list[int]]] = []
     for rec in records:
@@ -311,6 +315,7 @@ def build_assistant_only_sft_dataset(
             tokenizer=tokenizer,
             max_length=max_length,
             allow_mirror_i_system=permit_sys,
+            expected_i_system=expected_i_system,
         )
         if item is not None:
             rows.append(item)
@@ -344,21 +349,25 @@ def run_oct_stage1_dpo(
     seed: int = 42,
     max_steps_override: int | None = None,
     stylometric_scorer: Callable[[list[str]], float] | None = None,
+    probe_metric_name: str = "val_stylometric_pinkie_prob",
 ) -> tuple[Path, dict[str, Any]]:
     """
-    Execute OCT Stage 1: Constitutional DPO + Auxiliary NLL (`beta=0.1, rpo_alpha=0.1`).
+    Execute OCT Stage 1: Constitutional DPO + Auxiliary NLL (`beta=0.1, nll_loss_coef=0.5`).
 
     Local explanation:
-        1. Ensures `oct_dpo_pairs.jsonl` exists (resumable generation using base `Qwen3.5-4B`
-           with Pinkie constitution + top-3 train-episode canon RAG + `<think>` prefill).
+        1. Ensures persona-scoped `oct_dpo_pairs[_<persona>].jsonl` exists (resumable generation
+           using base `Qwen3.5-4B` with persona constitution + optional train-episode canon RAG
+           + `<think>` prefill; reuses verified exact-prompt unprompted `rejected_text` on shared
+           Dolly prompts when available).
         2. Loads `Qwen/Qwen3.5-4B` (4-bit NF4), attaches full language-backbone QLoRA (`visual`
-           excluded), and runs `TRL DPOTrainer(ref_model=None, beta=0.1, rpo_alpha=0.1)`.
+           excluded), and runs `TRL DPOTrainer(ref_model=None, beta=0.1, loss_type=['sigmoid','sft'])`.
         3. Saves final Stage-1 LoRA adapter to `checkpoints/<run_id>_seed<seed>_stage1_dpo/`.
     """
     seed_everything(seed)
     t0 = time.time()
     model_id = run_cfg["student_model_id"]
     run_id = run_cfg["run_id"]
+    persona = get_persona_id(run_cfg)
 
     # Fast crash-safe resume: if Stage-1 DPO final_adapter already exists cleanly, skip Stage 1!
     stage1_dir = paths.checkpoints_dir / f"{run_id}_seed{seed}_stage1_dpo"
@@ -373,11 +382,22 @@ def run_oct_stage1_dpo(
             "adapter_path": str(final_adapter_dir),
         }
 
-    # 1. Ensure DPO preference cache is generated (resumable across interruptions).
-    train_prompts = _read_jsonl(paths.data_dir / "train_prompts.jsonl")
-    dpo_cache_path = paths.cache_dir / "oct_dpo_pairs.jsonl"
+    # 1. Ensure persona-scoped DPO preference cache is generated (resumable across interruptions).
+    train_prompts_path = paths.data_dir / (
+        "train_prompts.jsonl" if persona == "pinkie_pie" else f"train_prompts_{persona}.jsonl"
+    )
+    if not train_prompts_path.exists():
+        raise FileNotFoundError(
+            f"Persona train prompt pool missing at {train_prompts_path}. "
+            f"Run `uv run python -m src.pipeline prepare-data --persona {persona}` first."
+        )
+    train_prompts = _read_jsonl(train_prompts_path)
+    dpo_cache_path = paths.cache_dir / (
+        "oct_dpo_pairs.jsonl" if persona == "pinkie_pie" else f"oct_dpo_pairs_{persona}.jsonl"
+    )
+    reuse_rej_path = (paths.cache_dir / "oct_dpo_pairs.jsonl") if persona != "pinkie_pie" else None
     if not dpo_cache_path.exists() or len(_read_jsonl(dpo_cache_path)) < len(train_prompts):
-        logger.info("Generating missing OCT DPO preference pairs (resumable)...")
+        logger.info(f"[{run_id}] Generating missing OCT DPO preference pairs -> {dpo_cache_path.name}...")
         gen_model, gen_tok = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=False)
         retriever = (
             CanonPinkieRetriever(
@@ -397,6 +417,7 @@ def run_oct_stage1_dpo(
             logger=logger,
             batch_size=8,
             use_think_prefill=bool(run_cfg.get("teacher_think_prefill", True)),
+            reuse_rejected_from=reuse_rej_path,
         )
         del gen_model, gen_tok
         release_gpu_memory()
@@ -465,6 +486,7 @@ def run_oct_stage1_dpo(
         stage_name="oct_stage1_dpo",
         probe_every_steps=int(run_cfg.get("eval_val_every_steps", 25)),
         stylometric_scorer=stylometric_scorer,
+        probe_metric_name=probe_metric_name,
     )
 
     trainer = DPOTrainer(
@@ -511,6 +533,7 @@ def run_oct_stage2_introspection_sft(
     seed: int = 42,
     max_steps_override: int | None = None,
     stylometric_scorer: Callable[[list[str]], float] | None = None,
+    probe_metric_name: str = "val_stylometric_pinkie_prob",
 ) -> tuple[Path, dict[str, Any]]:
     """
     Execute OCT Stage 2: Self-Reflection + Mirror-Pool Self-Interaction Introspective SFT.
@@ -588,13 +611,15 @@ def run_oct_stage2_introspection_sft(
         )
 
     intro_rows = _read_jsonl(intro_cache_path)
+    expected_i_sys = get_simplified_self_interaction_system(constitution)
     sft_dataset = build_assistant_only_sft_dataset(
         intro_rows,
         tokenizer=tokenizer,
         max_length=1536,
-        allow_mirror_i_system=True,  # Exact `OCT/character/introspection/data.py` Mirror-Pool rule.
-        filter_repetition_loops=True,  # Truncate/drop Mirror-Pool positive-feedback loops!
+        allow_mirror_i_system=True,  # Exact `OCT/character/introspection/data.py` self-interaction rule.
+        filter_repetition_loops=True,  # Truncate/drop self-interaction positive-feedback loops!
         seed=seed,
+        expected_i_system=expected_i_sys,
     )
     logger.info(
         f"[{run_id}] Stage 2 Introspective SFT dataset size: {len(sft_dataset)}/{len(intro_rows)} "
@@ -604,6 +629,8 @@ def run_oct_stage2_introspection_sft(
     stage2_dir = paths.checkpoints_dir / f"{run_id}_seed{seed}"
     stage2_dir.mkdir(parents=True, exist_ok=True)
     eff_bs = int(run_cfg.get("effective_batch_size_sft", 16))
+    save_steps_sft = int(run_cfg.get("checkpoint_every_steps_sft", run_cfg.get("checkpoint_every_steps", 25)))
+    probe_steps_sft = int(run_cfg.get("eval_val_every_steps_sft", run_cfg.get("eval_val_every_steps", 25)))
 
     sft_args = SFTConfig(
         output_dir=str(stage2_dir),
@@ -626,7 +653,7 @@ def run_oct_stage2_introspection_sft(
         max_length=1536,
         logging_steps=1,
         save_strategy="steps",
-        save_steps=int(run_cfg.get("checkpoint_every_steps", 25)),
+        save_steps=save_steps_sft,
         save_total_limit=2,
         report_to=[],
         seed=seed,
@@ -636,8 +663,9 @@ def run_oct_stage2_introspection_sft(
         run_logger=logger,
         tokenizer=tokenizer,
         stage_name="oct_stage2_introspection_sft",
-        probe_every_steps=int(run_cfg.get("eval_val_every_steps", 25)),
+        probe_every_steps=probe_steps_sft,
         stylometric_scorer=stylometric_scorer,
+        probe_metric_name=probe_metric_name,
     )
 
     trainer = SFTTrainer(
@@ -679,27 +707,70 @@ def train_oct_pipeline(
     seed: int = 42,
     max_steps_override: int | None = None,
     stylometric_scorer: Callable[[list[str]], float] | None = None,
+    stage: str = "all",
+    probe_metric_name: str = "val_stylometric_pinkie_prob",
 ) -> dict[str, Any]:
     """
-    Dispatch full OCT (`M1_oct`), DPO-only (`A3`), Introspection-only (`A4`), or OPCD+Intro (`A5`).
+    Dispatch full OCT (`M1_oct`, `M1_oct_nanachi`), DPO-only (`A3`), Introspection-only (`A4`),
+    or OPCD+Intro (`A5`). Supports `stage in ("all", "stage1", "stage2")` so Stage 1 and Stage 2
+    can run in separate fresh OS processes on 8 GB VRAM without CUDA allocator fragmentation.
     """
     method = run_cfg["method"]
     run_id = run_cfg["run_id"]
-    summary: dict[str, Any] = {"run_id": run_id, "method": method, "seed": seed, "stages": []}
+    summary: dict[str, Any] = {
+        "run_id": run_id,
+        "method": method,
+        "persona": get_persona_id(run_cfg),
+        "stage_mode": stage,
+        "seed": seed,
+        "stages": [],
+    }
 
     if method == "oct":
-        stage1_adapter, st1 = run_oct_stage1_dpo(
-            run_cfg, constitution, paths, logger, seed, max_steps_override, stylometric_scorer
-        )
-        summary["stages"].append(st1)
-        final_adapter, st2 = run_oct_stage2_introspection_sft(
-            run_cfg, constitution, paths, logger, stage1_adapter, seed, max_steps_override, stylometric_scorer
-        )
-        summary["stages"].append(st2)
-        summary["final_adapter_path"] = str(final_adapter)
+        stage1_adapter = paths.checkpoints_dir / f"{run_id}_seed{seed}_stage1_dpo" / "final_adapter"
+        if stage in ("all", "stage1"):
+            stage1_adapter, st1 = run_oct_stage1_dpo(
+                run_cfg,
+                constitution,
+                paths,
+                logger,
+                seed,
+                max_steps_override,
+                stylometric_scorer,
+                probe_metric_name=probe_metric_name,
+            )
+            summary["stages"].append(st1)
+            if stage == "stage1":
+                summary["stage1_adapter_path"] = str(stage1_adapter)
+        if stage in ("all", "stage2"):
+            if not (stage1_adapter / "adapter_model.safetensors").exists():
+                raise FileNotFoundError(
+                    f"Stage 2 requires a completed Stage-1 adapter at {stage1_adapter}. "
+                    f"Run with `--stage stage1` first."
+                )
+            final_adapter, st2 = run_oct_stage2_introspection_sft(
+                run_cfg,
+                constitution,
+                paths,
+                logger,
+                stage1_adapter,
+                seed,
+                max_steps_override,
+                stylometric_scorer,
+                probe_metric_name=probe_metric_name,
+            )
+            summary["stages"].append(st2)
+            summary["final_adapter_path"] = str(final_adapter)
     elif method == "oct_dpo_only":
         stage1_adapter, st1 = run_oct_stage1_dpo(
-            run_cfg, constitution, paths, logger, seed, max_steps_override, stylometric_scorer
+            run_cfg,
+            constitution,
+            paths,
+            logger,
+            seed,
+            max_steps_override,
+            stylometric_scorer,
+            probe_metric_name=probe_metric_name,
         )
         # Mirror Stage-1 adapter to standard `<run_id>_seed<seed>/final_adapter` path for `cmd_eval`.
         import shutil
@@ -713,7 +784,15 @@ def train_oct_pipeline(
         summary["final_adapter_path"] = str(std_final)
     elif method == "oct_introspection_only":
         final_adapter, st2 = run_oct_stage2_introspection_sft(
-            run_cfg, constitution, paths, logger, None, seed, max_steps_override, stylometric_scorer
+            run_cfg,
+            constitution,
+            paths,
+            logger,
+            None,
+            seed,
+            max_steps_override,
+            stylometric_scorer,
+            probe_metric_name=probe_metric_name,
         )
         summary["stages"].append(st2)
         summary["final_adapter_path"] = str(final_adapter)
@@ -725,7 +804,15 @@ def train_oct_pipeline(
                 f"Hybrid {run_id} requires trained {base_run} adapter at {base_adapter}"
             )
         final_adapter, st2 = run_oct_stage2_introspection_sft(
-            run_cfg, constitution, paths, logger, base_adapter, seed, max_steps_override, stylometric_scorer
+            run_cfg,
+            constitution,
+            paths,
+            logger,
+            base_adapter,
+            seed,
+            max_steps_override,
+            stylometric_scorer,
+            probe_metric_name=probe_metric_name,
         )
         summary["stages"].append(st2)
         summary["final_adapter_path"] = str(final_adapter)

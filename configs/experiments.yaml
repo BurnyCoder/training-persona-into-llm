@@ -331,3 +331,57 @@ runs:
     method: "thinking_and_ablation_eval"
     description: "Zero-shot enable_thinking=True generalization + counterfactual Persona Vector projection ablation across trained vs prompted models."
     trainable: false
+
+  # === CROSS-PERSONA REPLICATION: NANACHI (MADE IN ABYSS) ===
+  M1_oct_nanachi:
+    phase: "3.1-nanachi"
+    category: "primary_method"
+    persona: "nanachi"
+    constitution_file: "nanachi_constitution.yaml"
+    method: "oct"
+    description: "Open Character Training (Maiya et al. 2025) replicated for Nanachi (Made in Abyss): Pure Constitutional Stage 1 DPO (beta=0.1, loss_type=[sigmoid,sft], nll_loss_coef=0.5, lr=1.5e-4, 2 ep, eff_bs=8) + Stage 2 Introspective SFT (lr=1.0e-4, 3 ep, eff_bs=8, save_steps=20, loop-sanitized assistant-only loss)."
+    seeds: [42]
+    dpo_beta: 0.1
+    nll_loss_coef: 0.5
+    learning_rate: 1.5e-4
+    learning_rate_sft: 1.0e-4
+    warmup_ratio: 0.10
+    adam_betas: [0.9, 0.98]
+    dpo_epochs: 2
+    sft_epochs: 3
+    effective_batch_size: 8
+    effective_batch_size_sft: 8
+    checkpoint_every_steps: 45
+    checkpoint_every_steps_sft: 20
+    eval_val_every_steps: 45
+    eval_val_every_steps_sft: 20
+    use_canon_rag: false
+    teacher_think_prefill: true
+    target_modules_preset: "full_lang"
+    oracle_ref_tag: "B1_base_system_prompt_nanachi_seed42"
+    unprompted_ref_tag: "B0_base_unprompted_nanachi_seed42"
+
+  B1_base_system_prompt_nanachi:
+    phase: "3.3-nanachi"
+    category: "zero_train_oracle"
+    persona: "nanachi"
+    constitution_file: "nanachi_constitution.yaml"
+    method: "base_system_prompt"
+    description: "Unmodified Qwen/Qwen3.5-4B WITH full Nanachi constitution system prompt (Pure Constitutional system-prompted oracle for M1_oct_nanachi)."
+    seeds: [42]
+    trainable: false
+    use_canon_rag: false
+    oracle_ref_tag: "B1_base_system_prompt_nanachi_seed42"
+    unprompted_ref_tag: "B0_base_unprompted_nanachi_seed42"
+
+  B0_base_unprompted_nanachi:
+    phase: "3.3-nanachi"
+    category: "zero_train_baseline"
+    persona: "nanachi"
+    constitution_file: "nanachi_constitution.yaml"
+    method: "base_unprompted"
+    description: "Unmodified Qwen/Qwen3.5-4B with zero system prompt evaluated under the Nanachi Gemma-4 rubric, Nanachi adversarial overrides, and GSM8K/MMLU/IFEval capability guardrail."
+    seeds: [42]
+    trainable: false
+    oracle_ref_tag: "B1_base_system_prompt_nanachi_seed42"
+    unprompted_ref_tag: "B0_base_unprompted_nanachi_seed42"

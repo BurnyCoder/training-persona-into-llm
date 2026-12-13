@@ -31,6 +31,7 @@ def run_live_validation_probe(
     logger: RunLogger,
     step: int,
     stylometric_scorer: Callable[[list[str]], float] | None = None,
+    probe_metric_name: str = "val_stylometric_pinkie_prob",
 ) -> dict[str, Any]:
     """
     Generate zero-system-prompt sample replies on 3 lightweight probes and score stylometric fidelity.
@@ -99,7 +100,7 @@ def run_live_validation_probe(
     }
     if stylometric_scorer is not None:
         try:
-            payload["val_stylometric_pinkie_prob"] = round(float(stylometric_scorer(responses)), 4)
+            payload[probe_metric_name] = round(float(stylometric_scorer(responses)), 4)
         except Exception as exc:
             logger.warning(f"Live stylometric probe skipped at step {step}: {exc}")
     return payload
@@ -107,7 +108,7 @@ def run_live_validation_probe(
 
 class LiveDashboardTrainerCallback(TrainerCallback):
     """
-    Hugging Face / TRL Trainer callback streaming metrics & live Pinkie samples to the dashboard.
+    Hugging Face / TRL Trainer callback streaming metrics & live persona samples to the dashboard.
 
     Local explanation:
         Hooks `on_log` to forward loss/rewards/lr/VRAM to `RunLogger.log_metric` and periodically
@@ -121,12 +122,14 @@ class LiveDashboardTrainerCallback(TrainerCallback):
         stage_name: str = "train",
         probe_every_steps: int = 25,
         stylometric_scorer: Callable[[list[str]], float] | None = None,
+        probe_metric_name: str = "val_stylometric_pinkie_prob",
     ) -> None:
         self.run_logger = run_logger
         self.tokenizer = tokenizer
         self.stage_name = stage_name
         self.probe_every_steps = probe_every_steps
         self.stylometric_scorer = stylometric_scorer
+        self.probe_metric_name = probe_metric_name
         self._last_probed_step = -1
 
     def on_log(
@@ -160,6 +163,7 @@ class LiveDashboardTrainerCallback(TrainerCallback):
                     logger=self.run_logger,
                     step=state.global_step,
                     stylometric_scorer=self.stylometric_scorer,
+                    probe_metric_name=self.probe_metric_name,
                 )
                 metric_payload.update(probe_info)
             except Exception as exc:

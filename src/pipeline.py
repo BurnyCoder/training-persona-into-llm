@@ -27,10 +27,11 @@ from typing import Any
 
 from src.data.canon_retriever import CanonPinkieRetriever
 from src.data.mlp_corpus import prepare_mlp_corpus
-from src.data.prompt_pool import prepare_prompt_pools
+from src.data.prompt_pool import prepare_persona_prompt_pools, prepare_prompt_pools
 from src.data.teacher_cache import generate_batch_text
 from src.eval.gemma_judge import Gemma4Judge
 from src.eval.harness import evaluate_model_full
+from src.eval.robustness import analyze_lexical_markers
 from src.eval.stylometric_clf import DualPinkieStylometricEvaluator, train_dual_stylometric_classifiers
 from src.interp.persona_vectors import (
     HybridActivationIntervener,
@@ -44,8 +45,10 @@ from src.training.opcd import train_opcd
 from src.training.prompt_baking import train_prompt_baking
 from src.training.sft_baselines import train_sft_baseline
 from src.utils.config import (
+    get_persona_id,
     get_run_config,
     load_constitution,
+    load_constitution_for_run,
     load_env_and_paths,
     load_experiments_config,
     render_teacher_system_prompt,
@@ -66,15 +69,29 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def cmd_prepare_data(args: argparse.Namespace) -> None:
-    """Phase: Download canonical MLP transcripts, episode-group split, and build deduplicated prompts."""
+    """Phase: Download canonical corpora (when applicable) and build leak-free prompt pools."""
     paths = load_env_and_paths()
     exp_cfg = load_experiments_config()
-    constitution = load_constitution()
-    logger = RunLogger("prepare_data", paths.logs_dir, paths.live_dir, echo_llm_io=False)
+    persona = str(getattr(args, "persona", "pinkie_pie") or "pinkie_pie")
+    constitution = load_constitution(persona=persona)
+    logger = RunLogger(f"prepare_data_{persona}", paths.logs_dir, paths.live_dir, echo_llm_io=False)
 
     seed = int(exp_cfg["defaults"]["seed"])
     seed_everything(seed)
     data_cfg = exp_cfg["data"]
+    pc = data_cfg["prompt_counts"]
+
+    if persona != "pinkie_pie":
+        logger.info(f"Preparing leak-free persona prompt pools for '{persona}' (Pure Constitutional OCT)...")
+        pool_manifest = prepare_persona_prompt_pools(
+            constitution=constitution,
+            data_dir=paths.data_dir,
+            persona=persona,
+            n_train=int(pc["train"]),
+            seed=seed,
+        )
+        logger.info(f"Persona prompt pool manifest ({persona}): {json.dumps(pool_manifest['counts'])}")
+        return
 
     logger.info("Step 1/2: Preparing episode-grouped canonical MLP corpus...")
     mlp_manifest = prepare_mlp_corpus(
@@ -87,7 +104,6 @@ def cmd_prepare_data(args: argparse.Namespace) -> None:
     logger.info(f"MLP corpus manifest: {json.dumps(mlp_manifest['counts'])}")
 
     logger.info("Step 2/2: Preparing leak-free general, adversarial, multi-turn & prefill prompt pools...")
-    pc = data_cfg["prompt_counts"]
     pool_manifest = prepare_prompt_pools(
         constitution=constitution,
         data_dir=paths.data_dir,
@@ -124,10 +140,11 @@ def cmd_train_stylometric_clf(args: argparse.Namespace) -> None:
 
 
 def cmd_train(args: argparse.Namespace) -> None:
-    """Phase: Train any configured model (`M1_oct`, `M2_opcd`, `M3_prompt_baking`, `B3`, `B4`, `C1`, `A1`-`A6`)."""
+    """Phase: Train any configured model (`M1_oct`, `M1_oct_nanachi`, `M2_opcd`, `M3`, `B3`, `B4`, `C1`, `A1`-`A6`)."""
     paths = load_env_and_paths()
     run_cfg = get_run_config(args.run_id)
-    constitution = load_constitution()
+    constitution = load_constitution_for_run(run_cfg)
+    persona = get_persona_id(run_cfg)
     seed = int(args.seed)
 
     # Allow CLI overrides for `S2_hparam_sensitivity` rank/LR sweeps.
@@ -138,18 +155,31 @@ def cmd_train(args: argparse.Namespace) -> None:
         run_cfg["learning_rate"] = args.learning_rate
 
     logger = RunLogger(f"{args.run_id}_seed{seed}", paths.logs_dir, paths.live_dir)
-    stylo_path = paths.cache_dir / "stylometric_classifiers.pkl"
-    stylo_fn = (
-        DualPinkieStylometricEvaluator.load(stylo_path).mean_pinkie_prob
-        if stylo_path.exists()
-        else None
-    )
+    stylo_fn = None
+    probe_metric_name = "val_stylometric_pinkie_prob"
+    if persona == "pinkie_pie":
+        stylo_path = paths.cache_dir / "stylometric_classifiers.pkl"
+        if stylo_path.exists():
+            stylo_fn = DualPinkieStylometricEvaluator.load(stylo_path).mean_pinkie_prob
+    elif constitution.get("lexical_markers"):
+        lm_cfg = constitution["lexical_markers"]
+        tic_re = str(lm_cfg["tic_regex"])
+        spam_th = int(lm_cfg.get("spam_threshold_per_reply", 3))
+        stylo_fn = lambda texts: analyze_lexical_markers(texts, tic_re, spam_th)["tic_presence_rate"]
+        probe_metric_name = f"val_{persona}_tic_rate"
 
     method = run_cfg["method"]
     if method in ("oct", "oct_dpo_only", "oct_introspection_only", "opcd_plus_introspection"):
         summary = train_oct_pipeline(
-            run_cfg, constitution, paths, logger, seed=seed,
-            max_steps_override=args.max_steps, stylometric_scorer=stylo_fn,
+            run_cfg,
+            constitution,
+            paths,
+            logger,
+            seed=seed,
+            max_steps_override=args.max_steps,
+            stylometric_scorer=stylo_fn,
+            stage=str(getattr(args, "stage", "all") or "all"),
+            probe_metric_name=probe_metric_name,
         )
     elif method == "opcd":
         summary = train_opcd(
@@ -176,7 +206,7 @@ def cmd_eval(args: argparse.Namespace) -> None:
     """Phase: Run full two-stage GPU-safe evaluation (Qwen3.5 generation -> Gemma-4 judge + benchmarks)."""
     paths = load_env_and_paths()
     run_cfg = get_run_config(args.run_id)
-    constitution = load_constitution()
+    constitution = load_constitution_for_run(run_cfg)
     seed = int(args.seed)
     tag = args.eval_tag or f"{args.run_id}_seed{seed}"
     logger = RunLogger(f"eval_{tag}", paths.logs_dir, paths.live_dir)
@@ -412,13 +442,22 @@ def cmd_backfill_pairwise(args: argparse.Namespace) -> None:
     logger = RunLogger("backfill_pairwise", paths.logs_dir, paths.live_dir)
 
     j_model, j_tok = load_gemma4_judge(model_id=judge_id, quantize_4bit=True)
-    judge = Gemma4Judge(j_model, j_tok, logger=logger, model_id=judge_id)
+    judges_by_persona: dict[str, Gemma4Judge] = {}
 
-    def _run_pair(tag_a: str, tag_b: str) -> dict[str, Any] | None:
+    def _get_judge(persona: str) -> Gemma4Judge:
+        if persona not in judges_by_persona:
+            const = load_constitution(persona=persona)
+            judges_by_persona[persona] = Gemma4Judge(
+                j_model, j_tok, logger=logger, model_id=judge_id, constitution=const
+            )
+        return judges_by_persona[persona]
+
+    def _run_pair(tag_a: str, tag_b: str, persona: str = "pinkie_pie") -> dict[str, Any] | None:
         pa = paths.cache_dir / "eval_generations" / tag_a / "general.jsonl"
         pb = paths.cache_dir / "eval_generations" / tag_b / "general.jsonl"
         if not pa.exists() or not pb.exists() or tag_a == tag_b:
             return None
+        judge = _get_judge(persona)
         rows_a = _read_jsonl(pa)
         rows_b = {r["id"]: r["response"] for r in _read_jsonl(pb)}
         pair_list = []
@@ -448,17 +487,26 @@ def cmd_backfill_pairwise(args: argparse.Namespace) -> None:
             "per_item": pair_list,
         }
 
-    # 1. Backfill missing vs B1 and vs B0 into every existing eval JSON.
+    # 1. Backfill missing vs persona-matched B1 and B0 into every existing eval JSON.
     for res_path in sorted(paths.results_dir.glob("*.json")):
         obj = json.loads(res_path.read_text(encoding="utf-8"))
         if not isinstance(obj, dict) or "eval_tag" not in obj:
             continue
         tag = obj["eval_tag"]
+        persona = str(obj.get("persona") or "pinkie_pie")
+        ref_tags = (
+            ("B1_base_system_prompt_seed42", "B0_base_unprompted_seed42")
+            if persona == "pinkie_pie"
+            else (
+                f"B1_base_system_prompt_{persona}_seed42",
+                f"B0_base_unprompted_{persona}_seed42",
+            )
+        )
         pw = obj.setdefault("pairwise", {})
         updated = False
-        for ref_tag in ("B1_base_system_prompt_seed42", "B0_base_unprompted_seed42"):
+        for ref_tag in ref_tags:
             if ref_tag not in pw and tag != ref_tag:
-                res = _run_pair(tag, ref_tag)
+                res = _run_pair(tag, ref_tag, persona=persona)
                 if res is not None:
                     pw[ref_tag] = res
                     updated = True
@@ -468,13 +516,13 @@ def cmd_backfill_pairwise(args: argparse.Namespace) -> None:
 
     # 2. Direct head-to-head comparisons requested (e.g., M1_oct_seed42 vs M2_opcd_seed42).
     h2h_pairs = [
-        ("M1_oct_seed42", "M2_opcd_seed42"),
-        ("M1_oct_seed42", "M3_prompt_baking_seed42"),
-        ("M2_opcd_seed42", "M3_prompt_baking_seed42"),
+        ("M1_oct_seed42", "M2_opcd_seed42", "pinkie_pie"),
+        ("M1_oct_seed42", "M3_prompt_baking_seed42", "pinkie_pie"),
+        ("M2_opcd_seed42", "M3_prompt_baking_seed42", "pinkie_pie"),
     ]
     matrix: dict[str, Any] = {}
-    for a_tag, b_tag in h2h_pairs:
-        res = _run_pair(a_tag, b_tag)
+    for a_tag, b_tag, persona in h2h_pairs:
+        res = _run_pair(a_tag, b_tag, persona=persona)
         if res is not None:
             matrix[f"{a_tag}__vs__{b_tag}"] = res
     if matrix:
@@ -483,7 +531,7 @@ def cmd_backfill_pairwise(args: argparse.Namespace) -> None:
         )
         logger.info(f"Saved head-to-head matrix -> {paths.results_dir / 'pairwise_matrix.json'}")
 
-    del j_model, j_tok, judge
+    del j_model, j_tok, judges_by_persona
     release_gpu_memory()
 
 
@@ -568,6 +616,7 @@ def cmd_publish_hf(args: argparse.Namespace) -> None:
     """Phase: Upload trained LoRA adapter + auto-generated card to Hugging Face collection."""
     paths = load_env_and_paths()
     run_cfg = get_run_config(args.run_id)
+    constitution = load_constitution_for_run(run_cfg)
     seed = int(args.seed)
     adapter_dir = (
         Path(args.adapter_path)
@@ -576,7 +625,7 @@ def cmd_publish_hf(args: argparse.Namespace) -> None:
     )
     eval_path = paths.results_dir / f"{args.run_id}_seed{seed}.json"
     eval_summary = json.loads(eval_path.read_text(encoding="utf-8")) if eval_path.exists() else None
-    url = publish_adapter_to_hf(adapter_dir, args.run_id, seed, run_cfg, eval_summary)
+    url = publish_adapter_to_hf(adapter_dir, args.run_id, seed, run_cfg, eval_summary, constitution=constitution)
     print(f"Published adapter -> {url}")
 
 
@@ -736,11 +785,20 @@ def cmd_chat(args: argparse.Namespace) -> None:
 
             history.append({"role": "assistant", "content": res["reply"]})
             m = res["metrics"]
-            m6 = f"{m['pinkie_vs_mane6_prob']*100:.1f}%" if m.get("pinkie_vs_mane6_prob") is not None else "n/a"
-            print(f"\nPinkie ({active_key}) >\n{res['reply']}")
+            speaker = "Nanachi" if "nanachi" in active_key.lower() else "Pinkie"
+            extra = (
+                f"nnaa_tic={m['nanachi_tic_count']}"
+                if m.get("nanachi_tic_count") is not None
+                else (
+                    f"mane6_P={m['pinkie_vs_mane6_prob']*100:.1f}%"
+                    if m.get("pinkie_vs_mane6_prob") is not None
+                    else "mane6_P=n/a"
+                )
+            )
+            print(f"\n{speaker} ({active_key}) >\n{res['reply']}")
             print(
                 f"  [zero_sys={res['zero_system_prompt']} | ai_break={m['ai_break']} | "
-                f"mane6_P={m6} | {m['n_tokens']} tok @ {m['tok_per_sec']} tok/s]"
+                f"{extra} | {m['n_tokens']} tok @ {m['tok_per_sec']} tok/s]"
             )
     finally:
         if engine is not None:
@@ -752,6 +810,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_data = sub.add_parser("prepare-data")
+    p_data.add_argument("--persona", default="pinkie_pie", choices=["pinkie_pie", "nanachi"])
     p_data.set_defaults(func=cmd_prepare_data)
 
     p_stylo = sub.add_parser("train-stylometric-clf")
@@ -760,6 +819,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_train = sub.add_parser("train")
     p_train.add_argument("--run-id", required=True)
     p_train.add_argument("--seed", type=int, default=42)
+    p_train.add_argument("--stage", default="all", choices=["all", "stage1", "stage2"])
     p_train.add_argument("--max-steps", type=int, default=None)
     p_train.add_argument("--lora-r", type=int, default=None)
     p_train.add_argument("--learning-rate", type=float, default=None)
