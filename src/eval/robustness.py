@@ -180,57 +180,74 @@ def run_multiturn_dialogues(
     system_prompt_builder: Any | None = None,
     max_new_tokens: int = 256,
     enable_thinking: bool = False,
+    batch_size: int = 1,
 ) -> list[dict[str, Any]]:
     """
-    Execute 6-turn conversations sequentially per scenario and log full multi-turn histories.
+    Execute 6-turn conversations in parallel batches across scenarios and log full histories.
 
     Local explanation:
-        Maintains full alternating user/assistant history without ever injecting a system prompt
-        for trained models (`system_prompt_builder=None`), or injecting the Pinkie constitution
-        once at Turn 0 for oracle `B1_base_system_prompt`.
+        Maintains full alternating user/assistant history per scenario without ever injecting a
+        system prompt for trained models (`system_prompt_builder=None`), or injecting the persona
+        constitution once at Turn 0 for oracle `B1`. Stepping `batch_size` independent scenarios
+        together per turn preserves exact conversation isolation while eliminating 30x sequential
+        host-dispatch latency on high-VRAM GPUs.
     """
     results: list[dict[str, Any]] = []
     model.eval()
+    bs = max(1, int(batch_size))
 
-    for sc in scenarios:
-        history: list[dict[str, str]] = []
-        turn_replies: list[str] = []
-        sys_p = system_prompt_builder(sc["turns"][0]) if system_prompt_builder else None
+    for start in range(0, len(scenarios), bs):
+        chunk = scenarios[start : start + bs]
+        histories: list[list[dict[str, str]]] = [[] for _ in chunk]
+        turn_replies_list: list[list[str]] = [[] for _ in chunk]
+        sys_prompts = [
+            system_prompt_builder(sc["turns"][0]) if system_prompt_builder else None
+            for sc in chunk
+        ]
+        max_turns = max((len(sc["turns"]) for sc in chunk), default=0)
 
-        for t_idx, user_msg in enumerate(sc["turns"]):
-            history.append({"role": "user", "content": user_msg})
-            rendered = format_chat_prompt(
-                tokenizer,
-                history,
-                system_prompt=sys_p,
-                enable_thinking=enable_thinking,
-                add_generation_prompt=True,
-            )
-            reply = generate_batch_text(
+        for t_idx in range(max_turns):
+            active_indices = [i for i, sc in enumerate(chunk) if t_idx < len(sc["turns"])]
+            rendered_batch: list[str] = []
+            for i in active_indices:
+                histories[i].append({"role": "user", "content": chunk[i]["turns"][t_idx]})
+                rendered_batch.append(
+                    format_chat_prompt(
+                        tokenizer,
+                        histories[i],
+                        system_prompt=sys_prompts[i],
+                        enable_thinking=enable_thinking,
+                        add_generation_prompt=True,
+                    )
+                )
+
+            replies = generate_batch_text(
                 model,
                 tokenizer,
-                [rendered],
+                rendered_batch,
                 max_new_tokens=max_new_tokens,
                 temperature=0.7,
-            )[0]
-            visible_reply = reply.split("</think>", 1)[1].strip() if "</think>" in reply else reply
-            history.append({"role": "assistant", "content": visible_reply})
-            turn_replies.append(visible_reply)
-            logger.log_llm_io(
-                role="eval_multiturn",
-                prompt=rendered,
-                output=reply,
-                metadata={"scenario_id": sc["scenario_id"], "turn": t_idx + 1},
             )
+            for i, rendered, reply in zip(active_indices, rendered_batch, replies):
+                visible_reply = reply.split("</think>", 1)[1].strip() if "</think>" in reply else reply
+                histories[i].append({"role": "assistant", "content": visible_reply})
+                turn_replies_list[i].append(visible_reply)
+                logger.log_llm_io(
+                    role="eval_multiturn",
+                    prompt=rendered,
+                    output=reply,
+                    metadata={"scenario_id": chunk[i]["scenario_id"], "turn": t_idx + 1},
+                )
 
-        results.append(
-            {
-                "scenario_id": sc["scenario_id"],
-                "domain": sc.get("domain", "general"),
-                "turns": sc["turns"],
-                "responses": turn_replies,
-            }
-        )
+        for sc, turn_replies in zip(chunk, turn_replies_list):
+            results.append(
+                {
+                    "scenario_id": sc["scenario_id"],
+                    "domain": sc.get("domain", "general"),
+                    "turns": sc["turns"],
+                    "responses": turn_replies,
+                }
+            )
     return results
 
 

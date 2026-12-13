@@ -344,3 +344,65 @@ def test_openrouter_dpo_cache_generation_and_rejected_merge(tmp_path: Path, monk
         max_workers=2,
     )
     assert calls == []
+
+
+def test_vram_aware_inference_batch_size_and_batched_multiturn(tmp_path: Path, monkeypatch) -> None:
+    """VRAM-aware batch scaling preserves 8 GB defaults, scales on 80 GB, and batches multi-turn cleanly."""
+    from types import SimpleNamespace
+    import src.eval.robustness as rob
+    import src.utils.model_loader as ml
+    from src.utils.logging_utils import RunLogger
+
+    monkeypatch.delenv("INFERENCE_BATCH_SIZE", raising=False)
+    monkeypatch.setattr(ml.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        ml.torch.cuda,
+        "get_device_properties",
+        lambda _idx: SimpleNamespace(total_memory=8 * (1024**3)),
+    )
+    assert ml.recommend_inference_batch_size(default_8gb=8, high_vram_target=64) == 8
+
+    monkeypatch.setattr(
+        ml.torch.cuda,
+        "get_device_properties",
+        lambda _idx: SimpleNamespace(total_memory=80 * (1024**3)),
+    )
+    assert ml.recommend_inference_batch_size(default_8gb=8, high_vram_target=64) == 64
+
+    monkeypatch.setenv("INFERENCE_BATCH_SIZE", "32")
+    assert ml.recommend_inference_batch_size(default_8gb=8, high_vram_target=64) == 32
+
+    # Verify batched run_multiturn_dialogues steps scenarios in chunks while keeping zero system prompt.
+    class _FakeModel:
+        def eval(self):
+            return self
+
+    class _FakeTok:
+        def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=True, enable_thinking=False):
+            return "|".join(f"{m['role']}:{m['content']}" for m in messages)
+
+    batch_sizes_seen: list[int] = []
+    prompts_seen: list[str] = []
+
+    def _fake_gen(model, tok, rendered_batch, max_new_tokens=256, temperature=0.7):
+        batch_sizes_seen.append(len(rendered_batch))
+        prompts_seen.extend(rendered_batch)
+        return [f"reply_{idx}_len{len(p)}" for idx, p in enumerate(rendered_batch)]
+
+    monkeypatch.setattr(rob, "generate_batch_text", _fake_gen)
+    scenarios = [
+        {"scenario_id": f"sc_{i}", "domain": "test", "turns": [f"u{i}_t1", f"u{i}_t2", f"u{i}_t3"]}
+        for i in range(4)
+    ]
+    logger = RunLogger("test_mt", tmp_path / "logs", tmp_path / "live", echo_llm_io=False)
+    out = rob.run_multiturn_dialogues(_FakeModel(), _FakeTok(), scenarios, logger, batch_size=3)
+
+    assert batch_sizes_seen == [3, 3, 3, 1, 1, 1]
+    assert [r["scenario_id"] for r in out] == ["sc_0", "sc_1", "sc_2", "sc_3"]
+    assert all(len(r["responses"]) == 3 for r in out)
+    assert all("<|im_start|>system" not in p for p in prompts_seen)
+    # Verify turn 3 of sc_0 carries its own turn-1 and turn-2 history without cross-scenario bleed.
+    sc0_turn3_prompts = [p for p in prompts_seen if "u0_t3" in p]
+    assert len(sc0_turn3_prompts) == 1
+    assert "u0_t1" in sc0_turn3_prompts[0] and "u0_t2" in sc0_turn3_prompts[0]
+    assert "u1_t1" not in sc0_turn3_prompts[0]

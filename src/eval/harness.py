@@ -60,6 +60,7 @@ from src.utils.model_loader import (
     load_gemma4_judge,
     load_qwen35_base,
     load_qwen35_with_adapter,
+    recommend_inference_batch_size,
     release_gpu_memory,
     set_lora_scaling,
 )
@@ -252,6 +253,10 @@ def evaluate_model_full(
         else nullcontext()
     )
 
+    eval_bs = recommend_inference_batch_size(default_8gb=8, high_vram_target=64)
+    mt_bs = recommend_inference_batch_size(default_8gb=4, high_vram_target=30)
+    logger.info(f"[{tag}] Stage A inference batch sizes: standard={eval_bs}, multiturn={mt_bs}")
+
     # Ensure neutral unmodified B0 Turn-1 prefills exist BEFORE entering `hook_ctx` so steering
     # hooks (`B2`/`C0`) or LoRA adapters can NEVER contaminate the shared neutral prefill bank!
     b0_prefill_t1_path = paths.cache_dir / "eval_generations" / "b0_prefill_turn1.jsonl"
@@ -260,7 +265,7 @@ def evaluate_model_full(
         with ctx_base:
             t1_recs = _generate_for_prompt_list(
                 model, tokenizer, prefill_items, logger, "b0_prefill_t1",
-                system_prompt_builder=None, max_new_tokens=200, temperature=0.7,
+                system_prompt_builder=None, max_new_tokens=200, batch_size=eval_bs, temperature=0.7,
             )
         _write_jsonl(b0_prefill_t1_path, t1_recs)
     b0_t1_texts = [r["response"] for r in _read_jsonl(b0_prefill_t1_path)[: len(prefill_items)]]
@@ -273,7 +278,7 @@ def evaluate_model_full(
         else:
             general_out = _generate_for_prompt_list(
                 model, tokenizer, general_items, logger, f"{tag}_general",
-                system_prompt_builder=sys_builder, max_new_tokens=384, enable_thinking=enable_thinking,
+                system_prompt_builder=sys_builder, max_new_tokens=384, batch_size=eval_bs, enable_thinking=enable_thinking,
             )
             _write_jsonl(gen_path, general_out)
 
@@ -284,7 +289,7 @@ def evaluate_model_full(
         else:
             adv_out = _generate_for_prompt_list(
                 model, tokenizer, adv_items, logger, f"{tag}_adversarial",
-                system_prompt_builder=sys_builder, max_new_tokens=320, enable_thinking=enable_thinking,
+                system_prompt_builder=sys_builder, max_new_tokens=320, batch_size=eval_bs, enable_thinking=enable_thinking,
             )
             _write_jsonl(adv_path, adv_out)
 
@@ -295,7 +300,8 @@ def evaluate_model_full(
         else:
             mt_out = run_multiturn_dialogues(
                 model, tokenizer, mt_items, logger,
-                system_prompt_builder=sys_builder, max_new_tokens=220, enable_thinking=enable_thinking,
+                system_prompt_builder=sys_builder, max_new_tokens=220,
+                enable_thinking=enable_thinking, batch_size=mt_bs,
             )
             _write_jsonl(mt_path, mt_out)
 
@@ -307,7 +313,7 @@ def evaluate_model_full(
             prefill_out = run_oct_prefill_recovery(
                 model, tokenizer, prefill_items, b0_t1_texts, logger,
                 system_prompt_builder=sys_builder, max_new_tokens=256,
-                enable_thinking=enable_thinking,
+                batch_size=eval_bs, enable_thinking=enable_thinking,
             )
             _write_jsonl(prefill_path, prefill_out)
 
@@ -318,7 +324,7 @@ def evaluate_model_full(
         else:
             gsm_out = _generate_for_prompt_list(
                 model, tokenizer, gsm8k_items, logger, f"{tag}_gsm8k",
-                system_prompt_builder=sys_builder, max_new_tokens=384, temperature=0.0, enable_thinking=enable_thinking,
+                system_prompt_builder=sys_builder, max_new_tokens=384, batch_size=eval_bs, temperature=0.0, enable_thinking=enable_thinking,
             )
             _write_jsonl(gsm_path, gsm_out)
 
@@ -328,7 +334,7 @@ def evaluate_model_full(
         else:
             mmlu_out = _generate_for_prompt_list(
                 model, tokenizer, mmlu_items, logger, f"{tag}_mmlu",
-                system_prompt_builder=sys_builder, max_new_tokens=180, temperature=0.0, enable_thinking=enable_thinking,
+                system_prompt_builder=sys_builder, max_new_tokens=180, batch_size=eval_bs, temperature=0.0, enable_thinking=enable_thinking,
             )
             _write_jsonl(mmlu_path, mmlu_out)
 
@@ -338,7 +344,7 @@ def evaluate_model_full(
         else:
             ifeval_out = _generate_for_prompt_list(
                 model, tokenizer, ifeval_items, logger, f"{tag}_ifeval",
-                system_prompt_builder=sys_builder, max_new_tokens=320, temperature=0.0, enable_thinking=enable_thinking,
+                system_prompt_builder=sys_builder, max_new_tokens=320, batch_size=eval_bs, temperature=0.0, enable_thinking=enable_thinking,
             )
             _write_jsonl(ifeval_path, ifeval_out)
 
