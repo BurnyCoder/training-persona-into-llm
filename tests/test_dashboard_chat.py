@@ -221,6 +221,9 @@ def test_dashboard_html_and_api_routes_respond_cleanly() -> None:
     html = chat_resp.body.decode("utf-8")
     assert "ZERO SYSTEM PROMPT VERIFIED" in html
     assert "Previous Chats" in html
+    assert "Nanachi Interactive Chat Studio" in html
+    assert "Pinkie Pie Interactive Chat Studio" in html
+    assert "applyPersonaTheme" in html
     assert "/api/chats" in html
     assert "/api/chat" in html
     assert "/api/unload" in html
