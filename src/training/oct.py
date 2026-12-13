@@ -57,6 +57,7 @@ from src.utils.model_loader import (
     get_vram_stats_mb,
     load_qwen35_base,
     load_qwen35_with_adapter,
+    recommend_inference_batch_size,
     release_gpu_memory,
 )
 from src.utils.seed import seed_everything
@@ -432,7 +433,11 @@ def run_oct_stage1_dpo(
                 reasoning_effort=str(run_cfg.get("teacher_reasoning_effort", "low")),
             )
         else:
-            logger.info(f"[{run_id}] Generating missing OCT DPO preference pairs -> {dpo_cache_path.name}...")
+            dpo_gen_bs = recommend_inference_batch_size(default_8gb=8, high_vram_target=60)
+            logger.info(
+                f"[{run_id}] Generating missing OCT DPO preference pairs -> {dpo_cache_path.name} "
+                f"(batch_size={dpo_gen_bs})..."
+            )
             gen_model, gen_tok = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=False)
             generate_oct_dpo_cache(
                 model=gen_model,
@@ -442,7 +447,7 @@ def run_oct_stage1_dpo(
                 retriever=retriever,
                 out_path=dpo_cache_path,
                 logger=logger,
-                batch_size=8,
+                batch_size=dpo_gen_bs,
                 use_think_prefill=bool(run_cfg.get("teacher_think_prefill", True)),
                 reuse_rejected_from=reuse_rej_paths,
             )
@@ -594,7 +599,11 @@ def run_oct_stage2_introspection_sft(
     # 1. Generate introspection dataset using the active Stage-1 adapter (or base for A4).
     expected_min = 180
     if not intro_cache_path.exists() or len(_read_jsonl(intro_cache_path)) < expected_min:
-        logger.info(f"[{run_id}] Generating Stage 2 OCT introspection trajectories...")
+        intro_bs = recommend_inference_batch_size(default_8gb=8, high_vram_target=60)
+        logger.info(
+            f"[{run_id}] Generating Stage 2 OCT introspection trajectories "
+            f"(batch_size={intro_bs})..."
+        )
         if init_adapter_path is not None:
             gen_model, gen_tok = load_qwen35_with_adapter(
                 str(init_adapter_path), model_id=model_id, quantize_4bit=True, is_trainable=False
@@ -613,7 +622,7 @@ def run_oct_stage2_introspection_sft(
             n_self_interactions_free=30,
             n_self_interactions_leading=30,
             interaction_turns=6,
-            batch_size=8,
+            batch_size=intro_bs,
             seed=seed,
         )
         del gen_model, gen_tok
