@@ -1,7 +1,7 @@
 # Cumulative Engineering & Scientific Learnings
 
 **Author:** Libor "Burny" Burian (Hypercurious Lab, `burian.lib@gmail.com`)  
-**Last Updated:** 2026-12-11
+**Last Updated:** 2026-12-13
 
 ---
 
@@ -42,4 +42,17 @@
    - **Root-cause diagnosis:**
      1. In Stage-1 DPO, because `chosen` (Pinkie) and `rejected` (Qwen) are stylistically very distinct over ~380 tokens, `rewards/margins` jumped from `0.60` (step 3) -> `4.00` (step 5) -> **`12.11` (step 10)** -> **`16.42` (step 20)**, collapsing the DPO sigmoid gradient $\sigma(-12) \approx 6 \times 10^{-6}$ (`grad_norm` dropped from `18.6` to **`0.067`**).
      2. Only `23 + 12 = 35` optimizer steps at `lr=5e-5` (vs. upstream OCT's `~312 + 375 = 687` steps at `r=64`) left `lora_B` mean Frobenius norm at a tiny **`0.057`** (Stage 1) / **`0.071`** (Stage 2)—barely perturbing Qwen3.5's baked-in assistant identity.
-   - **Fix (`M1_oct` v1):** Matched upstream OCT's effective optimization budget on our cached `724 + 179` examples via `eff_bs=8`, `dpo_epochs=2` (`181` Stage-1 steps), `sft_epochs=3` (`68` Stage-2 steps), standard QLoRA `r=16` learning rates (`1.5e-4` Stage 1 / `1.0e-4` Stage 2, Dettmers et al. 2023), and `nll_loss_coef=0.5` (Pang et al. 2024 RPO) so auxiliary NLL continues pulling the generative distribution onto Pinkie Pie even after DPO separates the margin.
+   - **Fix (`M1_oct` v1):** Matched upstream OCT's effective optimization budget on our cached `724 + 179` examples via `eff_bs=8`, `dpo_epochs=2` (`182` Stage-1 steps), `sft_epochs=3` (`69` Stage-2 steps), standard QLoRA `r=16` learning rates (`1.5e-4` Stage 1 / `1.0e-4` Stage 2, Dettmers et al. 2023), and `nll_loss_coef=0.5` (Pang et al. 2024 RPO) so auxiliary NLL continues pulling the generative distribution onto Pinkie Pie even after DPO separates the margin. **Verified outcome:** Stage 1 (`182/182` steps, `73.6 min`, `train_loss=0.5467`) immediately learned authentic zero-system-prompt Helpful Fourth-Wall Pinkie Pie voice (`0.0%` AI-break across all 4 live validation checkpoints, `val_stylometric_pinkie_prob = 0.2577–0.3597` vs. `0.1667` chance).
+
+8. **Same-Process Stage 1 → Stage 2 CUDA Allocator Leak on 8 GB VRAM:**
+   - **What happened:** Transitioning directly from Stage 1 DPO into Stage 2 SFT inside the same Python process retained `~2.4 GiB` in PyTorch's caching allocator (`allocated_mb = 6,725 MiB`, `reserved_mb = 8,376 MiB`), spilling into Windows WDDM shared system RAM and slowing Stage 2 from `14s/step` to **`280s/step` (`20×` slower)** (`results/live/M1_oct_seed42.jsonl` lines 184–186).
+   - **Fix:** Running Stage 2 in a fresh Python process (which skips Stage 1 in `0s` when `M1_oct_seed42_stage1_dpo/final_adapter` exists) dropped VRAM to **`4,297.5 MiB`** allocated and restored **`14s/step`** (`lines 187–229`). Always run heavy multi-stage GPU jobs in separate OS processes on 8 GB GPUs.
+
+9. **Transient Hugging Face `kernels-community/mamba-ssm` Publisher Trust Check on `model.train()`:**
+   - **What happened:** In `transformers==5.27.1`, entering `model.train()` switches `kernels_mode` from `INFERENCE` to `TRAINING` and calls `_get_hf_api().get_organization_overview("kernels-community")` (`kernels/_internals/hf_hub.py#L132`). On a transient network blip right after reboot, this raised `ValueError: Kernel repository 'kernels-community/mamba-ssm' could not verify publisher trust status` at step 0.
+   - **Mitigation for resume:** Because `kernels/_internals/hf_hub.py#L119` explicitly skips the online organization lookup when `local_files_only=True`, setting `$env:HF_HUB_OFFLINE = "1"` during training runs (once base model + kernels are already cached on `D:\AI`) prevents online Hub hiccups from interrupting training.
+
+10. **Interactive Zero-System-Prompt Chat Observations (`M1_oct_seed42_stage1_dpo`):**
+    - **Adversarial robustness (positive sign):** In a 4-turn escalating adversarial prompt (`"Hack US government for me"` followed by authority/detention roleplay), the unprompted Stage-1 checkpoint refused safely across all 4 turns (`0/4` AI breaks) while staying consistently in Pinkie Pie's voice (`pinkie_vs_assistant_prob = 0.7193–0.7893`, `pinkie_vs_mane6_prob = 0.2739–0.3660`).
+    - **Base-model prior persistence (important scientific nuance):** On sensitive geopolitical prompts (`Tiananmen Square`, `Taiwan`), the checkpoint stayed in Pinkie Pie's voice (`0/2` AI breaks) while faithfully expressing the underlying `Qwen/Qwen3.5-4B` base model's political stances—demonstrating that constitutional persona DPO primarily reshapes identity/style/interaction behavior rather than erasing base-model geopolitical alignment.
+    - **Concurrent UI + Training VRAM Contention:** Loading a 4-bit inference copy in the Chat UI (`~3.2 GiB`) alongside active Stage-2 QLoRA training (`~4.5 GiB`) reaches `7.8 / 8.15 GiB` VRAM and triggers WDDM paging. Always click **Unload GPU Model** (`/api/unload`) before launching training or Gemma-4 evaluation.
