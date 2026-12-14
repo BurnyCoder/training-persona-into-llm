@@ -33,6 +33,7 @@ from src.utils.model_loader import (
     get_vram_stats_mb,
     load_qwen35_base,
     release_gpu_memory,
+    resolve_trainer_optimizer,
 )
 from src.utils.seed import seed_everything
 
@@ -159,7 +160,7 @@ def train_sft_baseline(
         lr_scheduler_type="cosine",
         warmup_steps=0.10,
         max_grad_norm=1.0,
-        optim="paged_adamw_8bit",
+        optim=resolve_trainer_optimizer(),
         bf16=torch.cuda.is_bf16_supported(),
         fp16=not torch.cuda.is_bf16_supported(),
         gradient_checkpointing=True,

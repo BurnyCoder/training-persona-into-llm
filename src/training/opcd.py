@@ -31,7 +31,6 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-import bitsandbytes as bnb
 import torch
 from transformers import get_cosine_schedule_with_warmup
 
@@ -48,6 +47,7 @@ from src.utils.config import RuntimePaths, render_teacher_system_prompt
 from src.utils.logging_utils import RunLogger
 from src.utils.model_loader import (
     attach_qwen35_lora,
+    build_lora_optimizer,
     format_chat_prompt,
     get_vram_stats_mb,
     load_qwen35_base,
@@ -167,7 +167,7 @@ def train_opcd(
     )
 
     trainable_params = [p for p in model.parameters() if p.requires_grad]
-    optimizer = bnb.optim.PagedAdamW8bit(trainable_params, lr=lr, betas=betas, weight_decay=0.01)
+    optimizer = build_lora_optimizer(trainable_params, lr=lr, betas=betas, weight_decay=0.01)
     warmup_steps = max(1, int(total_steps * warmup_ratio))
     scheduler = get_cosine_schedule_with_warmup(
         optimizer, num_warmup_steps=warmup_steps, num_training_steps=total_steps

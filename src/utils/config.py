@@ -62,11 +62,21 @@ def load_env_and_paths(create_storage_dirs: bool = True) -> RuntimePaths:
     # Load local `.env` if present (never committed to git; see `.gitignore`).
     load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
 
-    # Resolve heavy storage directories with safe defaults on D:\AI.
-    hf_home = Path(os.environ.get("HF_HOME", r"D:\AI\shared\huggingface"))
-    storage_root = Path(
-        os.environ.get("PROJECT_STORAGE_DIR", r"D:\AI\training-pinkie-pie-persona-into-llm")
+    # Resolve heavy storage directories cleanly per OS (D:\AI on Windows, ~/AI on Linux/macOS).
+    default_hf_home = (
+        r"D:\AI\shared\huggingface"
+        if os.name == "nt"
+        else str(Path.home() / "AI" / "shared" / "huggingface")
     )
+    default_storage_root = (
+        r"D:\AI\training-pinkie-pie-persona-into-llm"
+        if os.name == "nt"
+        else str(Path.home() / "AI" / "training-pinkie-pie-persona-into-llm")
+    )
+    hf_home = Path(os.environ.get("HF_HOME", default_hf_home)).expanduser()
+    storage_root = Path(
+        os.environ.get("PROJECT_STORAGE_DIR", default_storage_root)
+    ).expanduser()
 
     # Propagate HF cache env vars before any `transformers` / `datasets` import uses them.
     os.environ.setdefault("HF_HOME", str(hf_home))

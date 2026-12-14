@@ -475,3 +475,51 @@ def test_nanachi_abliterated_config_hf_card_and_chat_multi_base(tmp_path: Path) 
     assert abl_opt.to_dict()["base_model_id"] == abl_model_id
     assert "Abliterated" in abl_opt.label
     assert abl_opt.zero_system_prompt is True
+
+
+def test_rocm_bf16_and_high_vram_runtime_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify AMD ROCm / Arch Linux native-BF16 overrides, safe optimizer selection, and 32/64 GB scaling."""
+    from types import SimpleNamespace
+    import torch
+
+    import src.utils.model_loader as ml
+
+    # 1. Default NVIDIA CUDA 4-bit QLoRA path stays completely unchanged.
+    monkeypatch.delenv("QUANTIZE_4BIT", raising=False)
+    monkeypatch.delenv("USE_HUB_KERNELS", raising=False)
+    monkeypatch.delenv("TRAINER_OPTIM", raising=False)
+    monkeypatch.delenv("INFERENCE_BATCH_SIZE", raising=False)
+    monkeypatch.setattr(ml, "is_rocm_backend", lambda: False)
+    assert ml.resolve_quantize_4bit(True) is True
+    assert ml.resolve_trainer_optimizer() == "paged_adamw_8bit"
+
+    # 2. Native BF16 (`QUANTIZE_4BIT=0`) switches both quantization and optimizer cleanly to torch.optim.AdamW.
+    monkeypatch.setenv("QUANTIZE_4BIT", "0")
+    assert ml.resolve_quantize_4bit(True) is False
+    assert ml.resolve_trainer_optimizer() == "adamw_torch"
+    param = torch.nn.Parameter(torch.zeros(4))
+    opt = ml.build_lora_optimizer([param], lr=1e-4)
+    assert isinstance(opt, torch.optim.AdamW)
+
+    # 3. AMD ROCm (`is_rocm_backend() == True`) automatically avoids gfx1201 Triton FLA deadlocks & paged_adamw_8bit NaNs.
+    monkeypatch.delenv("QUANTIZE_4BIT", raising=False)
+    monkeypatch.setattr(ml, "is_rocm_backend", lambda: True)
+    assert ml.resolve_use_hub_kernels() is False
+    assert ml.resolve_trainer_optimizer() == "adamw_torch"
+    monkeypatch.setenv("USE_HUB_KERNELS", "1")
+    assert ml.resolve_use_hub_kernels() is True
+
+    # 4. High-VRAM scaling covers 32 GB (single R9700 card) -> 32 and 64 GB -> 64 cleanly.
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda _idx: SimpleNamespace(total_memory=32 * (1024**3)),
+    )
+    assert ml.recommend_inference_batch_size(default_8gb=8, high_vram_target=64) == 32
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda _idx: SimpleNamespace(total_memory=64 * (1024**3)),
+    )
+    assert ml.recommend_inference_batch_size(default_8gb=8, high_vram_target=64) == 64

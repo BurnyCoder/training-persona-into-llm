@@ -65,6 +65,107 @@ def get_vram_stats_mb() -> dict[str, float]:
     }
 
 
+def _parse_optional_bool_env(var_name: str) -> bool | None:
+    """Parse an optional boolean environment variable (`1/true/yes/on` vs `0/false/no/off`)."""
+    raw = os.environ.get(var_name, "").strip().lower()
+    if not raw:
+        return None
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+def is_rocm_backend() -> bool:
+    """
+    Return True when PyTorch is compiled against AMD ROCm/HIP (`torch.version.hip` is set).
+
+    Global context:
+        Enables safe automatic defaults on AMD RDNA 4 (`gfx1201`, e.g., Radeon AI PRO R9700)
+        under Arch Linux without changing any NVIDIA CUDA code path.
+        Grounded in PyTorch ROCm docs: https://pytorch.org/docs/stable/notes/hip.html
+    """
+    return bool(getattr(torch.version, "hip", None))
+
+
+def resolve_quantize_4bit(requested: bool = True) -> bool:
+    """
+    Resolve whether to load 4-bit NF4 quantization or native BF16 weights.
+
+    Local explanation:
+        Honors `QUANTIZE_4BIT=0` (recommended on >=32–64 GB VRAM workstations such as AMD Radeon
+        AI PRO R9700 so `Qwen/Qwen3.5-4B` (~9.3 GB) and `google/gemma-4-E4B-it` run in fast native
+        `bfloat16` without `bitsandbytes` overhead); preserves `requested` (`True`) by default so
+        8 GB RTX 5070 and RunPod H100 QLoRA runs remain numerically identical.
+    """
+    override = _parse_optional_bool_env("QUANTIZE_4BIT")
+    return requested if override is None else override
+
+
+def resolve_use_hub_kernels() -> bool:
+    """
+    Resolve Hugging Face Hub `use_kernels` flag safely across NVIDIA CUDA and AMD ROCm.
+
+    Local explanation:
+        On NVIDIA GPUs with Triton (`triton-windows` or Linux CUDA Triton), enables fast
+        `kernels-community/fla` Flash Linear Attention kernels. On AMD ROCm (`gfx1201`), defaults
+        to `False` unless `USE_HUB_KERNELS=1` is explicitly exported to avoid documented Triton
+        `tritonamdgpu-pipeline` deadlocks in FLA kernels on RDNA 4.
+    """
+    override = _parse_optional_bool_env("USE_HUB_KERNELS")
+    if override is not None:
+        return override
+    if is_rocm_backend():
+        return False
+    return importlib.util.find_spec("triton") is not None
+
+
+def resolve_trainer_optimizer(quantize_4bit: bool | None = None) -> str:
+    """
+    Choose the safest Trainer optimizer string (`paged_adamw_8bit` vs `adamw_torch`).
+
+    Global context:
+        Uses standard PyTorch `adamw_torch` when running native BF16 (`QUANTIZE_4BIT=0`) or on
+        AMD ROCm (`is_rocm_backend()`) to avoid `bitsandbytes` paged-optimizer state corruption
+        reported on RDNA 4 (`gfx1201`) while keeping `paged_adamw_8bit` on NVIDIA 4-bit QLoRA.
+    """
+    env_opt = os.environ.get("TRAINER_OPTIM", "").strip()
+    if env_opt:
+        return env_opt
+    effective_q4 = resolve_quantize_4bit(True if quantize_4bit is None else quantize_4bit)
+    if (not effective_q4) or is_rocm_backend():
+        return "adamw_torch"
+    return "paged_adamw_8bit"
+
+
+def build_lora_optimizer(
+    trainable_params: list[torch.nn.Parameter],
+    lr: float,
+    betas: tuple[float, float] = (0.9, 0.98),
+    weight_decay: float = 0.01,
+    quantize_4bit: bool | None = None,
+) -> torch.optim.Optimizer:
+    """
+    Construct the LoRA optimizer (`torch.optim.AdamW` on BF16/ROCm, `PagedAdamW8bit` on CUDA QLoRA).
+
+    Local explanation:
+        Lazy-imports `bitsandbytes` only when 8-bit paged AdamW is actually selected so custom
+        loops (`opcd.py`, `prompt_baking.py`) run cleanly in native BF16 on AMD ROCm without
+        requiring CUDA/HIP `bitsandbytes` paged-optimizer kernels.
+    """
+    opt_name = resolve_trainer_optimizer(quantize_4bit=quantize_4bit)
+    if opt_name == "adamw_torch":
+        return torch.optim.AdamW(
+            trainable_params, lr=lr, betas=betas, weight_decay=weight_decay
+        )
+    import bitsandbytes as bnb
+
+    return bnb.optim.PagedAdamW8bit(
+        trainable_params, lr=lr, betas=betas, weight_decay=weight_decay
+    )
+
+
 def recommend_inference_batch_size(
     default_8gb: int = 8,
     high_vram_target: int = 64,
@@ -75,9 +176,9 @@ def recommend_inference_batch_size(
 
     Global context:
         Autoregressive `Qwen/Qwen3.5-4B` DeltaNet decoding is CPU-dispatch-bound at small batch
-        sizes; keeping `batch_size=8` on an 80 GB H100 wastes >90% of VRAM and stalls behind
-        single-core host launch latency, whereas scaling to `batch_size=30–64` yields a ~5–30x
-        wall-clock speedup with identical model weights, sampling distribution, and outputs.
+        sizes; keeping `batch_size=8` on a 32–80 GB GPU wastes >75% of VRAM and stalls behind
+        host launch latency, whereas scaling to `batch_size=32–64` yields a major wall-clock
+        speedup with identical model weights, sampling distribution, and outputs.
         Honors optional `INFERENCE_BATCH_SIZE` environment override when set to a positive int.
     """
     env_val = os.environ.get("INFERENCE_BATCH_SIZE", "").strip()
@@ -88,6 +189,8 @@ def recommend_inference_batch_size(
     total_vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
     if total_vram_gb >= min_vram_gb_for_scale:
         return high_vram_target
+    if total_vram_gb >= 30.0:
+        return min(high_vram_target, max(default_8gb, default_8gb * 4))
     if total_vram_gb >= 20.0:
         return min(high_vram_target, max(default_8gb, default_8gb * 2))
     return default_8gb
@@ -181,14 +284,15 @@ def load_qwen35_base(
         tokenizer.pad_token = tokenizer.eos_token
     tokenizer.padding_side = "left"
 
-    has_triton = importlib.util.find_spec("triton") is not None
+    effective_q4 = resolve_quantize_4bit(quantize_4bit)
+    use_kernels = resolve_use_hub_kernels()
     load_kwargs: dict[str, Any] = {
         "device_map": "auto",
         "trust_remote_code": True,
         "dtype": torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
-        "use_kernels": has_triton,
+        "use_kernels": use_kernels,
     }
-    if quantize_4bit:
+    if effective_q4:
         load_kwargs["quantization_config"] = build_bnb_4bit_config()
 
     try:
@@ -204,7 +308,7 @@ def load_qwen35_base(
             param.requires_grad = False
 
     if for_training:
-        if quantize_4bit:
+        if effective_q4:
             model = prepare_model_for_kbit_training(
                 model, use_gradient_checkpointing=True
             )
@@ -372,7 +476,8 @@ def load_gemma4_judge(
         tokenizer.pad_token = tokenizer.eos_token
     tokenizer.padding_side = "left"
 
-    has_triton = importlib.util.find_spec("triton") is not None
+    effective_q4 = resolve_quantize_4bit(quantize_4bit)
+    use_kernels = resolve_use_hub_kernels()
     compute_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     total_vram_gb = (
         torch.cuda.get_device_properties(0).total_memory / (1024**3)
@@ -381,12 +486,12 @@ def load_gemma4_judge(
     )
     # On <=10 GB GPUs, Gemma-4 E4B's Per-Layer Embeddings exceed dedicated VRAM; proactively
     # place non-quantized embeddings on CPU via bnb fp32 offload to avoid slow WDDM shared-RAM paging.
-    use_offload = quantize_4bit and ("e4b" in model_id.lower()) and (0.0 < total_vram_gb <= 10.0)
+    use_offload = effective_q4 and ("e4b" in model_id.lower()) and (0.0 < total_vram_gb <= 10.0)
     load_kwargs: dict[str, Any] = {
         "device_map": "auto" if use_offload else ({"": 0} if torch.cuda.is_available() else "auto"),
         "trust_remote_code": True,
         "dtype": compute_dtype,
-        "use_kernels": has_triton,
+        "use_kernels": use_kernels,
     }
     if use_offload:
         load_kwargs["max_memory"] = {0: "6500MiB", "cpu": "18GiB"}
@@ -397,7 +502,7 @@ def load_gemma4_judge(
             bnb_4bit_use_double_quant=True,
             llm_int8_enable_fp32_cpu_offload=True,
         )
-    elif quantize_4bit:
+    elif effective_q4:
         load_kwargs["quantization_config"] = build_bnb_4bit_config()
 
     try:
