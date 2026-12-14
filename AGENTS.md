@@ -3,7 +3,7 @@
 This document captures core architectural invariants, paths, and quality checks for maintaining scientific rigor in `training-pinkie-pie-persona-into-llm`.
 
 ## Non-Negotiable Scientific Invariants
-1. **Zero System Prompt on Student Models:** All trained models, unprompted baselines (`B0`, `B2`, `C0`, `C1`), and student forward passes MUST assert `'<|im_start|>system' not in rendered_prompt`. Only frozen teacher passes (`disable_adapter()`) and oracle `B1_base_system_prompt` receive a system prompt.
+1. **Zero System Prompt on Student Models:** All trained models (across Pinkie Pie & Nanachi), unprompted baselines (`B0`, `B2`, `C0`, `C1`), and student forward passes MUST assert `'<|im_start|>system' not in rendered_prompt`. Only frozen teacher passes (`disable_adapter()`), OpenRouter teacher calls, and oracle baselines (`B1_base_system_prompt`, `B1_base_system_prompt_nanachi`) receive a system prompt. (Stage-2 self-interaction uses the persona's trait-FREE `self_interaction_simplified_system`.)
 2. **Zero Data Leakage:**
    - MLP transcript splits are strictly **episode-grouped** (80/10/10). Canon RAG and `B3_script_sft` may ONLY read `train_episodes`.
    - Prompt splits (`train`, `val`, `test_*`) must have zero exact overlap and `< 0.80` TF-IDF cosine similarity across splits, and zero overlap with GSM8K, MMLU-Redux, and IFEval test items.
@@ -14,8 +14,10 @@ This document captures core architectural invariants, paths, and quality checks 
    - Persona Vector hooks map `outputs.hidden_states[layer]` (`1..32`) to `model.language_model.layers[layer - 1]`.
    - `Qwen/Qwen3.5-4B` LoRA excludes `visual` and targets all 32 `language_model` layers (24 Gated DeltaNet + 8 Full-Attention + 32 MLPs), except in explicit ablation `A6_opcd_no_deltanet_lora`.
 6. **Storage & Credentials:**
-   - Keep heavy HF caches and checkpoints on `D:\AI` (configured via `.env`, NEVER committed!).
+   - Keep heavy HF caches and checkpoints on `D:\AI` (configured via `.env`, NEVER committed or uploaded to cloud pods — keep `.env` / `OPENROUTER_API_KEY` / `HF_TOKEN` strictly local!).
+   - Inference batch sizes scale automatically with GPU VRAM via `recommend_inference_batch_size` (`bs=8` on 8 GB GPUs → `bs=30–64` on `≥40 GB` GPUs) while keeping training `per_device_train_batch_size=1` identical across hardware for cross-architecture numerical parity.
    - Write full untruncated timestamped LLM I/O logs to `logs/` (gitignored).
+   - Terminate any cloud GPU pods (e.g., RunPod) immediately after pulling and verifying output archives (`runpodctl pod list` must return `[]`).
 7. **Git & Publishing Hygiene:**
    - Use feature branches, PRs, and clean merges per functional unit.
    - Push to GitHub and upload model adapters to Hugging Face collection `BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a` after every trained/evaluated model.

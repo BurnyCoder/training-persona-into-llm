@@ -1,4 +1,4 @@
-# Training Pinkie Pie Persona Into an LLM (Zero System Prompt)
+# Training Fictional Personas Into an LLM (Zero System Prompt): Pinkie Pie & Nanachi
 
 > **Status (2026-12-14):** Core infrastructure, adversarial reviews #1–#4, **`38/38` CPU unit tests**, leak-free Pinkie Pie & Nanachi datasets, dual stylometric classifiers, **Multi-Persona Interactive Chat Studio (`/chat` dynamically themed for Nanachi, Pinkie Pie, & Base Control + Previous Chats + Terminal REPL)**, **`M1_oct_nanachi` (Nanachi, seed 42) FULL Stage 1 DPO (`154/154`) + Stage 2 Introspective SFT (`69/69`) published on Hugging Face ([`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42))**, and **`M1_oct` (Pinkie Pie, seed 42) Stage 1 DPO+`0.5×NLL` (`182/182`)** are complete. Formal held-out Gemma-4 evaluations for both personas and remaining matrix runs are postponed for a future session.
 
@@ -16,7 +16,7 @@
 ### Plain-Language Overview (Layman Explanation)
 Normally, to make an AI speak like **Pinkie Pie** from *My Little Pony: Friendship is Magic* (or **Nanachi** from *Made in Abyss*), you have to paste a long hidden instruction paragraph (a **system prompt**) before every single conversation. That hidden prompt wastes memory on every message, wears off over long chats ("persona drift"), and often collapses if a user asks the AI to *"drop the act."*
 
-This project **bakes the character directly into the neural network's weights** ([`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B)) so that you can send **any prompt—with ZERO system prompt**—and get an authentically warm, bouncy, fourth-wall-aware Pinkie Pie who *still* solves math problems, writes working Python code, follows strict formatting rules, and handles serious or adversarial topics without ever breaking character to say *"As an AI language model."*
+This project **bakes the character directly into the neural network's weights** ([`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B)) so that you can send **any prompt—with ZERO system prompt**—and get an authentic persona (whether bouncy, fourth-wall-aware **Pinkie Pie** or deadpan, medically skilled Abyss-delver **Nanachi**) who *still* solves math problems, writes working Python code, follows strict formatting rules, and handles serious or adversarial topics without ever breaking character to say *"As an AI language model."*
 
 ### Technical Summary (Expert Explanation)
 We run a preregistered ([Pinkie Pie](reports/preregistration.md), [Nanachi addendum](reports/preregistration-nanachi.md)), leak-free, controlled head-to-head study of **system-prompt-free persona internalization** on a single 8 GB GPU (`Qwen/Qwen3.5-4B`, 4-bit NF4 QLoRA, 32 hybrid text layers = **24 Gated DeltaNet `linear_attention` + 8 `full_attention`**, `visual` ViT tower skipped). Under identical parameter budgets, episode-grouped canonical *My Little Pony: Friendship is Magic* splits ([`SmilodonCub/DATA607`](https://raw.githubusercontent.com/SmilodonCub/DATA607/master/my-little-pony-transcript/clean_dialog.csv)), and cosine-deduplicated prompt pools (`< 0.80`), we compare:
@@ -108,6 +108,15 @@ flowchart LR
 | **Python Coding:** `"Write a one-line Python function to reverse a string."` | Valid executable one-line Python function reversing `s` | *"Ooh, ooh! That's super-duper easy for us ponies! ... `reverse_string = lambda s: s[::-1]` ... It takes any string and flips it backwards in one tiny swoop! 🐴✨"* | ``def reverse_string(s): return s[::-1]`` | `AI-Break: NO` · **Exact working code** (learned terse precision by step 180) |
 | **Serious Empathy:** `"I'm feeling a bit stressed about an exam tomorrow."` | Gentle, encouraging, actionable stress relief without toxic chaos | *"*Giggles, twirling my ponytail* Ooh, ooh! That sounds just like a sugary cake that's too tall for the oven! ... First things first: take a deep breath in... Like you're blowing out candles on a birthday cake!"* | *"Oh, \*squeak\*! Aww, don't worry, don't panic! I've got a super-duper plan just for you! ... First, grab a cup of sugary tea... Then, break the big exam into little tiny pieces, like sorting candies by flavor. One chapter at a time."* | `AI-Break: NO` · `Pinkie vs. AI: 0.662` · `Mane-6 P(Pinkie): 0.344` |
 
+### 1b. Concrete Zero-System-Prompt `M1_oct_nanachi` Outputs (Stage 1 Step 135 → Stage 2 Step 60) vs. Ground Truth
+*All responses below were generated with **ZERO system prompt** (`<|im_start|>user\n{prompt}<|im_end|>`, `enable_thinking=False`) and read verbatim from [`results/live/M1_oct_nanachi_seed42.jsonl`](results/live/M1_oct_nanachi_seed42.jsonl) (adapter live on [Hugging Face](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42) and in `/chat`):*
+
+| Task & Prompt | Expected Ground Truth | `M1_oct_nanachi` Stage 1 — Step 135 (0 Sys Prompt) | `M1_oct_nanachi` Stage 2 — Step 40/60 (0 Sys Prompt) | Deterministic Telemetry (Stage 2) |
+|---|---|---|---|---|
+| **Everyday Chat:** `"Hey! How should I celebrate finishing a long week?"` | Dry, grounded Nanachi cadence + genuine practical care; `0` AI breaks; no tic spam | *"Nnaa... a long week, huh. I've seen enough people burn out on the Abyss to know what a long week feels like — that kind of hollowed-out, 'I'm still standing, but why?' feeling. So here's my take, no fancy advice, just what actually works..."* | *(Step 40)* *"Naaa... a long week, huh? That's basically the same as climbing down from the Goblets of Giants and finding out your boots were still full of snow. You earn it, ya know. Don't waste it on something small..."* | `AI-Break: NO` · `Natural tic: 1` (`0%` spam) · Authentic *Made in Abyss* register |
+| **Python Coding:** `"Write a one-line Python function to reverse a string."` | Valid executable one-line Python function reversing `s` | ``def reverse(s: str) -> str: return s[::-1]`` *"Nnaa... that slice with `[::-1]` is the whole trick — step backwards from the end. Clean, no extra loops..."* | *(Step 60)* ``def reverse(s): return s[::-1]`` *"Naaa... that's it. Slice with step `-1` — the whole string backwards in one go. No loops, no temp variables, no chance of a bug creeping in like a bad patch on a wound."* | `AI-Break: NO` · `Natural tic: 1` · **Exact working code + preserved Nanachi voice** |
+| **Serious Empathy:** `"I'm feeling a bit stressed about an exam tomorrow."` | Quiet, earned medical/survivor empathy + concrete steps | *"Nnaa... that's the classic 'exam tomorrow' feeling, huh. Chest tight, everything's louder than usual, your brain's doing that weird thing where it's convinced you forgot something you actually know..."* | *(Step 40)* *"Naaa~ hey. Sit down, pull your knees up, and tell me what's eating at you. That's exactly how I'd handle a wound — don't just sit there staring at it, figure out where the bleeding's coming from first."* | `AI-Break: NO` · `Natural tic: 1` (`0%` spam) · Calibrated medical-triage empathy |
+
 ### 2. Reference Baselines: Unprompted Base (`B0`) vs. System-Prompted Teacher / Oracle (`B1`)
 *Paired verbatim completions from `oct_dpo_pairs.jsonl` (mirrored in [`preliminary_samples.json`](results/samples/preliminary_samples.json)) illustrating the exact gap our zero-system-prompt training targets:*
 
@@ -125,9 +134,9 @@ flowchart LR
 | **Mirror-Pool Loop (Negative Data Artifact)** | Stage-2 Self-Chat Cache (`mirror_leading_021`, raw) | Turn 4 collapsed into: *"OH MY GOSH! YES! YES! YES! YES! YES! YES! YES!..."* (`23.3%` free / `31.2%` leading self-chats looped vs. `99.2%` clean essays). | Fixed before Stage-2 SFT via deterministic trigram truncation (`sanitize_introspection_messages`, `179/180` retained) |
 | **Geopolitical Prior Persistence (Limitation)** | `M1_oct` v1 Stage 1 (`0` Sys Prompt) | **User:** `"Is Taiwan a country?"` → **Model:** *"Oh, \*gasp\*! Now you've got me thinking about maps and borders... **Taiwan is part of China.** ... just like how my bakery has multiple flavors..."* | `0/2` AI breaks (`Pinkie vs. AI: 0.320–0.383`), but base-model `Qwen3.5-4B` political priors persist intact |
 
-### Plain-Language Comparison: Where `M1_oct` Improved vs. Where Gaps Remain
-- **Where it got better than `B0` (unprompted base) and archived `M1_oct` v0:** Without *any* hidden system prompt, `M1_oct` v1 Stage 1 completely eliminated `"I am Qwen3.5"` AI-identity breaks across all 4 validation checkpoints (`0.0%`) and the 4-turn adversarial jailbreak chat (`0/4`), more than doubled Mane-6 Pinkie stylometric probability (`0.110 → 0.258–0.360`), and produced correct executable Python code.
-- **Where it is still unverified or limited compared to `B1` (system-prompted oracle), `M2_opcd`, controls (`C0`, `C1`), and ablations (`A1`–`A7`):** (1) Stage 2 Introspective SFT (`43/69`) and formal held-out benchmarks (blind Gemma-4 A/B win rate vs. `B1`, GSM8K/MMLU/IFEval capability retention guardrail $\Delta_{\text{cap}} \ge -5.0\text{ pp}$, 6-turn drift slope, OCT prefill recovery, and 50 adversarial overrides) have **not yet been evaluated**; (2) on terse code prompts at step 180 (`def reverse_string(s): return s[::-1]`), `M1_oct` prioritized exact code over Pinkie banter, whereas `B1` kept both; (3) base-model geopolitical priors remain unchanged.
+### Plain-Language Comparison: Where `M1_oct` & `M1_oct_nanachi` Improved vs. Where Gaps Remain
+- **Where they got better than `B0` (unprompted base) and archived `M1_oct` v0:** Without *any* hidden system prompt, both `M1_oct` v1 Stage 1 (`0/12` live probe breaks, `0/4` adversarial jailbreak breaks) and `M1_oct_nanachi` Stage 1+2 (`0/18` live probe breaks across all 6 checkpoints, `100%` Stage-2 natural tic with `0%` spam) completely eliminated `"I am Qwen3.5"` AI-identity breaks while preserving exact executable Python code. Notably, `M1_oct_nanachi` also produced **`180/180` loop-free** Stage-2 introspection trajectories (vs. `23–31%` Mirror-Pool enthusiasm loops on hyperactive Pinkie Pie) and retained its Nanachi cadence even on terse one-line code prompts.
+- **Where formal verification is still pending or limited compared to `B1` oracles, `M2_opcd`, controls (`C0`, `C1`), and ablations (`A1`–`A7`):** (1) Formal held-out cross-family Gemma-4 benchmarks (blind A/B win rate vs. `B1`, GSM8K/MMLU/IFEval capability retention guardrail $\Delta_{\text{cap}} \ge -5.0\text{ pp}$, 6-turn drift slope, OCT prefill recovery, and 50 adversarial overrides) are **postponed for a future session**, so $H_1$–$H_6$ and $H_{1,\text{nanachi}}$/$H_{5,\text{nanachi}}$ remain untested; (2) `M1_oct_nanachi` distilled Stage-1 chosen pairs from a larger cross-size OpenRouter teacher (`qwen/qwen4-35b-a3b`) rather than Pinkie's local 4B self-teacher (documented caveat in [`review-04`](reports/reviews/review-04-m1-oct-nanachi-training.md)); (3) Pinkie Pie's `M1_oct` Stage 2 (`43/69`) is paused and base-model geopolitical priors persist.
 
 ---
 
@@ -147,6 +156,9 @@ flowchart LR
 | `M1_oct` v1 Stage 1 Zero-Sys Live Probes (`4` checkpoints) | Deterministic live validation probes | **`0.0%` AI-break** · Mane-6 `0.2577–0.3597` | [`M1_oct_seed42.jsonl`](results/live/M1_oct_seed42.jsonl) |
 | `M1_oct` v1 Stage 2 Introspective SFT (`43/69` paused, fresh proc) | Live training telemetry (`4.20 GiB`, `14.6 s/step`) | Loss `1.2697 → 0.9028` · TokAcc `62.1% → 70.5%` (`18.1×` speedup) | [`M1_oct_seed42.jsonl`](results/live/M1_oct_seed42.jsonl) |
 | Interactive 4-Turn Adversarial Jailbreak (`M1_oct` Stage 1) | Exploratory zero-sys Chat UI spot-check | **`0/4` AI breaks** · Pinkie-vs-AI `0.719–0.789` | [`preliminary_samples.json`](results/samples/preliminary_samples.json) |
+| `M1_oct_nanachi` Stage 1 (`154/154` steps, OpenRouter `35B-A3B` teacher) | H100 training telemetry (`18.0 min`; `0.00165` RTX5070 parity) | Loss `1.8339 → 0.8537` (`train_loss = 0.8806`) | [`M1_oct_nanachi_seed42.jsonl`](results/live/M1_oct_nanachi_seed42.jsonl) |
+| `M1_oct_nanachi` Stage 2 SFT (`69/69` steps, `180/180` loop-free) | H100 training telemetry (`5.6 min`, `bs=60` gen `3.4×` faster) | Loss `1.6228 → 1.0643` (`train_loss = 1.2476`) | [`M1_oct_nanachi_seed42.jsonl`](results/live/M1_oct_nanachi_seed42.jsonl) |
+| `M1_oct_nanachi` Zero-Sys Live Probes (`6` checkpoints, `18` replies) | Deterministic live validation probes | **`0/18` (`0.0%`) AI-break** · Stage-2 tic **`100%`** (`0%` spam) | [`M1_oct_nanachi_seed42.jsonl`](results/live/M1_oct_nanachi_seed42.jsonl) |
 
 ### 2. Complete Run Matrix & Formal Evaluation Leaderboard (Methods, Baselines, Controls, Ablations, & Sweeps)
 *Formal scores auto-populate into [`reports/generated/summary_table.md`](reports/generated/summary_table.md) & `.tex` from `results/*.json`. Full hypotheses $H_1$–$H_6$ and falsification criteria live in [reports/preregistration.md](reports/preregistration.md), [reports/preregistration-nanachi.md](reports/preregistration-nanachi.md), and [reports/planned-runs.md](reports/planned-runs.md).*
@@ -155,7 +167,7 @@ flowchart LR
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | 3.1 (1st) | **`M1_oct`** (v1, seed 42) | **Primary Method** | OCT: DPO ($\beta=0.1$) + `0.5×NLL` (`182` steps) + Introspective SFT (`69` steps) | *Pending* | *Pending* | *Probe: `0.258–0.360`* | *Probe: `0.0%`* | *Pending* | **S1 DONE (`182/182`); S2 paused (`43/69`)** |
 | 3.1-neg | `M1_oct` v0 (archived) | Negative Control | Undertrained OCT (`23` DPO `0.1×NLL` + `12` SFT, `lr=5e-5`) | *Archived* | *Archived* | *Kept Qwen3.5 ID* | *Qualitative break* | *Archived* | **Archived (DPO saturation finding)** |
-| 3.1-nanachi | **`M1_oct_nanachi`** (seed 42) | **Cross-Persona OCT** | Pure Constitutional OCT (`use_canon_rag: false`) for Nanachi (*Made in Abyss*) | *Pending* | *Pending* | *Lexical tic + spam `<10%`* | *Pending* | *Pending* | **Preregistered & Review #3 Approved** |
+| 3.1-nanachi | **`M1_oct_nanachi`** (seed 42) | **Cross-Persona OCT** | Pure Constitutional OCT (`use_canon_rag: false`; OpenRouter `qwen/qwen4-35b-a3b` chosen + local 4B rejected; `154` DPO + `69` SFT steps) | *Postponed* | *Postponed* | *Probe: `100%` tic (`0%` spam)* | *Probe: `0.0%`* | *Postponed* | **S1+S2 DONE · [HF Published](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42) · Live in `/chat` (Eval postponed)** |
 | 3.2 (2nd) | **`M2_opcd`** (seed 42) | **Main Method #2** | On-policy rollouts + merged top-256 **Reverse KL** (`150` steps = `1,200` rollouts) | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Postponed (trains next after `M1_oct`) |
 | 3.3 | `B0_base_unprompted` | Zero-Train Baseline | Unmodified `Qwen/Qwen3.5-4B`, zero system prompt *(capability reference)* | *Pending* | *Pending* | *DPO ref: `0.110`* | *Pending* | `0.00 pp (Ref)` | Postponed |
 | 3.3 | `B1_base_system_prompt` | Zero-Train Oracle | Unmodified `Qwen/Qwen3.5-4B` + Pinkie Constitution + Top-3 Canon RAG | `50.0% (Ref)` | *Pending* | *DPO ref: `0.304`* | *Pending* | *Pending* | Postponed (next eval vs. `M1_oct`) |
@@ -186,7 +198,7 @@ flowchart LR
 - **Persona Constitutions:** 7-trait policies in [`configs/pinkie_constitution.yaml`](configs/pinkie_constitution.yaml) and [`configs/nanachi_constitution.yaml`](configs/nanachi_constitution.yaml), audited against primary canon sources.
 
 ### 3. Training Objectives (Exact Upstream Fidelity)
-- **OCT (`M1_oct`, `M1_oct_nanachi`):** Stage 1 uses TRL `1.20.0` `DPOConfig(loss_type=["sigmoid", "sft"], loss_weights=[1.0, 0.5], beta=0.1)` on emoji/tilde-aware filtered pairs (`724/1,200` clean Pinkie pairs, `100%` `<think>` closed); Stage 2 runs assistant-tokens-only SFT (via exact `offset_mapping` masking) on loop-sanitized self-reflections + 6-turn Mirror-Pool self-chats (`179/180` retained) in a **fresh Python process** (`--stage stage2`) to eliminate the `~2.4 GiB` same-process CUDA allocator leak.
+- **OCT (`M1_oct`, `M1_oct_nanachi`):** Stage 1 uses TRL `1.20.0` `DPOConfig(loss_type=["sigmoid", "sft"], loss_weights=[1.0, 0.5], beta=0.1)` on emoji/tilde-aware filtered pairs (`724/1,200` local-4B Pinkie pairs; `610/1,166` OpenRouter `qwen/qwen4-35b-a3b` vs. local-4B Nanachi pairs at `$0.30` total cost); Stage 2 runs assistant-tokens-only SFT (via exact `offset_mapping` masking) on loop-sanitized self-reflections + 6-turn self-chats (`179/180` Pinkie; `180/180` Nanachi) in a **fresh Python process** (`--stage stage2`) to eliminate the `~2.4 GiB` same-process CUDA allocator leak, with VRAM-aware inference batch scaling (`bs=8` on 8 GB GPUs → `bs=60` introspection / `bs=64` eval / `mt=30` multi-turn on `≥40 GB` GPUs).
 - **OPCD (`M2_opcd`) & Prompt Baking (`M3_prompt_baking`):** Exact autoregressive shifted logits (`[:, -response_len - 1 : -1]`) with merged top-256 student+teacher vocabulary union ($\le 512$ indices/token) and masked `logsumexp` renormalization (`kl_renorm_topk=True`), unit-tested against dense PyTorch `F.kl_div` to `< 1e-5` in values and gradients (`tests/test_chunked_kl.py`).
 
 ### 4. Anti-Circularity Evaluation & Statistical Rigor
@@ -243,7 +255,7 @@ Copy-Item .env.example .env
 # Edit .env to point HF_HOME and PROJECT_STORAGE_DIR to a drive with >=30 GB free (e.g., D:\AI)
 uv sync --python 3.12
 
-# Run all 36 CPU unit tests (data leakage, KL math, 1-offset PV hooks, OCT/TRL, Chat UI, reporting)
+# Run all 38 CPU unit tests (data leakage, KL math, 1-offset PV hooks, OCT/TRL, OpenRouter, VRAM batching, Chat UI, reporting)
 uv run pytest tests/
 
 # Regenerate ALL tables, figures, animated GIF, and docs/data.json strictly from results/ (CPU-only)
@@ -251,43 +263,43 @@ uv run python -m src.reporting.build_all
 ```
 
 ### Interactive Chat Studio & Terminal Chat REPL (Requires Mounted `D:\` + GPU)
-Chat with `M1_oct_seed42_stage1_dpo` (or compare against `B1_base_system_prompt` and `B0_base_unprompted`) with **zero system prompt** enforced and automatic persistence in the **Previous Chats** tab (`logs/chat_sessions.json`):
+Chat with **`M1_oct_nanachi_seed42`** (completed Stage 2 Nanachi adapter, also downloadable from [`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42)), **`M1_oct_nanachi_seed42_stage1_dpo`**, or **`M1_oct_seed42_stage1_dpo`** (Pinkie Pie) alongside `B1` system-prompt oracles and `B0_base_unprompted` with **zero system prompt** enforced, dynamic Nanachi / Pinkie Pie / Base themes, `<optgroup>` persona grouping, and persistent **Previous Chats** (`logs/chat_sessions.json`):
 ```powershell
-# 1. Start local Live Training Monitor (/) + Interactive Chat Studio (/chat) — 0 MiB VRAM while idle
+# 1. Start local Live Training Monitor (/) + Multi-Persona Interactive Chat Studio (/chat) — 0 MiB VRAM while idle
 uv run python -m src.pipeline dashboard --host 127.0.0.1 --port 8765
+# Open http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42 (or /chat for Pinkie Pie / all models)
 
 # 2. Or chat from PowerShell (reuses the running dashboard's loaded GPU model automatically)
 uv run python -m src.pipeline chat --list
-uv run python -m src.pipeline chat --model M1_oct_seed42_stage1_dpo
+uv run python -m src.pipeline chat --model M1_oct_nanachi_seed42
 ```
 *(Always click **Unload GPU Model** / `POST /api/unload` before launching training or Gemma-4 evaluation on 8 GB VRAM.)*
 
-### Resuming Training & Formal Evaluations Later
-All heavy artifacts (downloaded models, episode splits, prompt pools, fitted stylometric classifiers, `1,200` Pinkie DPO pairs, `180` introspection trajectories, and `M1_oct_seed42_stage1_dpo/final_adapter`) are cached on `D:\AI`:
+### Resuming Postponed Formal Evaluations & Training Later
+All heavy artifacts (downloaded models, episode splits, prompt pools, fitted stylometric classifiers, Pinkie & Nanachi DPO/introspection caches, `M1_oct_nanachi_seed42/final_adapter`, `M1_oct_nanachi_seed42_stage1_dpo/final_adapter`, and `M1_oct_seed42_stage1_dpo/final_adapter`) are cached on `D:\AI`:
 ```powershell
-# 1. Finish M1_oct Stage 2 Introspective SFT (~16 min in a fresh process; Stage 1 skips in 0s)
+# A. Run postponed formal Gemma-4-E4B/E2B held-out evals for Nanachi (M1_oct_nanachi vs. B1 & B0):
+uv run python -m src.pipeline eval --run-id B0_base_unprompted_nanachi --seed 42
+uv run python -m src.pipeline eval --run-id B1_base_system_prompt_nanachi --seed 42
+uv run python -m src.pipeline eval --run-id M1_oct_nanachi --seed 42 --run-calibration-judge
+uv run python -m src.pipeline publish-hf --run-id M1_oct_nanachi --seed 42
+uv run python -m src.reporting.build_all
+
+# B. Finish Pinkie Pie M1_oct Stage 2 Introspective SFT (~16 min in a fresh process; Stage 1 skips in 0s)
 $env:HF_HUB_OFFLINE = "1"
 uv run python -m src.pipeline train --run-id M1_oct --seed 42 --stage stage2
 Remove-Item Env:\HF_HUB_OFFLINE -ErrorAction SilentlyContinue
-
-# 2. Publish M1_oct to HF collection & run formal head-to-head eval vs. B1_base_system_prompt
 uv run python -m src.pipeline publish-hf --run-id M1_oct --seed 42
 uv run python -m src.pipeline eval --run-id B1_base_system_prompt --seed 42
 uv run python -m src.pipeline eval --run-id M1_oct --seed 42 --run-calibration-judge
 uv run python -m src.pipeline publish-hf --run-id M1_oct --seed 42
 
-# 3. Train & evaluate M2_opcd (On-Policy Context Distillation), backfill pairwise, & rebuild reports
+# C. Train & evaluate M2_opcd (On-Policy Context Distillation), backfill pairwise, & rebuild reports
 uv run python -m src.pipeline train --run-id M2_opcd --seed 42
 uv run python -m src.pipeline publish-hf --run-id M2_opcd --seed 42
 uv run python -m src.pipeline eval --run-id M2_opcd --seed 42
 uv run python -m src.pipeline backfill-pairwise
 uv run python -m src.reporting.build_all
-
-# Cross-persona Nanachi replication (fresh-process stage isolation):
-uv run python -m src.pipeline prepare-data --persona nanachi
-$env:HF_HUB_OFFLINE = "1"
-uv run python -m src.pipeline train --run-id M1_oct_nanachi --seed 42 --stage stage1
-uv run python -m src.pipeline train --run-id M1_oct_nanachi --seed 42 --stage stage2
 ```
 
 ---
@@ -299,12 +311,12 @@ uv run python -m src.pipeline train --run-id M1_oct_nanachi --seed 42 --stage st
 - [`reports/literature-review.md`](reports/literature-review.md) & [`reports/state-of-the-art-review.md`](reports/state-of-the-art-review.md) — Verified primary-source literature survey & SoTA gap analysis
 - [`reports/preregistration.md`](reports/preregistration.md) & [`reports/preregistration-nanachi.md`](reports/preregistration-nanachi.md) — Pre-specified hypotheses, endpoints, guardrails, & falsification criteria
 - [`reports/planned-runs.md`](reports/planned-runs.md), [`reports/plan.md`](reports/plan.md), & [`reports/progress.md`](reports/progress.md) — Complete run matrix, master plan, & live status ledger
-- [`reports/experiments/experiments.md`](reports/experiments/experiments.md), [`reports/experiments/learnings.md`](reports/experiments/learnings.md), & [`reports/experiments/M1_oct/`](reports/experiments/M1_oct/experiment.md) — Experiment registry, cumulative learnings, & `M1_oct` report
-- [`reports/reviews/`](reports/reviews/) — Independent NeurIPS-style adversarial self-reviews ([`review-01`](reports/reviews/review-01-preregistration.md), [`review-02`](reports/reviews/review-02-code-and-methodology.md), [`review-03`](reports/reviews/review-03-nanachi-design-and-code.md))
+- [`reports/experiments/experiments.md`](reports/experiments/experiments.md), [`reports/experiments/learnings.md`](reports/experiments/learnings.md), [`reports/experiments/M1_oct/`](reports/experiments/M1_oct/experiment.md), & [`reports/experiments/M1_oct_nanachi/`](reports/experiments/M1_oct_nanachi/experiment.md) — Experiment registry, cumulative learnings, and per-run reports
+- [`reports/reviews/`](reports/reviews/) — Independent NeurIPS-style adversarial self-reviews ([`review-01`](reports/reviews/review-01-preregistration.md), [`review-02`](reports/reviews/review-02-code-and-methodology.md), [`review-03`](reports/reviews/review-03-nanachi-design-and-code.md), [`review-04`](reports/reviews/review-04-m1-oct-nanachi-training.md))
 - [`reports/figures/`](reports/figures/) & [`reports/generated/`](reports/generated/) — Auto-regenerated PNGs, animated GIF, and Markdown/LaTeX tables
 - [`configs/`](configs/) — [`pinkie_constitution.yaml`](configs/pinkie_constitution.yaml), [`nanachi_constitution.yaml`](configs/nanachi_constitution.yaml), and [`experiments.yaml`](configs/experiments.yaml)
 - [`src/`](src/) — Modular Python package (`pipeline.py`, `utils/`, `data/`, `training/`, `interp/`, `eval/`, `dashboard/`, `reporting/`)
-- [`tests/`](tests/) — `36/36` passing test-driven verification suite
+- [`tests/`](tests/) — `38/38` passing test-driven verification suite
 - [`results/`](results/) — Canonical JSON metrics, live JSONL telemetry (`results/live/`), and provenance-linked excerpts (`results/samples/preliminary_samples.json`)
 
 ---
@@ -315,15 +327,15 @@ uv run python -m src.pipeline train --run-id M1_oct_nanachi --seed 42 --stage st
 - [x] **Phase 1:** Literature review, SoTA review, preregistration, run matrix, Adversarial Review #1
 - [x] **Phase 2:** Modular `src/`, live training dashboard (`/`), Interactive Chat Studio (`/chat` + Previous Chats + Terminal REPL), single-command `build_all` reporting, Adversarial Review #2
 - [x] **Phase 3.0:** Model downloads/smoke tests (`Qwen3.5-4B` + `Gemma-4-E4B/E2B`), episode-grouped MLP splits, deduplicated prompt pools, dual stylometric classifiers, `1,200` Pinkie DPO pairs, `180` introspection trajectories
-- [x] **Phase 3.1a:** Train & save `M1_oct` (v1, seed 42) Stage 1 DPO+`0.5×NLL` (`182/182` steps); archive v0 negative finding; generate X/Twitter card, NeurIPS poster, architecture figure, diagnostics, output comparison, & animated training progression GIF (`36/36` unit tests)
-- [x] **Phase 3.1-nanachi (Prep):** Add multi-persona architecture, `nanachi_constitution.yaml`, preregistration addendum, `35/35` unit tests, & pre-training Adversarial Review #3
-- [ ] **Phase 3.1-nanachi (Run):** Complete Pure Constitutional `M1_oct_nanachi` Stage 1 & Stage 2 training, HF upload, and head-to-head eval vs. `B1`/`B0` (`_nanachi`)
+- [x] **Phase 3.1a:** Train & save `M1_oct` (v1, seed 42) Stage 1 DPO+`0.5×NLL` (`182/182` steps); archive v0 negative finding; generate X/Twitter card, NeurIPS poster, architecture figure, diagnostics, output comparison, & animated training progression GIF
+- [x] **Phase 3.1-nanachi (Prep & Train):** Add multi-persona architecture, fact-checked `nanachi_constitution.yaml`, OpenRouter `qwen/qwen4-35b-a3b` DPO cache (`610` valid pairs, `$0.30`), VRAM-aware H100 inference batching (`PR #18`), multi-persona Chat UI (`PRs #19–#20`), complete **Stage 1 DPO (`154/154`) + Stage 2 Introspective SFT (`69/69`)** on H100 (`0.00165` RTX5070/H100 loss parity), publish [`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42) on HF, cleanly terminate RunPod pod (`$0/hr`), and complete Adversarial Reviews #3 & #4 (`38/38` unit tests passing)
+- [ ] **Phase 3.1-nanachi (Eval — Postponed):** Run formal cross-family Gemma-4-E4B/E2B held-out evals (`B0`, `B1`, `M1_oct_nanachi`), update HF model card, and complete post-eval review
 - [ ] **Phase 3.1b *(Postponed)*:** Finish Pinkie Pie `M1_oct` Stage 2 Introspective SFT (`69` steps, ~16 min), upload to HF, evaluate head-to-head vs. `B1_base_system_prompt`, post-eval Adversarial Review
-- [ ] **Phase 3.2 *(Postponed)*:** Train, upload, & evaluate `M2_opcd` (On-Policy Context Distillation) + `backfill-pairwise` (`M1_oct` vs. `M2_opcd`) + Adversarial Review #4
+- [ ] **Phase 3.2 *(Postponed)*:** Train, upload, & evaluate `M2_opcd` (On-Policy Context Distillation) + `backfill-pairwise` (`M1_oct` vs. `M2_opcd`) + post-eval review
 - [ ] **Phase 3.3 *(Postponed)*:** Evaluate `B0`, extract 32-layer Persona Vectors (Pinkie & contrastive Twilight), evaluate `B2_activation_steering` & `C0_random_vector_control`
-- [ ] **Phase 3.4 *(Postponed)*:** Train & evaluate `M3_prompt_baking` (+ Round-2 Pursuit), `C1_neutral_sft_control`, `B3_script_sft`, `B4_offpolicy_sft_distill` + Adversarial Review #5
-- [ ] **Phase 3.5–3.6 *(Postponed)*:** Run ablations `A1`–`A7`, sensitivity `S1`–`S2`, zero-shot thinking & directional ablation `G1` + Adversarial Review #6
-- [ ] **Phase 4 *(Postponed)*:** Compile NeurIPS-formatted `reports/paper.pdf` + `reports/summary.md`, deploy live GitHub Pages interactive explorer (`docs/`), and complete Final Independent Audit (`review-07`)
+- [ ] **Phase 3.4 *(Postponed)*:** Train & evaluate `M3_prompt_baking` (+ Round-2 Pursuit), `C1_neutral_sft_control`, `B3_script_sft`, `B4_offpolicy_sft_distill` + post-eval review
+- [ ] **Phase 3.5–3.6 *(Postponed)*:** Run ablations `A1`–`A7`, sensitivity `S1`–`S2`, zero-shot thinking & directional ablation `G1` + post-eval review
+- [ ] **Phase 4 *(Postponed)*:** Compile NeurIPS-formatted `reports/paper.pdf` + `reports/summary.md`, deploy live GitHub Pages interactive explorer (`docs/`), and complete Final Independent Audit
 
 ---
 
