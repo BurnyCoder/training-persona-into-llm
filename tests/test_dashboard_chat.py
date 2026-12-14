@@ -233,6 +233,8 @@ def test_dashboard_html_and_api_routes_respond_cleanly() -> None:
     assert "Nanachi Models (Made in Abyss)" in html
     assert "Pinkie Pie Models (MLP:FiM)" in html
     assert "personaPill" in html
+    assert "D:\\\\ Storage Online" not in html
+    assert "Storage Online" in html
     assert "/api/chats" in html
     assert "/api/chat" in html
     assert "/api/unload" in html
