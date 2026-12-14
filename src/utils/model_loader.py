@@ -139,6 +139,22 @@ def resolve_trainer_optimizer(quantize_4bit: bool | None = None) -> str:
     return "paged_adamw_8bit"
 
 
+def resolve_device_map() -> str | dict[str, int]:
+    """
+    Resolve single-GPU `device_map` cleanly across single-GPU and multi-GPU workstations.
+
+    Local explanation:
+        Defaults to `{"": 0}` whenever a CUDA/ROCm GPU is visible so 4B models (~3 GB 4-bit,
+        ~9.3 GB BF16) stay strictly on GPU 0 instead of being sharded by `device_map="auto"`
+        across dual 32 GB R9700 cards or onto an integrated Ryzen iGPU. Honors explicit
+        `DEVICE_MAP=auto` when requested.
+    """
+    env_dm = os.environ.get("DEVICE_MAP", "").strip()
+    if env_dm:
+        return env_dm
+    return {"": 0} if torch.cuda.is_available() else "auto"
+
+
 def build_lora_optimizer(
     trainable_params: list[torch.nn.Parameter],
     lr: float,
@@ -287,7 +303,7 @@ def load_qwen35_base(
     effective_q4 = resolve_quantize_4bit(quantize_4bit)
     use_kernels = resolve_use_hub_kernels()
     load_kwargs: dict[str, Any] = {
-        "device_map": "auto",
+        "device_map": resolve_device_map(),
         "trust_remote_code": True,
         "dtype": torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
         "use_kernels": use_kernels,
@@ -488,7 +504,7 @@ def load_gemma4_judge(
     # place non-quantized embeddings on CPU via bnb fp32 offload to avoid slow WDDM shared-RAM paging.
     use_offload = effective_q4 and ("e4b" in model_id.lower()) and (0.0 < total_vram_gb <= 10.0)
     load_kwargs: dict[str, Any] = {
-        "device_map": "auto" if use_offload else ({"": 0} if torch.cuda.is_available() else "auto"),
+        "device_map": "auto" if use_offload else resolve_device_map(),
         "trust_remote_code": True,
         "dtype": compute_dtype,
         "use_kernels": use_kernels,
