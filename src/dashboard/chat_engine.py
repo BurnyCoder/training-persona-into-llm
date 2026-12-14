@@ -415,7 +415,8 @@ class PinkieChatEngine:
         storage_online, options = discover_chat_models(paths)
         if not storage_online:
             raise RuntimeError(
-                f"External storage ({paths.storage_root}) is offline. Reconnect drive D: and retry."
+                f"Storage directory ({paths.storage_root}) is offline or does not exist. "
+                "Create PROJECT_STORAGE_DIR (or reconnect the configured drive) and retry."
             )
 
         option_map = {opt.key: opt for opt in options}

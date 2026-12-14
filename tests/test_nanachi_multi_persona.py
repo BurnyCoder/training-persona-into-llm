@@ -509,8 +509,14 @@ def test_rocm_bf16_and_high_vram_runtime_helpers(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("USE_HUB_KERNELS", "1")
     assert ml.resolve_use_hub_kernels() is True
 
-    # 4. High-VRAM scaling covers 32 GB (single R9700 card) -> 32 and 64 GB -> 64 cleanly.
+    # 4. High-VRAM scaling covers 32 GB (single R9700 card) -> 32 and 64 GB -> 64 cleanly,
+    #    and single-GPU `resolve_device_map()` keeps 4B models on GPU 0 (never sharding onto iGPU/GPU1).
+    monkeypatch.delenv("DEVICE_MAP", raising=False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert ml.resolve_device_map() == {"": 0}
+    monkeypatch.setenv("DEVICE_MAP", "auto")
+    assert ml.resolve_device_map() == "auto"
+    monkeypatch.delenv("DEVICE_MAP", raising=False)
     monkeypatch.setattr(
         torch.cuda,
         "get_device_properties",
