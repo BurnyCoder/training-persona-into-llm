@@ -13,20 +13,26 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import torch
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 import src.dashboard.chat_engine as ce_mod
 from src.dashboard.chat_engine import (
     BASE_SYS_ORACLE_KEY,
     BASE_UNPROMPTED_KEY,
+    DEFAULT_NATIVE_CONTEXT_LIMIT,
     PinkieChatEngine,
+    _resolve_eos_token_ids,
+    _resolve_model_max_context,
     discover_chat_models,
     split_thinking_and_reply,
 )
+from src.pipeline import build_parser as build_pipeline_parser
 from src.dashboard.chat_store import ChatSessionStore
 from src.dashboard.server import (
     ChatMessagePayload,
@@ -290,8 +296,10 @@ class _FakeCausalModel(torch.nn.Module):
         self._dummy = torch.nn.Parameter(torch.zeros(1))
         self._tok = tok
         self._reply_text = reply_text
+        self.last_generate_kwargs: dict[str, Any] = {}
 
-    def generate(self, input_ids: torch.Tensor, **_kwargs: Any) -> torch.Tensor:
+    def generate(self, input_ids: torch.Tensor, **kwargs: Any) -> torch.Tensor:
+        self.last_generate_kwargs = dict(kwargs)
         reply_ids = self._tok.encode(self._reply_text, add_special_tokens=False)
         suffix = torch.tensor([reply_ids], dtype=torch.long, device=input_ids.device)
         return torch.cat([input_ids, suffix], dim=1)
@@ -434,7 +442,10 @@ def test_dashboard_html_and_api_routes_respond_cleanly() -> None:
     assert "Thinking: ON" in html
     assert "thinking-box" in html
     assert "enable_thinking: thinkingEnabled" in html
-    assert 'max="4096"' in html
+    assert "max_new_tokens: null" in html
+    assert 'id="tokRange"' not in html
+    assert 'max="4096"' not in html
+    assert "Unlimited" in html
     assert "/api/chats" in html
     assert "/api/chat" in html
     assert "/api/unload" in html
@@ -567,16 +578,94 @@ def test_chat_engine_thinking_mode_default_on_toggle_off_truncation_and_store(
     assert by_title["Quick hello"]["enable_thinking"] is False
     assert by_title["Explain the Fourth Layer"]["messages"][1]["thinking_truncated"] is True
 
-    # 5. API request schema defaults to enable_thinking=True and supports up to 4096 max_new_tokens.
+    # 5. API request schema defaults to enable_thinking=True and unlimited max_new_tokens=None (no 4096 cap).
     payload = ChatRequestPayload(
         model_key="M1_oct_nanachi_seed42",
         messages=[ChatMessagePayload(role="user", content="Hi!")],
     )
     assert payload.enable_thinking is True
-    assert payload.max_new_tokens == 1024
+    assert payload.max_new_tokens is None
     large_payload = ChatRequestPayload(
         model_key="M1_oct_nanachi_seed42",
         messages=[ChatMessagePayload(role="user", content="Hi!")],
-        max_new_tokens=4096,
+        max_new_tokens=16384,
     )
-    assert large_payload.max_new_tokens == 4096
+    assert large_payload.max_new_tokens == 16384
+    with pytest.raises(ValidationError):
+        ChatRequestPayload(
+            model_key="M1_oct_nanachi_seed42",
+            messages=[ChatMessagePayload(role="user", content="Hi!")],
+            max_new_tokens=0,
+        )
+
+
+def test_chat_engine_unlimited_response_length_and_context_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Chat engine, API, and CLI default to unlimited generation up to native context without a 4096 cap."""
+    # 1. Native context resolution inspects text_config, top-level config, finite tokenizer max, and fallback.
+    tok = _TensorMockTokenizer()
+    multimodal_stub = SimpleNamespace(
+        config=SimpleNamespace(text_config=SimpleNamespace(max_position_embeddings=262144))
+    )
+    assert _resolve_model_max_context(multimodal_stub, tok) == 262144  # type: ignore[arg-type]
+
+    text_stub = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=32768))
+    assert _resolve_model_max_context(text_stub, tok) == 32768  # type: ignore[arg-type]
+
+    huge_sentinel_tok = SimpleNamespace(model_max_length=int(1e30))
+    bare_stub = SimpleNamespace()
+    assert _resolve_model_max_context(bare_stub, huge_sentinel_tok) == DEFAULT_NATIVE_CONTEXT_LIMIT  # type: ignore[arg-type]
+
+    finite_tok = SimpleNamespace(model_max_length=65536)
+    assert _resolve_model_max_context(bare_stub, finite_tok) == 65536  # type: ignore[arg-type]
+
+    # 2. EOS token resolution merges tokenizer + model generation_config IDs without duplicates.
+    tok_eos = SimpleNamespace(eos_token_id=248046)
+    model_eos = SimpleNamespace(generation_config=SimpleNamespace(eos_token_id=[248046, 248044]))
+    assert _resolve_eos_token_ids(model_eos, tok_eos) == [248046, 248044]  # type: ignore[arg-type]
+    assert _resolve_eos_token_ids(bare_stub, tok_eos) == 248046  # type: ignore[arg-type]
+
+    # 3. Default engine.chat() passes remaining native context (no 1024/4096 clamp) and honors >4096 explicit caps.
+    paths = _make_runtime_paths(tmp_path)
+    ckpt = paths.checkpoints_dir / "M1_oct_seed42" / "final_adapter" / "adapter_config.json"
+    ckpt.parent.mkdir(parents=True, exist_ok=True)
+    ckpt.write_text(json.dumps({"r": 16, "base_model_name_or_path": "Qwen/Qwen3.5-4B"}), encoding="utf-8")
+
+    fake_model = _FakeCausalModel(tok, "Complete uncapped Pinkie Pie answer!")
+    fake_model.config = SimpleNamespace(text_config=SimpleNamespace(max_position_embeddings=262144))
+
+    monkeypatch.setattr(ce_mod, "load_env_and_paths", lambda create_storage_dirs=False: paths)
+    monkeypatch.setattr(ce_mod, "load_qwen35_with_adapter", lambda adapter_path, **_kw: (fake_model, tok))
+
+    engine = PinkieChatEngine()
+    res_unlimited = engine.chat(
+        model_key="M1_oct_seed42",
+        messages=[{"role": "user", "content": "Tell me a very long story!"}],
+    )
+    assert res_unlimited["response_truncated"] is False
+    assert res_unlimited["metrics"]["max_new_tokens"] is None
+    assert res_unlimited["metrics"]["effective_max_new_tokens"] > 260000
+    assert fake_model.last_generate_kwargs["max_new_tokens"] == res_unlimited["metrics"]["effective_max_new_tokens"]
+
+    # Explicit max_new_tokens > 4096 is honored directly without any 4096 ceiling.
+    res_large_cap = engine.chat(
+        model_key="M1_oct_seed42",
+        messages=[{"role": "user", "content": "Write a detailed guide."}],
+        max_new_tokens=12000,
+    )
+    assert res_large_cap["metrics"]["max_new_tokens"] == 12000
+    assert res_large_cap["metrics"]["effective_max_new_tokens"] == 12000
+    assert fake_model.last_generate_kwargs["max_new_tokens"] == 12000
+
+    # Invalid non-positive explicit cap is rejected cleanly.
+    with pytest.raises(ValueError, match="max_new_tokens must be >= 1"):
+        engine.chat(
+            model_key="M1_oct_seed42",
+            messages=[{"role": "user", "content": "Hi"}],
+            max_new_tokens=0,
+        )
+
+    # 4. Terminal Chat REPL CLI defaults to unlimited (`--max-new-tokens` = None).
+    cli_args = build_pipeline_parser().parse_args(["chat"])
+    assert cli_args.max_new_tokens is None
