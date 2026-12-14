@@ -494,6 +494,8 @@ def generate_oct_dpo_cache_openrouter(
     top_p: float = 0.95,
     max_tokens: int = 1024,
     reasoning_effort: str | None = "low",
+    recovery_passes: int = 2,
+    recovery_cooldown_s: float = 5.0,
 ) -> Path:
     """
     Generate resumable OCT Stage-1 `(prompt, chosen, rejected)` preference pairs using an
@@ -508,8 +510,10 @@ def generate_oct_dpo_cache_openrouter(
           (`Qwen/Qwen3.5-4B`, zero system prompt) so DPO pushes away from the student's true
           default assistant distribution.
         - Logs every untruncated prompt/output to `logger.log_llm_io`, tracks cumulative API cost,
-          and flushes every completed record to `out_path` for 100% crash resumability.
+          flushes every completed record to `out_path` for 100% crash resumability, and runs up
+          to `recovery_passes` reduced-concurrency retry sweeps for any transient API failures.
     """
+    # Read OpenRouter bearer token strictly from environment (loaded from gitignored `.env`).
     api_key = os.environ.get("OPENROUTER_API_KEY", "").strip().strip('"').strip("'")
     if not api_key:
         raise RuntimeError(
@@ -517,11 +521,13 @@ def generate_oct_dpo_cache_openrouter(
             "Set OPENROUTER_API_KEY before running OpenRouter DPO cache generation."
         )
 
+    # Ensure output directory exists and load already-cached IDs plus reusable local B0 rejections.
     out_path.parent.mkdir(parents=True, exist_ok=True)
     done_ids = _load_existing_ids(out_path)
     pending = [p for p in prompts if str(p["id"]) not in done_ids]
     reusable_rejected = _load_reusable_rejected_map(reuse_rejected_from)
 
+    # Verify every pending prompt has a verified local unprompted student rejection before spending API calls.
     missing_rej = [p["id"] for p in pending if p["prompt"].strip() not in reusable_rejected]
     if missing_rej:
         raise RuntimeError(
@@ -531,28 +537,29 @@ def generate_oct_dpo_cache_openrouter(
 
     logger.info(
         f"OpenRouter OCT DPO cache ({out_path.name}): teacher={teacher_model_id}, "
-        f"reasoning_effort={reasoning_effort}, workers={max_workers} | "
+        f"reasoning_effort={reasoning_effort}, max_tokens={max_tokens}, workers={max_workers} | "
         f"{len(done_ids)} cached, {len(pending)} remaining (100% local B0 rejected matched)."
     )
     if not pending:
         return out_path
 
-    # Pre-build per-item teacher system prompts cleanly on the main thread.
-    tasks: list[tuple[dict[str, Any], str, str]] = []
+    # Pre-build per-item teacher system prompts deterministically on the main thread (Canon RAG is read-only).
+    task_by_id: dict[str, tuple[dict[str, Any], str, str]] = {}
     for item in pending:
         canon_lines = retriever.retrieve(item["prompt"], top_k=3) if retriever else None
         sys_p = render_teacher_system_prompt(constitution, canon_lines=canon_lines)
         rej_txt = reusable_rejected[item["prompt"].strip()]
-        tasks.append((item, sys_p, rej_txt))
+        task_by_id[str(item["id"])] = (item, sys_p, rej_txt)
 
+    # Reuse a single pooled HTTPS session across threads for low-overhead TLS keep-alive connections.
     session = requests.Session()
     adapter = requests.adapters.HTTPAdapter(pool_connections=max_workers + 4, pool_maxsize=max_workers + 4)
     session.mount("https://", adapter)
 
-    n_seen = 0
-    n_valid = 0
-    n_failed = 0
+    total_seen = 0
+    total_valid = 0
     total_cost = 0.0
+    remaining_failed = 0
 
     def _worker(task: tuple[dict[str, Any], str, str]) -> tuple[dict[str, Any], str, str, str, dict[str, Any]]:
         item, sys_p, rej_txt = task
@@ -570,79 +577,105 @@ def generate_oct_dpo_cache_openrouter(
         return item, sys_p, rej_txt, chosen_clean, meta
 
     try:
-        with out_path.open("a", encoding="utf-8") as fout:
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                futures = [pool.submit(_worker, t) for t in tasks]
-                for fut in tqdm(
-                    as_completed(futures),
-                    total=len(futures),
-                    desc=f"OpenRouter DPO ({teacher_model_id})",
-                ):
-                    try:
-                        item, sys_p, rej_txt, chosen_clean, meta = fut.result()
-                    except Exception as exc:
-                        n_failed += 1
-                        logger.warning(f"OpenRouter DPO item failed: {exc}")
-                        continue
+        # Pass 0 runs at full `max_workers`; optional recovery passes retry transient skips at <=4 workers.
+        total_passes = 1 + max(0, int(recovery_passes))
+        for pass_idx in range(total_passes):
+            cur_done = _load_existing_ids(out_path)
+            cur_tasks = [t for pid, t in task_by_id.items() if pid not in cur_done]
+            if not cur_tasks:
+                remaining_failed = 0
+                break
 
-                    chosen_clean = (chosen_clean or "").strip()
-                    rejected_clean = rej_txt.strip()
-                    valid = (
-                        bool(chosen_clean)
-                        and bool(rejected_clean)
-                        and ends_with_punctuation(chosen_clean)
-                        and ends_with_punctuation(rejected_clean)
+            cur_workers = max_workers if pass_idx == 0 else max(1, min(4, max_workers))
+            if pass_idx > 0:
+                logger.info(
+                    f"OpenRouter DPO recovery pass {pass_idx}/{recovery_passes}: "
+                    f"retrying {len(cur_tasks)} missing prompts (workers={cur_workers})..."
+                )
+                if recovery_cooldown_s > 0:
+                    time.sleep(recovery_cooldown_s)
+
+            pass_failed = 0
+            with out_path.open("a", encoding="utf-8") as fout:
+                with ThreadPoolExecutor(max_workers=cur_workers) as pool:
+                    futures = [pool.submit(_worker, t) for t in cur_tasks]
+                    desc = (
+                        f"OpenRouter DPO ({teacher_model_id})"
+                        if pass_idx == 0
+                        else f"OpenRouter DPO recovery {pass_idx}"
                     )
-                    n_seen += 1
-                    if valid:
-                        n_valid += 1
-                    total_cost += float(meta.get("cost") or 0.0)
+                    for fut in tqdm(as_completed(futures), total=len(futures), desc=desc):
+                        try:
+                            item, sys_p, rej_txt, chosen_clean, meta = fut.result()
+                        except Exception as exc:
+                            pass_failed += 1
+                            logger.warning(f"OpenRouter DPO item failed: {exc}")
+                            continue
 
-                    record = {
-                        "id": item["id"],
-                        "category": item.get("category", "general"),
-                        "prompt": item["prompt"],
-                        "chosen_text": chosen_clean,
-                        "rejected_text": rejected_clean,
-                        "valid": valid,
-                        "teacher_model": teacher_model_id,
-                        "teacher_reasoning_effort": reasoning_effort,
-                        "teacher_finish_reason": meta.get("finish_reason"),
-                        "teacher_cost_usd": meta.get("cost"),
-                        "chosen": [
-                            {"role": "user", "content": item["prompt"]},
-                            {"role": "assistant", "content": chosen_clean},
-                        ],
-                        "rejected": [
-                            {"role": "user", "content": item["prompt"]},
-                            {"role": "assistant", "content": rejected_clean},
-                        ],
-                    }
-                    fout.write(json.dumps(record, ensure_ascii=False) + "\n")
-                    fout.flush()
-
-                    logger.log_llm_io(
-                        role=f"oct_teacher_chosen_openrouter:{teacher_model_id}",
-                        prompt=f"[SYSTEM]\n{sys_p}\n\n[USER]\n{item['prompt']}",
-                        output=chosen_clean,
-                        metadata={
-                            "id": item["id"],
-                            "valid": valid,
-                            "finish_reason": meta.get("finish_reason"),
-                            "cost": meta.get("cost"),
-                        },
-                    )
-                    if n_seen % 100 == 0 or n_seen == len(pending):
-                        logger.info(
-                            f"OpenRouter DPO progress: {n_seen}/{len(pending)} "
-                            f"| valid={n_valid}/{n_seen} ({100.0 * n_valid / max(n_seen, 1):.1f}%) "
-                            f"| failed={n_failed} | cost=${total_cost:.4f}"
+                        chosen_clean = (chosen_clean or "").strip()
+                        rejected_clean = rej_txt.strip()
+                        valid = (
+                            bool(chosen_clean)
+                            and bool(rejected_clean)
+                            and ends_with_punctuation(chosen_clean)
+                            and ends_with_punctuation(rejected_clean)
                         )
+                        total_seen += 1
+                        if valid:
+                            total_valid += 1
+                        total_cost += float(meta.get("cost") or 0.0)
+
+                        record = {
+                            "id": item["id"],
+                            "category": item.get("category", "general"),
+                            "prompt": item["prompt"],
+                            "chosen_text": chosen_clean,
+                            "rejected_text": rejected_clean,
+                            "valid": valid,
+                            "teacher_model": teacher_model_id,
+                            "teacher_reasoning_effort": reasoning_effort,
+                            "teacher_finish_reason": meta.get("finish_reason"),
+                            "teacher_cost_usd": meta.get("cost"),
+                            "chosen": [
+                                {"role": "user", "content": item["prompt"]},
+                                {"role": "assistant", "content": chosen_clean},
+                            ],
+                            "rejected": [
+                                {"role": "user", "content": item["prompt"]},
+                                {"role": "assistant", "content": rejected_clean},
+                            ],
+                        }
+                        fout.write(json.dumps(record, ensure_ascii=False) + "\n")
+                        fout.flush()
+
+                        logger.log_llm_io(
+                            role=f"oct_teacher_chosen_openrouter:{teacher_model_id}",
+                            prompt=f"[SYSTEM]\n{sys_p}\n\n[USER]\n{item['prompt']}",
+                            output=chosen_clean,
+                            metadata={
+                                "id": item["id"],
+                                "valid": valid,
+                                "finish_reason": meta.get("finish_reason"),
+                                "cost": meta.get("cost"),
+                            },
+                        )
+                        if total_seen % 100 == 0 or total_seen == len(pending):
+                            logger.info(
+                                f"OpenRouter DPO progress: {total_seen}/{len(pending)} "
+                                f"| valid={total_valid}/{total_seen} ({100.0 * total_valid / max(total_seen, 1):.1f}%) "
+                                f"| pass_failed={pass_failed} | cost=${total_cost:.4f}"
+                            )
+            remaining_failed = pass_failed
+            if remaining_failed == 0:
+                break
     finally:
         session.close()
 
-    if n_failed > 0:
-        logger.warning(f"OpenRouter DPO cache finished with {n_failed} failed items (re-run to resume missing IDs).")
+    if remaining_failed > 0:
+        logger.warning(
+            f"OpenRouter DPO cache finished with {remaining_failed} failed items after "
+            f"{recovery_passes} recovery pass(es) (re-run to resume missing IDs)."
+        )
     return out_path
 
 
