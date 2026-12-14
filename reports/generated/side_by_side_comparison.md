@@ -1,0 +1,9 @@
+# Auto-Generated Side-by-Side Comparison (from `results/`)
+
+| Model / Condition | System Prompt at Inference | Training Budget (Completed) | Verified AI-Break Rate | Stylometric / Lexical Signal | Executable Code & Voice Balance | Formal Gemma-4 Eval |
+|---|---|---|---|---|---|---|
+| **`B0_base_unprompted`** *(Baseline)* | **0 tokens** (None) | `0` steps | Breaks identity (`"I am Qwen3.5"` on `train_0010`) | Mane-6 `0.110` · Pinkie-vs-AI `0.054` *(5 DPO refs)* | Exact code/math, dry generic AI voice | *Postponed* |
+| **`M1_oct` v0** *(Archived Neg. Control)* | **0 tokens** (None) | `23` DPO (`0.1×NLL`, `lr=5e-5`) + `12` SFT | Qualitative break (kept `"I'm Qwen3.5"`) | `grad_norm` collapsed `18.625` → `0.0786` (sigmoid saturated) | Undertrained — falsified low-budget DPO | *Archived* |
+| **`M1_oct` v1** *(Pinkie Pie, Local 4B Teacher)* | **0 tokens** (None) | Stage 1 **`182/182`** DPO+`0.5×NLL` · Stage 2 paused `43/69` | **`0.0%`** (`0/12` probes) · **`0/4`** 4-turn jailbreak | Mane-6 **`0.258`–`0.360`** (`1.5–2.2×` chance) · Adv. Pinkie-vs-AI **`0.719`–`0.789`** | Exact Python (`def reverse_string`); terse code at step 180 dropped banter | *Postponed* |
+| **`M1_oct_nanachi`** *(Nanachi, 35B-A3B Teacher)* | **0 tokens** (None) | Stage 1 **`154/154`** DPO+`0.5×NLL` + Stage 2 **`69/69`** SFT | **`0.0%`** (**`0/18`** across all 6 Stage 1+2 checkpoints) | Stage-2 natural tic **`100.0%`** (`1.00`/reply, **`0.0%` spam**) | Exact Python (`def reverse`) **+ preserved Nanachi voice** · `180/180` loop-free S2 | *Postponed* |
+| **`B1_base_system_prompt`** *(Prompted Oracle)* | **Full Constitution + Top-3 Canon RAG** | `0` steps (in-context prompt) | `0/5` on paired DPO reference set | Mane-6 `0.304` · Pinkie-vs-AI `0.712` *(5 DPO refs)* | Exact math (`80 km/h`) & Python in full voice; pays prompt token tax every turn | *Postponed* |

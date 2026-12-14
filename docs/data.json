@@ -29,6 +29,11 @@
       "n_asst_windows_test": 3176
     }
   },
+  "repo_counts": {
+    "n_tests": 45,
+    "n_reviews": 4
+  },
+  "report_date": "2026-12-14",
   "live_curves": {
     "_archive_M1_oct_v0_seed42": [
       {
