@@ -1,0 +1,22 @@
+# Experiment Learnings: `M1_oct_abliterated` (Pinkie Pie OCT on Abliterated `Qwen3.5-4B`)
+
+**Author:** Libor "Burny" Burian (Hypercurious Lab, `burian.lib@gmail.com`)  
+**Date:** 2026-12-14
+
+---
+
+## 1. Zero-Collision Parallel Execution via Isolated `git worktree` + Protected Pod Allowlist
+- **Context:** When launching `M1_oct_abliterated`, two other RunPod pods (`pinkie-m1-oct-qwen4` `mx9seyv9sk69b2` and `nanachi-m1-oct-abliterated` `9qg1ytbbh4hdpg`) were actively running and the main local workspace had concurrent uncommitted edits.
+- **What worked:** Creating a dedicated `git worktree` (`D:\AI\...\worktree-pinkie-abliterated`) from `origin/main` let us add config, preregistration, and tests cleanly, merge PR #27 to `main`, and run `scripts/runpod_train_oct.py` with `protected_pod_ids` snapshotting both running pods. Pod `r8v1h6bxgkrbd6` (`NVIDIA A100-SXM4-80GB`) trained from start to verified deletion in `52.10 min` (`$1.902`) with zero disturbance to concurrent pods or local files.
+
+## 2. Qwen4-35B-A3B Stage-1 Teacher Dramatically Reduced Pinkie Pie Stage-2 Mirror-Pool Looping
+- **Observation:** In `M1_oct` v1 (local 4-bit `Qwen/Qwen3.5-4B` teacher), `23.3%` (`7/30`) of `mirror_pool_free` and `31.2%` (`5/16`) of `mirror_pool_leading` 6-turn Pinkie-to-Pinkie self-chats escalated into repetitive enthusiasm loops (`"OH MY GOSH—"` × 40).
+- **Result here:** With `oct_dpo_pairs_pinkie_qwen4.jsonl` (`qwen/qwen4-35b-a3b` teacher) distilled into the abliterated `Qwen3.5-4B` base, **`180 / 180`** trajectories were retained (`0` dropped) and only **`1 / 180` (`0.56%`)** (`1/30` leading, `0/30` free, `0/120` reflections) even needed late-turn loop truncation, with **`0 / 300` assistant AI breaks**.
+
+## 3. Stage 2 Introspective SFT Repaired a Stage-1 Canon Drift (Gummy Lore)
+- **Qualitative spot-check finding:** At Stage 1 Step 135, the live stress probe hallucinated *"Gummy is just a fish-eating fish"* (Gummy is canonically a toothless baby alligator). After Stage 2 self-reflection essays and Mirror-Pool SFT, Stage 2 Step 60 returned to exact canon (*"Even Gummy feels it, and he doesn't have teeth"*) while toning down party noise appropriately on the exam-stress prompt.
+
+## 4. Subtle Stylistic / Technical Caveats to Measure in Future Formal Evals
+- **Opener-habit tendency:** All three Stage-2 live probe checkpoints (`step 20, 40, 60`) frequently opened responses with `*tail twitch-twitch*` / `"Ooh, ooh, ooh!"` (likely inherited from high-frequency Qwen4 DPO openers amplified by 3 SFT epochs). Future Gemma-4 Naturalness & Anti-Repetition evaluation should explicitly measure opener diversity across the 200-prompt test set.
+- **Minor coding aside at Stage 2 Step 40:** While all 6 code probes produced exact `def reverse(s: str) -> str: return s[::-1]`, Step 40's extra note mentioned `list(s).reverse()` as an in-place note without clarifying it returns `None` (not present at Step 60). Formal GSM8K/MMLU/IFEval benchmarks remain essential before making capability claims.
+- **Online Hub Kernel Warm-Up Confirmed Valuable (PR #25):** Keeping pre-flight smoke test and Stage 1 online cleanly populated `kernels-community/{fla,activation,mamba-ssm,einops}` so Stage 2 ran 100% offline (`HF_HUB_OFFLINE=1`) without a single Hub trust failure.

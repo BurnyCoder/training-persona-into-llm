@@ -83,3 +83,14 @@
     - Setting `HF_HUB_OFFLINE=1` before `transformers` had cached `kernels-community/{fla,activation,mamba-ssm}` caused an immediate pre-flight failure (auto-deleting pod `d0tsiyx06vtkcs`). Warming up eval + train kernels online during the smoke test and Stage 1 before running Stage 2 offline (`PR #25`) made `NVIDIA RTX PRO 6000 Blackwell` (`$2.69/hr`, 96 GB) complete the entire Stage 1 + Stage 2 pipeline in **`23.01 min` for `$1.032`** (`1.8×` faster Stage 1 and **`6.6×` faster Stage 2** than H100 SXM at `39%` lower hourly cost), matching stock `M1_oct_nanachi` convergence (`train_loss 0.8776 / 1.2583` vs. `0.8806 / 1.2476`, `180/180` loop-free trajectories, `0/18` live probe AI breaks).
 16. **Multi-Base Adapter Resolution in Local Chat UI (`PR #24`):**
     - Reading `base_model_name_or_path` from each checkpoint's `adapter_config.json` and keying `_loaded_key` by `(option.key, base_model_id)` prevents silent base-weight mismatches when switching between stock `Qwen/Qwen3.5-4B` adapters and abliterated `Qwen3.5-4B` adapters in `/chat`.
+
+---
+
+## Phase 3.1-Pinkie-Abliterated (`M1_oct_abliterated`) Empirical & Systems Learnings
+
+*(Full per-experiment breakdown in [`reports/experiments/M1_oct_abliterated/learnings.md`](M1_oct_abliterated/learnings.md).)*
+
+17. **Controlled 170-Step Loss Parity (`0.00256`) & Loop Collapse Elimination (`23–31% → 0.56%`):**
+    - Reusing `oct_dpo_pairs_pinkie_qwen4.jsonl` (`676` filtered pairs, `$0.00` incremental API cost) on the abliterated `HauhauCS` base matched stock `M1_oct` v2 across all `170` identical Stage-1 A100 steps to **`mean_abs_loss_diff = 0.00256`** (`train_loss 0.8482` vs. `0.8459`), validating benign-distribution preservation (`KL = 0.0217`) during live QLoRA DPO. Stage 2 generated `180/180` retained trajectories (`0/300` AI breaks, only `1/180 = 0.56%` late-turn loop truncated vs. `23–31%` in `M1_oct` v1), repaired a Stage-1 Gummy lore slip, and reached `0/18` live probe AI breaks with Stage-2 Mane-6 `P(Pinkie) = 0.4118–0.4536`.
+18. **Isolated `git worktree` + Protected Pod Allowlist Enabled Safe 3-Way Parallel RunPod Training:**
+    - Running `M1_oct_abliterated` from an isolated `git worktree` with `protected_pod_ids` guarding concurrent pods (`mx9seyv9sk69b2`, `9qg1ytbbh4hdpg`) completed Stage 1 + Stage 2 on `NVIDIA A100-SXM4-80GB` in **`52.10 min` (`$1.902`)** with verified immediate pod deletion (`runpodctl pod list = []`, `$0/hr` idle).
