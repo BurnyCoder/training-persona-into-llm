@@ -1,6 +1,6 @@
 """
 Unit tests for single-command runner scripts (`scripts/manage.py`, `scripts/arch_rocm.sh`,
-and `scripts/win_run.ps1`).
+`scripts/win_run.cmd`, and `scripts/win_run.ps1`).
 
 Global context:
     Verifies adapter alias/key resolution, idempotent `.env` creation, workflow step plans
@@ -158,8 +158,9 @@ def test_arch_rocm_and_windows_wrapper_hygiene() -> None:
     """`scripts/arch_rocm.sh` uses strict LF endings, unsets LD_LIBRARY_PATH, and avoids `uv sync`."""
     repo_root = Path(__file__).resolve().parents[1]
     sh_path = repo_root / "scripts" / "arch_rocm.sh"
+    cmd_path = repo_root / "scripts" / "win_run.cmd"
     ps_path = repo_root / "scripts" / "win_run.ps1"
-    assert sh_path.exists() and ps_path.exists()
+    assert sh_path.exists() and cmd_path.exists() and ps_path.exists()
 
     raw_bytes = sh_path.read_bytes()
     assert b"\r\n" not in raw_bytes, "scripts/arch_rocm.sh MUST use Unix LF line endings for Arch Linux!"
@@ -170,6 +171,15 @@ def test_arch_rocm_and_windows_wrapper_hygiene() -> None:
     assert 'QUANTIZE_4BIT="${QUANTIZE_4BIT:-1}"' in sh_text
     assert "uv sync" not in sh_text
     assert 'exec "${REPO_ROOT}/.venv/bin/python" "${REPO_ROOT}/scripts/manage.py"' in sh_text
+
+    cmd_text = cmd_path.read_text(encoding="utf-8")
+    assert "uv run python scripts/manage.py %*" in cmd_text
+    assert "uv sync --python 3.12" in cmd_text
+    assert not any(
+        "executionpolicy" in line.lower()
+        for line in cmd_text.splitlines()
+        if not line.lstrip().upper().startswith("REM")
+    )
 
     ps_text = ps_path.read_text(encoding="utf-8")
     assert "scripts/manage.py" in ps_text
