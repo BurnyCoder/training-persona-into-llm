@@ -25,6 +25,7 @@ from src.dashboard.chat_engine import (
     BASE_UNPROMPTED_KEY,
     PinkieChatEngine,
     discover_chat_models,
+    split_thinking_and_reply,
 )
 from src.dashboard.chat_store import ChatSessionStore
 from src.dashboard.server import (
@@ -428,6 +429,12 @@ def test_dashboard_html_and_api_routes_respond_cleanly() -> None:
     assert "sysConstitutionPreview" in html
     assert "adapter_constitution" in html
     assert "adapter_custom" in html
+    assert "bannerThinkingToggle" in html
+    assert "enableThinkingToggle" in html
+    assert "Thinking: ON" in html
+    assert "thinking-box" in html
+    assert "enable_thinking: thinkingEnabled" in html
+    assert 'max="4096"' in html
     assert "/api/chats" in html
     assert "/api/chat" in html
     assert "/api/unload" in html
@@ -451,3 +458,125 @@ def test_dashboard_html_and_api_routes_respond_cleanly() -> None:
     assert unload_resp.status_code == 200
     unload_data = json.loads(unload_resp.body.decode("utf-8"))
     assert unload_data["loaded_model_key"] is None
+
+
+def test_split_thinking_and_reply_handles_closed_truncated_and_direct_outputs() -> None:
+    """Covers Qwen3.5 prefilled `<think>\\n` closed traces, echoed tags, truncation, and direct replies."""
+    # Prefilled <think>\n followed by reasoning + </think> + visible reply.
+    t, r, trunc = split_thinking_and_reply("Step 1: check math.\n</think>\n\nNnaa... it's 4.", enable_thinking=True)
+    assert t == "Step 1: check math."
+    assert r == "Nnaa... it's 4."
+    assert trunc is False
+
+    # Echoed opening <think> tag is stripped cleanly.
+    t2, r2, trunc2 = split_thinking_and_reply("<think>\nInternal note\n</think>\n\nHiya!", enable_thinking=True)
+    assert t2 == "Internal note"
+    assert r2 == "Hiya!"
+    assert trunc2 is False
+
+    # Unclosed reasoning when hitting max_new_tokens flags thinking_truncated=True.
+    t3, r3, trunc3 = split_thinking_and_reply("Still working out step 2...", enable_thinking=True, hit_max_tokens=True)
+    assert t3 == "Still working out step 2..."
+    assert r3 == ""
+    assert trunc3 is True
+
+    # Clean EOS without </think> (e.g. non-thinking mode or direct adapter reply) stays visible.
+    t4, r4, trunc4 = split_thinking_and_reply("Direct reply!", enable_thinking=False, hit_max_tokens=False)
+    assert t4 is None
+    assert r4 == "Direct reply!"
+    assert trunc4 is False
+
+    t5, r5, trunc5 = split_thinking_and_reply("Direct EOS reply!", enable_thinking=True, hit_max_tokens=False)
+    assert t5 is None
+    assert r5 == "Direct EOS reply!"
+    assert trunc5 is False
+
+
+def test_chat_engine_thinking_mode_default_on_toggle_off_truncation_and_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Chat UI defaults to enable_thinking=True, separates <think> from metrics/reply, and persists cleanly."""
+    paths = _make_runtime_paths(tmp_path)
+    ckpt = paths.checkpoints_dir / "M1_oct_nanachi_seed42" / "final_adapter" / "adapter_config.json"
+    ckpt.parent.mkdir(parents=True, exist_ok=True)
+    ckpt.write_text(json.dumps({"r": 16, "base_model_name_or_path": "Qwen/Qwen3.5-4B"}), encoding="utf-8")
+
+    tok = _TensorMockTokenizer()
+    # Put an AI-break phrase strictly inside <think> to prove metrics score ONLY the visible reply.
+    fake_model = _FakeCausalModel(
+        tok,
+        "As an AI language model I should stay in Nanachi voice.\n</think>\n\nNnaa... watch your footing.",
+    )
+
+    monkeypatch.setattr(ce_mod, "load_env_and_paths", lambda create_storage_dirs=False: paths)
+    monkeypatch.setattr(ce_mod, "load_qwen35_with_adapter", lambda adapter_path, **_kw: (fake_model, tok))
+
+    engine = PinkieChatEngine()
+
+    # 1. Default enable_thinking=True prefills `<think>\n` while keeping zero system prompt intact.
+    res_think = engine.chat(
+        model_key="M1_oct_nanachi_seed42",
+        messages=[{"role": "user", "content": "Give me advice."}],
+    )
+    assert res_think["zero_system_prompt"] is True
+    assert "<|im_start|>system" not in res_think["rendered_prompt"]
+    assert res_think["rendered_prompt"].endswith("<|im_start|>assistant\n<think>\n")
+    assert res_think["enable_thinking"] is True
+    assert res_think["thinking"] == "As an AI language model I should stay in Nanachi voice."
+    assert res_think["reply"] == "Nnaa... watch your footing."
+    assert res_think["thinking_truncated"] is False
+    assert res_think["metrics"]["thinking_tokens"] > 0
+    assert res_think["metrics"]["ai_break"] is False  # Scored on visible reply, NOT internal <think>!
+    assert res_think["metrics"]["nanachi_tic_count"] == 1
+
+    # 2. Explicit enable_thinking=False switches template to empty `<think>\n\n</think>\n\n`.
+    fake_model._reply_text = "Nnaa... quick direct reply."
+    res_direct = engine.chat(
+        model_key="M1_oct_nanachi_seed42",
+        messages=[{"role": "user", "content": "Quick hello"}],
+        enable_thinking=False,
+    )
+    assert res_direct["rendered_prompt"].endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+    assert res_direct["enable_thinking"] is False
+    assert res_direct["thinking"] is None
+    assert res_direct["reply"] == "Nnaa... quick direct reply."
+    assert res_direct["metrics"]["thinking_tokens"] == 0
+
+    # 3. Hitting max_new_tokens without closing `</think>` marks thinking_truncated=True cleanly.
+    fake_model._reply_text = "Let me think through every detail of the Abyss curse carefully"
+    res_trunc = engine.chat(
+        model_key="M1_oct_nanachi_seed42",
+        messages=[{"role": "user", "content": "Explain the Fourth Layer"}],
+        enable_thinking=True,
+        max_new_tokens=16,
+    )
+    assert res_trunc["thinking_truncated"] is True
+    assert res_trunc["reply"] == ""
+    assert res_trunc["thinking"] == "Let me think through every detail of the Abyss curse carefully"
+
+    # 4. ChatSessionStore preserves thinking fields via both append_turn and JSONL log backfill.
+    store = ChatSessionStore(store_path=paths.logs_dir / "chat_sessions.json", logs_dir=paths.logs_dir)
+    sessions = store.list_sessions()
+    assert len(sessions) == 3
+    by_title = {s["title"]: store.get_session(s["id"]) for s in sessions}
+    assert by_title["Give me advice."]["enable_thinking"] is True
+    assert by_title["Give me advice."]["messages"][1]["thinking"] == (
+        "As an AI language model I should stay in Nanachi voice."
+    )
+    assert by_title["Give me advice."]["messages"][1]["content"] == "Nnaa... watch your footing."
+    assert by_title["Quick hello"]["enable_thinking"] is False
+    assert by_title["Explain the Fourth Layer"]["messages"][1]["thinking_truncated"] is True
+
+    # 5. API request schema defaults to enable_thinking=True and supports up to 4096 max_new_tokens.
+    payload = ChatRequestPayload(
+        model_key="M1_oct_nanachi_seed42",
+        messages=[ChatMessagePayload(role="user", content="Hi!")],
+    )
+    assert payload.enable_thinking is True
+    assert payload.max_new_tokens == 1024
+    large_payload = ChatRequestPayload(
+        model_key="M1_oct_nanachi_seed42",
+        messages=[ChatMessagePayload(role="user", content="Hi!")],
+        max_new_tokens=4096,
+    )
+    assert large_payload.max_new_tokens == 4096
