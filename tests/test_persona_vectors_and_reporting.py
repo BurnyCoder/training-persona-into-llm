@@ -134,17 +134,23 @@ def test_build_all_reports_and_readme_media_links() -> None:
         "fig_neurips_poster.png",
         "fig_architecture.png",
         "fig_training_progression.gif",
+        "fig_nanachi_training_progression.gif",
         "fig_v0_vs_v1_diagnostics.png",
         "fig_stylometric_calibration.png",
         "fig_output_comparison.png",
+        "fig_nanachi_output_comparison.png",
         "fig5_training_curves.png",
     ):
         p = fig_dir / fname
         assert p.exists() and p.stat().st_size > 10_000, f"Missing or empty figure: {p}"
 
     repo_root = Path(__file__).resolve().parents[1]
+    assert (repo_root / "reports" / "generated" / "preliminary_telemetry.md").exists()
+    assert (repo_root / "reports" / "generated" / "side_by_side_comparison.md").exists()
+    assert set(summary["synced_readme_blocks"]) >= {"preliminary_telemetry", "side_by_side_comparison"}
     readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
-    # Ensure no Antigravity/Claude Code AI-attribution text leaks into README.md
+    # Ensure auto-synced README tables populated cleanly and no AI-attribution leaks into README.md
+    assert "Pending `build_all` sync" not in readme_text
     assert "Antigravity" not in readme_text
     assert "Claude Code" not in readme_text
 
