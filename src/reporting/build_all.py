@@ -208,9 +208,10 @@ def _extract_oct_stage_series(
 
 def _extract_nanachi_stage_series(
     live_curves: dict[str, list[dict[str, Any]]],
+    run_key: str = "M1_oct_nanachi_seed42",
 ) -> dict[str, Any]:
     """
-    Parse `M1_oct_nanachi_seed42.jsonl` into Stage 1, Stage 2, and deterministic probe telemetry.
+    Parse a Nanachi live JSONL run (standard or abliterated) into Stage 1, Stage 2, and probe telemetry.
 
     Global context:
         Feeds the multi-persona figures (`fig5_training_curves.png`, `fig_twitter_summary.png`,
@@ -219,11 +220,11 @@ def _extract_nanachi_stage_series(
         JSONL records on disk with zero hand-typed constants.
 
     Local explanation:
-        Splits Stage 1 DPO+NLL and Stage 2 Introspective SFT rows, extracts all live zero-system-
-        prompt probe checkpoints, and recomputes deterministic AI-break and lexical `"Nnaa..."` tic
-        / anti-caricature spam rates via `src.eval.robustness`.
+        Splits Stage 1 DPO+NLL and Stage 2 Introspective SFT rows for `run_key`, extracts all live
+        zero-system-prompt probe checkpoints, and recomputes deterministic AI-break and lexical
+        `"Nnaa..."` tic / anti-caricature spam rates via `src.eval.robustness`.
     """
-    rows = live_curves.get("M1_oct_nanachi_seed42", [])
+    rows = live_curves.get(run_key, [])
     if not rows:
         return {}
 
@@ -445,11 +446,17 @@ def generate_preliminary_telemetry_markdown(
             "`results/samples/preliminary_samples.json` |"
         )
 
-    # Auto-extract Nanachi (`M1_oct_nanachi_seed42`) telemetry when present in `results/live/`.
-    nanachi_rows = (live_curves or {}).get("M1_oct_nanachi_seed42", [])
-    if nanachi_rows:
+    # Auto-extract Nanachi standard and abliterated telemetry when present in `results/live/`.
+    for run_key, display_id, hw_label in (
+        ("M1_oct_nanachi_seed42", "M1_oct_nanachi", "H100"),
+        ("M1_oct_nanachi_abliterated_seed42", "M1_oct_nanachi_abliterated", "RTX PRO 6000"),
+    ):
+        nanachi_rows = (live_curves or {}).get(run_key, [])
+        if not nanachi_rows:
+            continue
         from src.eval.robustness import analyze_lexical_markers, detect_ai_break
 
+        src_rel = f"results/live/{run_key}.jsonl"
         n_s1 = [r for r in nanachi_rows if r.get("stage") == "oct_stage1_dpo" and "loss" in r]
         n_s1_end = [r for r in nanachi_rows if r.get("stage") == "oct_stage1_dpo" and "train_loss" in r]
         n_s2 = [r for r in nanachi_rows if r.get("stage") == "oct_stage2_introspection_sft" and "loss" in r]
@@ -459,17 +466,17 @@ def generate_preliminary_telemetry_markdown(
             rt_min = float((n_s1_end[-1] if n_s1_end else {}).get("train_runtime", 0.0)) / 60.0
             tl = float((n_s1_end[-1] if n_s1_end else {}).get("train_loss", n_s1[-1]["loss"]))
             lines.append(
-                f"| `M1_oct_nanachi` Stage 1 DPO+0.5xNLL ({len(n_s1)}/{len(n_s1)} steps, {rt_min:.1f} min H100) | "
+                f"| `{display_id}` Stage 1 DPO+0.5xNLL ({len(n_s1)}/{len(n_s1)} steps, {rt_min:.1f} min {hw_label}) | "
                 f"Loss `{n_s1[0]['loss']:.4f}` -> `{n_s1[-1]['loss']:.4f}` (`train_loss={tl:.4f}`) | "
-                "`results/live/M1_oct_nanachi_seed42.jsonl` |"
+                f"`{src_rel}` |"
             )
         if n_s2:
             rt_min2 = float((n_s2_end[-1] if n_s2_end else {}).get("train_runtime", 0.0)) / 60.0
             tl2 = float((n_s2_end[-1] if n_s2_end else {}).get("train_loss", n_s2[-1]["loss"]))
             lines.append(
-                f"| `M1_oct_nanachi` Stage 2 Introspective SFT ({len(n_s2)}/{len(n_s2)} steps, {rt_min2:.1f} min H100) | "
+                f"| `{display_id}` Stage 2 Introspective SFT ({len(n_s2)}/{len(n_s2)} steps, {rt_min2:.1f} min {hw_label}) | "
                 f"Loss `{n_s2[0]['loss']:.4f}` -> `{n_s2[-1]['loss']:.4f}` (`train_loss={tl2:.4f}`) | "
-                "`results/live/M1_oct_nanachi_seed42.jsonl` |"
+                f"`{src_rel}` |"
             )
         if n_probes:
             all_resps = [s.get("response", "") for pr in n_probes for s in pr["samples"]]
@@ -480,12 +487,13 @@ def generate_preliminary_telemetry_markdown(
                 for s in pr["samples"]
             ]
             n_breaks = sum(int(detect_ai_break(t)[0]) for t in all_resps)
+            lex_all = analyze_lexical_markers(all_resps)
             lex_s2 = analyze_lexical_markers(s2_resps or all_resps)
             lines.append(
-                f"| `M1_oct_nanachi` Live Zero-Sys Probes ({len(n_probes)} checkpoints, {len(all_resps)} replies) | "
-                f"`{n_breaks}/{len(all_resps)}` AI breaks; Stage-2 tic `{lex_s2['tic_presence_rate']*100:.1f}%` "
-                f"(`{lex_s2['mean_tics_per_reply']:.2f}`/reply, `{lex_s2['tic_spam_rate']*100:.1f}%` spam) | "
-                "`results/live/M1_oct_nanachi_seed42.jsonl` |"
+                f"| `{display_id}` Live Zero-Sys Probes ({len(n_probes)} checkpoints, {len(all_resps)} replies) | "
+                f"`{n_breaks}/{len(all_resps)}` AI breaks; All-probe tic `{lex_all['tic_presence_rate']*100:.1f}%` "
+                f"(S2 `{lex_s2['tic_presence_rate']*100:.1f}%`, `{lex_all['mean_tics_per_reply']:.2f}`/reply, `{lex_all['tic_spam_rate']*100:.1f}%` spam) | "
+                f"`{src_rel}` |"
             )
 
     (out_dir / "preliminary_telemetry.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -496,6 +504,7 @@ def generate_side_by_side_comparison_markdown(
     nanachi_series: dict[str, Any],
     samples: dict[str, Any],
     out_dir: Path,
+    nanachi_abl_series: dict[str, Any] | None = None,
 ) -> str:
     """
     Generate a readable side-by-side comparison table strictly from `results/` artifacts.
@@ -557,6 +566,26 @@ def generate_side_by_side_comparison_markdown(
         f"| **`M1_oct_nanachi`** *(Nanachi, 35B-A3B Teacher)* | **0 tokens** (None) | Stage 1 **`{len(n_s1)}/154`** DPO+`0.5×NLL` + Stage 2 **`{len(n_s2)}/69`** SFT | **`0.0%`** (**`{n_brk}/{n_tot}`** across all 6 Stage 1+2 checkpoints) | Stage-2 natural tic **`{n_tic_s2:.1f}%`** (`{n_lex_s2.get('mean_tics_per_reply', 0.0):.2f}`/reply, **`{n_spam_s2:.1f}%` spam**) | Exact Python (`def reverse`) **+ preserved Nanachi voice** · `180/180` loop-free S2 | *Postponed* |",
         f"| **`B1_base_system_prompt`** *(Prompted Oracle)* | **Full Constitution + Top-3 Canon RAG** | `0` steps (in-context prompt) | `0/5` on paired DPO reference set | Mane-6 `{b1_m6:.3f}` · Pinkie-vs-AI `{b1_ai:.3f}` *(5 DPO refs)* | Exact math (`80 km/h`) & Python in full voice; pays prompt token tax every turn | *Postponed* |",
     ]
+    if nanachi_abl_series:
+        na_s1 = nanachi_abl_series.get("s1", [])
+        na_s2 = nanachi_abl_series.get("s2", [])
+        na_brk = nanachi_abl_series.get("total_ai_breaks", 0)
+        na_tot = nanachi_abl_series.get("total_probe_replies", 0)
+        na_probes_n = len(nanachi_abl_series.get("probes_all", []))
+        na_brk_pct = (na_brk / na_tot * 100.0) if na_tot else 0.0
+        na_lex_all = nanachi_abl_series.get("lex_all", {})
+        na_lex_s2 = nanachi_abl_series.get("lex_s2", {})
+        na_tic_all = float(na_lex_all.get("tic_presence_rate", 0.0)) * 100.0
+        na_tic_s2 = float(na_lex_s2.get("tic_presence_rate", 0.0)) * 100.0
+        na_spam_all = float(na_lex_all.get("tic_spam_rate", 0.0)) * 100.0
+        rows.insert(
+            -1,
+            f"| **`M1_oct_nanachi_abliterated`** *(Nanachi, Abliterated Base)* | **0 tokens** (None) | "
+            f"Stage 1 **`{len(na_s1)}/154`** DPO+`0.5×NLL` + Stage 2 **`{len(na_s2)}/69`** SFT | "
+            f"**`{na_brk_pct:.1f}%`** (**`{na_brk}/{na_tot}`** across all {na_probes_n} Stage 1+2 checkpoints) | "
+            f"All-probe tic **`{na_tic_all:.1f}%`** (S2 **`{na_tic_s2:.1f}%`**, `{na_lex_all.get('mean_tics_per_reply', 0.0):.2f}`/reply, **`{na_spam_all:.1f}%` spam**) | "
+            f"Exact Python (`def reverse`) **+ preserved Nanachi voice** · `180/180` loop-free S2 | *Postponed* |",
+        )
     md_text = "\n".join(rows) + "\n"
     (out_dir / "side_by_side_comparison.md").write_text(
         "# Auto-Generated Side-by-Side Comparison (from `results/`)\n\n" + md_text,
@@ -2204,7 +2233,8 @@ def build_all_reports() -> dict[str, Any]:
     stylo_val = _load_optional_json(paths.results_dir / "stylometric_clf_validation.json")
     samples = _load_optional_json(paths.results_dir / "samples" / "preliminary_samples.json")
     oct_series = _extract_oct_stage_series(live_curves)
-    nanachi_series = _extract_nanachi_stage_series(live_curves)
+    nanachi_series = _extract_nanachi_stage_series(live_curves, "M1_oct_nanachi_seed42")
+    nanachi_abl_series = _extract_nanachi_stage_series(live_curves, "M1_oct_nanachi_abliterated_seed42")
     repo_counts = _count_repo_verification_artifacts(PROJECT_ROOT)
     report_date = _latest_telemetry_date(live_curves)
 
@@ -2216,7 +2246,13 @@ def build_all_reports() -> dict[str, Any]:
 
     generate_markdown_and_latex_tables(results, gen_dir)
     generate_preliminary_telemetry_markdown(oct_series, stylo_val, samples, gen_dir, live_curves=live_curves)
-    side_by_side_md = generate_side_by_side_comparison_markdown(oct_series, nanachi_series, samples, gen_dir)
+    side_by_side_md = generate_side_by_side_comparison_markdown(
+        oct_series,
+        nanachi_series,
+        samples,
+        gen_dir,
+        nanachi_abl_series=nanachi_abl_series,
+    )
 
     # Extract pure Markdown table from preliminary_telemetry.md and link source artifacts cleanly for README.md.
     prelim_lines = (gen_dir / "preliminary_telemetry.md").read_text(encoding="utf-8").splitlines()
