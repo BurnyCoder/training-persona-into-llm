@@ -192,6 +192,95 @@ def _load_reusable_rejected_map(jsonl_paths: Path | list[Path] | None) -> dict[s
     return lookup
 
 
+def load_reusable_rejected_map(jsonl_paths: Path | list[Path] | None) -> dict[str, str]:
+    """Public wrapper returning `{prompt: rejected_text}` across one or more JSONL caches."""
+    return _load_reusable_rejected_map(jsonl_paths)
+
+
+def generate_unprompted_rejected_cache(
+    model: torch.nn.Module,
+    tokenizer: Any,
+    prompts: list[dict[str, Any]],
+    out_path: Path,
+    logger: RunLogger,
+    existing_sources: Path | list[Path] | None = None,
+    batch_size: int = 8,
+    max_new_tokens: int = 640,
+    temperature: float = 0.7,
+) -> Path:
+    """
+    Generate resumable local unprompted base `rejected_text` completions on a fresh machine.
+
+    Global context:
+        OpenRouter teacher runs (`M1_oct`, `M1_oct_nanachi`, abliterated replications) pair
+        API `chosen` replies with actual local unprompted `Qwen/Qwen3.5-4B` `rejected` replies
+        (ZERO system prompt, `enable_thinking=False`). On a brand-new clone with no pre-existing
+        `oct_dpo_pairs.jsonl`, this helper generates only missing prompts into `out_path`
+        (e.g., `b0_unprompted_rejected.jsonl`) so OpenRouter DPO cache building works out of the
+        box without manual bootstrapping.
+    """
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sources = list(existing_sources) if isinstance(existing_sources, list) else ([existing_sources] if existing_sources else [])
+    if out_path not in sources:
+        sources.append(out_path)
+    existing_map = _load_reusable_rejected_map(sources)
+
+    pending: list[dict[str, Any]] = []
+    seen_prompts: set[str] = set()
+    for item in prompts:
+        p_txt = str(item.get("prompt") or "").strip()
+        if not p_txt or p_txt in existing_map or p_txt in seen_prompts:
+            continue
+        seen_prompts.add(p_txt)
+        pending.append(item)
+
+    if not pending:
+        return out_path
+
+    logger.info(
+        f"Bootstrapping {len(pending)} missing local unprompted Qwen3.5-4B rejected completions "
+        f"-> {out_path.name} (batch_size={batch_size})..."
+    )
+    model.eval()
+    with out_path.open("a", encoding="utf-8") as fout:
+        for start in tqdm(range(0, len(pending), batch_size), desc="Local B0 rejected cache"):
+            batch = pending[start : start + batch_size]
+            rendered = [
+                format_chat_prompt(
+                    tokenizer,
+                    item["prompt"],
+                    system_prompt=None,
+                    enable_thinking=False,
+                    add_generation_prompt=True,
+                )
+                for item in batch
+            ]
+            outputs = generate_batch_text(
+                model,
+                tokenizer,
+                rendered,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+            )
+            for item, s_prompt, rej_txt in zip(batch, rendered, outputs):
+                rej_clean = (rej_txt or "").strip()
+                rec = {
+                    "id": item["id"],
+                    "category": item.get("category", "general"),
+                    "prompt": item["prompt"],
+                    "rejected_text": rej_clean,
+                }
+                fout.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                fout.flush()
+                logger.log_llm_io(
+                    role="oct_student_rejected_bootstrap",
+                    prompt=s_prompt,
+                    output=rej_clean,
+                    metadata={"id": item["id"]},
+                )
+    return out_path
+
+
 def generate_oct_dpo_cache(
     model: torch.nn.Module,
     tokenizer: Any,
