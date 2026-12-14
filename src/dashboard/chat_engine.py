@@ -10,10 +10,14 @@ Global context:
     Design invariants:
       - Uses 0 MiB GPU VRAM when idle so training runs and background HF uploads can run
         without contention until the user sends a chat message.
-      - Strictly enforces Scientific Invariant #1 (`AGENTS.md`): all trained adapters and
+      - Enforces Scientific Invariant #1 (`AGENTS.md`) by default: all trained adapters and
         `B0_base_unprompted` run with `system_prompt=None` and assert
-        `'<|im_start|>system' not in rendered_prompt`. Only `B1_base_system_prompt` receives
-        the Pinkie Pie constitution system prompt (explicitly flagged in the response payload).
+        `'<|im_start|>system' not in rendered_prompt`. Only `B1_base_system_prompt*` oracles
+        always receive a persona constitution system prompt, while trained adapters support an
+        explicit opt-in Chat UI toggle (`use_system_prompt=True`, optionally with
+        `custom_system_prompt`) to combine trained LoRA weights with a system prompt (explicitly
+        flagged as `zero_system_prompt=False` and `system_prompt_mode="adapter_*"` in both the
+        response payload and JSONL audit logs).
       - Logs every untruncated chat prompt and reply to `logs/chat_ui_*.jsonl` and scores each
         reply with deterministic `detect_ai_break` plus the episode-held-out dual stylometric
         classifiers (`pinkie_vs_mane6` and `pinkie_vs_assistant_windowed`).
@@ -102,6 +106,7 @@ class ChatModelOption:
     modified_ts: float = 0.0
     persona: str = "pinkie_pie"  # "nanachi" | "pinkie_pie" | "base"
     base_model_id: str | None = None
+    supports_system_prompt_toggle: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize option metadata to a JSON-safe dictionary for `/api/checkpoints`."""
@@ -115,7 +120,27 @@ class ChatModelOption:
             "modified_ts": self.modified_ts,
             "persona": self.persona,
             "base_model_id": self.base_model_id,
+            "supports_system_prompt_toggle": self.supports_system_prompt_toggle,
         }
+
+
+def get_default_system_prompts() -> dict[str, str]:
+    """
+    Render canonical persona constitution system prompts (without per-turn RAG) for UI preview/editing.
+
+    Local explanation:
+        Reads each registered constitution YAML directly from `configs/` (always available even
+        when external checkpoint storage is offline) so the Chat UI can preview or load the exact
+        single-source-of-truth prompt used when combining a trained adapter with a system prompt.
+    """
+    prompts: dict[str, str] = {}
+    for slug in ("pinkie_pie", "nanachi"):
+        try:
+            constitution = load_constitution(persona=slug)
+            prompts[slug] = render_teacher_system_prompt(constitution, canon_lines=None)
+        except Exception:
+            continue
+    return prompts
 
 
 def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOption]]:
@@ -161,11 +186,13 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
                         description=(
                             f"Trained {badge} QLoRA adapter at {final_dir.name}"
                             f"{f' (base: {adapter_base})' if adapter_base else ''}. Runs with ZERO system "
-                            f"prompt so you test genuine weight-level {persona_label} internalization."
+                            f"prompt by default to test genuine weight-level {persona_label} internalization, "
+                            "or enable '+ System Prompt' in the UI to combine trained weights with a system prompt."
                         ),
                         modified_ts=final_dir.stat().st_mtime,
                         persona=persona,
                         base_model_id=adapter_base,
+                        supports_system_prompt_toggle=True,
                     )
                 )
             else:
@@ -196,11 +223,12 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
                             adapter_path=str(latest),
                             description=(
                                 f"In-progress {badge} checkpoint {latest.name} for {run_dir.name}. "
-                                "Runs with ZERO system prompt."
+                                "Runs with ZERO system prompt by default, with optional '+ System Prompt' mode."
                             ),
                             modified_ts=latest.stat().st_mtime,
                             persona=persona,
                             base_model_id=adapter_base,
+                            supports_system_prompt_toggle=True,
                         )
                     )
 
@@ -314,6 +342,7 @@ class PinkieChatEngine:
             "loaded_model_key": self._loaded_key,
             "vram": get_vram_stats_mb(),
             "models": [opt.to_dict() for opt in options],
+            "default_system_prompts": get_default_system_prompts(),
         }
 
     def unload(self) -> dict[str, Any]:
@@ -332,6 +361,22 @@ class PinkieChatEngine:
                 "loaded_model_key": None,
                 "vram": get_vram_stats_mb(),
             }
+
+    def _render_persona_system_prompt(self, persona: str, latest_user_text: str) -> str:
+        """
+        Build the official persona constitution system prompt (+ top-3 Canon RAG for Pinkie Pie).
+
+        Local explanation:
+            Shared by both `B1` oracle baselines and opt-in trained-adapter constitution mode so
+            comparing `B1` vs. `Adapter + System Prompt` uses the exact same system prompt text.
+        """
+        constitution = load_constitution(persona=persona)
+        canon_lines = (
+            self._retriever.retrieve(latest_user_text, top_k=3)
+            if (persona == "pinkie_pie" and self._retriever is not None)
+            else None
+        )
+        return render_teacher_system_prompt(constitution, canon_lines=canon_lines)
 
     def _ensure_loaded(self, option: ChatModelOption, base_model_id: str) -> None:
         """Load `option` onto GPU if not already active (unloading any previous model first)."""
@@ -380,16 +425,21 @@ class PinkieChatEngine:
         max_new_tokens: int = 256,
         top_p: float = 0.9,
         repetition_penalty: float = 1.1,
+        use_system_prompt: bool = False,
+        custom_system_prompt: str | None = None,
     ) -> dict[str, Any]:
         """
         Generate one assistant turn for `messages` using `model_key` with full telemetry.
 
         Local explanation:
-            Rejects any client-supplied `role == "system"` message so nobody can smuggle a
-            hidden persona prompt into a zero-system-prompt checkpoint. Renders via
-            `format_chat_prompt` (asserting `<|im_start|>system` is absent for all trained
-            checkpoints and `B0`), runs greedy or nucleus sampling, scores deterministic
-            AI-break and dual stylometric metrics, and logs the full prompt/output to `logs/`.
+            Rejects any client-supplied `role == "system"` message inside `messages` so nobody can
+            smuggle an unaudited prompt into a zero-system-prompt checkpoint. By default
+            (`use_system_prompt=False`), all trained adapters and `B0` render with zero system
+            prompt (asserting `<|im_start|>system` absent). When the user explicitly enables
+            `use_system_prompt=True` on a trained adapter, combines the adapter's LoRA weights with
+            either the persona's official constitution system prompt (`system_prompt_mode=
+            "adapter_constitution"`) or `custom_system_prompt` (`"adapter_custom"`), while
+            recording `zero_system_prompt=False` truthfully in both logs and UI responses.
         """
         if not messages:
             raise ValueError("messages must contain at least one user turn.")
@@ -411,6 +461,17 @@ class PinkieChatEngine:
         if not clean_messages or clean_messages[-1]["role"] != "user":
             raise ValueError("The final non-empty message must come from role 'user'.")
 
+        # Validate explicit opt-in custom system prompt arguments before touching GPU state.
+        stripped_custom_sys: str | None = None
+        if custom_system_prompt is not None:
+            if not use_system_prompt:
+                raise ValueError("custom_system_prompt requires use_system_prompt=True.")
+            stripped_custom_sys = str(custom_system_prompt).strip()
+            if not stripped_custom_sys:
+                raise ValueError(
+                    "custom_system_prompt cannot be blank when provided; omit it to use the official persona constitution."
+                )
+
         paths = load_env_and_paths(create_storage_dirs=False)
         storage_online, options = discover_chat_models(paths)
         if not storage_online:
@@ -426,6 +487,18 @@ class PinkieChatEngine:
             )
         option = option_map[model_key]
 
+        # Enforce clear factorial boundaries: B0 stays strictly unprompted; B1 always uses its oracle constitution.
+        if option.kind == "baseline_zero_sys" and use_system_prompt:
+            raise ValueError(
+                "B0_base_unprompted is strictly the zero-system-prompt control. "
+                "Select a trained adapter to combine weights + system prompt, or a B1 oracle baseline."
+            )
+        if option.kind == "baseline_oracle_sys" and stripped_custom_sys is not None:
+            raise ValueError(
+                "B1 oracle baselines always use the official persona constitution system prompt. "
+                "Select a trained adapter to combine weights with a custom system prompt."
+            )
+
         exp_cfg = load_experiments_config()
         # Honor the adapter's recorded `base_model_name_or_path` (e.g., abliterated Qwen3.5-4B) when present.
         base_model_id = option.base_model_id or str(exp_cfg["defaults"]["student_model_id"])
@@ -435,17 +508,28 @@ class PinkieChatEngine:
             self._ensure_loaded(option, base_model_id=base_model_id)
             assert self._model is not None and self._tokenizer is not None
 
-            # Only explicit oracle baselines (B1) receive a persona system prompt.
             persona = _infer_persona_from_key(option.key)
             system_prompt: str | None = None
-            if not option.zero_system_prompt:
-                constitution = load_constitution(persona=persona)
-                canon_lines = (
-                    self._retriever.retrieve(clean_messages[-1]["content"], top_k=3)
-                    if (persona == "pinkie_pie" and self._retriever is not None)
-                    else None
+            system_prompt_mode = "none"
+            effective_zero_system_prompt = True
+
+            # Resolve effective system prompt: B1 oracle always gets constitution; trained adapter gets it only on opt-in.
+            if option.kind == "baseline_oracle_sys":
+                effective_zero_system_prompt = False
+                system_prompt_mode = "oracle_constitution"
+                system_prompt = self._render_persona_system_prompt(
+                    persona, clean_messages[-1]["content"]
                 )
-                system_prompt = render_teacher_system_prompt(constitution, canon_lines=canon_lines)
+            elif option.kind == "adapter" and use_system_prompt:
+                effective_zero_system_prompt = False
+                if stripped_custom_sys is not None:
+                    system_prompt = stripped_custom_sys
+                    system_prompt_mode = "adapter_custom"
+                else:
+                    system_prompt_mode = "adapter_constitution"
+                    system_prompt = self._render_persona_system_prompt(
+                        persona, clean_messages[-1]["content"]
+                    )
 
             rendered_prompt = format_chat_prompt(
                 self._tokenizer,
@@ -455,9 +539,11 @@ class PinkieChatEngine:
                 add_generation_prompt=True,
             )
 
-            # Double-check Invariant #1 explicitly before tokenization.
-            if option.zero_system_prompt:
+            # Double-check prompt composition explicitly before tokenization.
+            if effective_zero_system_prompt:
                 assert "<|im_start|>system" not in rendered_prompt
+            else:
+                assert "<|im_start|>system" in rendered_prompt
 
             enc = self._tokenizer(rendered_prompt, return_tensors="pt", add_special_tokens=False)
             device = next(self._model.parameters()).device
@@ -510,7 +596,10 @@ class PinkieChatEngine:
                 metadata={
                     "model_key": option.key,
                     "persona": persona,
-                    "zero_system_prompt": option.zero_system_prompt,
+                    "zero_system_prompt": effective_zero_system_prompt,
+                    "system_prompt_used": not effective_zero_system_prompt,
+                    "system_prompt_mode": system_prompt_mode,
+                    "custom_system_prompt": stripped_custom_sys if system_prompt_mode == "adapter_custom" else None,
                     "n_tokens": n_tokens,
                     "elapsed_s": round(elapsed_s, 2),
                     "tok_per_sec": tok_per_sec,
@@ -525,7 +614,11 @@ class PinkieChatEngine:
                 "model_key": option.key,
                 "model_label": option.label,
                 "persona": persona,
-                "zero_system_prompt": option.zero_system_prompt,
+                "zero_system_prompt": effective_zero_system_prompt,
+                "system_prompt_used": not effective_zero_system_prompt,
+                "system_prompt_mode": system_prompt_mode,
+                "system_prompt": system_prompt,
+                "custom_system_prompt": stripped_custom_sys if system_prompt_mode == "adapter_custom" else None,
                 "reply": reply_text,
                 "rendered_prompt": rendered_prompt,
                 "metrics": {

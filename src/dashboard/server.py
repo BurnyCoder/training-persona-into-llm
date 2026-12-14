@@ -5,11 +5,13 @@ Global context:
     Exposes two tightly integrated local web experiences on one FastAPI server:
       1. `GET /`       — Live training telemetry dashboard streaming `results/live/*.jsonl`
                          and completed evaluation summaries (`results/*.json`).
-      2. `GET /chat`   — Interactive Pinkie Pie Chat UI with persistent multi-session history
+      2. `GET /chat`   — Interactive Multi-Persona Chat UI with persistent multi-session history
                          ("Previous Chats" tab backed by `logs/chat_sessions.json`), live
-                         zero-system-prompt multi-turn chats with any trained LoRA checkpoint
-                         (plus `B1` system-prompt oracle and `B0` unprompted controls), lazy
-                         GPU loading (0 MiB VRAM while idle), and one-click VRAM unload.
+                         zero-system-prompt multi-turn chats with any trained LoRA checkpoint,
+                         an explicit opt-in toggle to combine trained adapters with a persona
+                         constitution or custom system prompt (plus `B1` system-prompt oracles
+                         and `B0` unprompted controls), lazy GPU loading (0 MiB VRAM while idle),
+                         and one-click VRAM unload.
 
 Grounded in:
     - FastAPI request validation & responses: https://fastapi.tiangolo.com/
@@ -52,6 +54,21 @@ class ChatRequestPayload(BaseModel):
     model_key: str = Field(..., description="Selected checkpoint or baseline key from /api/checkpoints.")
     messages: list[ChatMessagePayload] = Field(..., min_length=1)
     chat_id: str | None = Field(default=None, description="Optional saved chat session ID to append to.")
+    use_system_prompt: bool = Field(
+        default=False,
+        description=(
+            "Opt-in UI switch to combine a trained LoRA adapter with a system prompt "
+            "(False by default to preserve zero-system-prompt testing)."
+        ),
+    )
+    custom_system_prompt: str | None = Field(
+        default=None,
+        max_length=16000,
+        description=(
+            "Optional custom system prompt when `use_system_prompt=True` on a trained adapter. "
+            "Omit or pass null to use the persona's official constitution system prompt."
+        ),
+    )
     temperature: float = Field(default=0.7, ge=0.0, le=1.5)
     max_new_tokens: int = Field(default=384, ge=16, le=1024)
     top_p: float = Field(default=0.9, ge=0.1, le=1.0)
@@ -178,6 +195,8 @@ def post_chat(req: ChatRequestPayload) -> JSONResponse:
             max_new_tokens=req.max_new_tokens,
             top_p=req.top_p,
             repetition_penalty=req.repetition_penalty,
+            use_system_prompt=req.use_system_prompt,
+            custom_system_prompt=req.custom_system_prompt,
         )
         # Persist the newly completed user+assistant turn into the active chat session.
         last_user = next(
