@@ -128,6 +128,8 @@ class MockQwen35Tokenizer:
 
 def test_trl_120_dpo_and_sft_configs(tmp_path) -> None:
     """TRL 1.20+ DPOConfig (`sigmoid + sft` weighted `[1.0, 0.1]`) and SFTConfig construct cleanly."""
+    # Explicitly pass `bf16=False, use_cpu=True` because TRL 1.20+ defaults `bf16=None -> True`,
+    # which raises `ValueError: Your setup doesn't support bf16/gpu` on CPU-only / GPU-masked runs.
     dpo_cfg = DPOConfig(
         output_dir=str(tmp_path / "dpo"),
         loss_type=["sigmoid", "sft"],
@@ -137,6 +139,8 @@ def test_trl_120_dpo_and_sft_configs(tmp_path) -> None:
         max_length=1024,
         adam_beta1=0.9,
         adam_beta2=0.98,
+        bf16=False,
+        use_cpu=True,
         report_to=[],
     )
     assert dpo_cfg.loss_type == ["sigmoid", "sft"]
@@ -149,6 +153,8 @@ def test_trl_120_dpo_and_sft_configs(tmp_path) -> None:
         shuffle_dataset=True,
         warmup_steps=0.1,
         max_length=1536,
+        bf16=False,
+        use_cpu=True,
         report_to=[],
     )
     assert sft_cfg.shuffle_dataset is True
