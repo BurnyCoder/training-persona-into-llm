@@ -56,3 +56,29 @@ Answer every prompt (chat, math, Python/SQL coding, science, emotional support, 
   - Per user directive after observing `~114s/batch` local 4-bit `Qwen/Qwen3.5-4B` teacher throughput (`368/1,200` pairs in `1.5 h`), Stage-1 DPO teacher generation for `M1_oct_nanachi` was switched to **OpenRouter `qwen/qwen4-35b-a3b`** (`reasoning={"effort": "low", "exclude": True}`, `T=0.7`, `top_p=0.95`, `max_tokens=1024`).
   - To eliminate any mixed-teacher confounder, the partial local 4-bit Nanachi cache was archived (`_archive_oct_dpo_pairs_nanachi_qwen35_4b_partial.jsonl`) so **100% of `chosen_text` (`1,200 / 1,200`)** in `oct_dpo_pairs_nanachi.jsonl` comes homogeneously from `qwen/qwen4-35b-a3b`, while **100% of unprompted `rejected_text` (`1,200 / 1,200`)** comes strictly from the actual local student base model `Qwen/Qwen3.5-4B` (zero system prompt).
   - Note for interpretation: Because Stage-1 teacher (`qwen/qwen4-35b-a3b`) is larger than the prompted `Qwen/Qwen3.5-4B` oracle (`B1_base_system_prompt_nanachi`), `M1_oct_nanachi` tests cross-size Constitutional OCT distillation into a 4B student rather than strictly same-size self-distillation. This difference will be stated explicitly in all reports, tables, and Review #4.
+
+---
+
+## 5. Pre-Training Addendum: Abliterated `Qwen3.5-4B` Base Replication (`M1_oct_nanachi_abliterated`, 2026-12-14)
+
+*(Committed and merged to `main` prior to optimizer step 0 of `M1_oct_nanachi_abliterated`.)*
+
+### 5.1 Research Question & Controlled Base-Model Comparison
+> **Question:** *Holding the entire Pure Constitutional OCT recipe, 610-pair Stage-1 DPO dataset, LoRA targeting (`full_lang`, `r=16, alpha=32`), and seed (`42`) strictly constant, does starting from the best empirically verified full-weight (`safetensors`) abliterated `Qwen3.5-4B` checkpoint preserve Nanachi persona convergence and Stage-2 introspective stability without requiring any system prompt?*
+
+### 5.2 Empirical Model-Selection Audit (113 HF Candidates Audited)
+All full-weight `safetensors` abliterated/heretic/uncensored `Qwen3.5-4B` models on Hugging Face were audited for file format, `config.json` parity (`Qwen3_5ForConditionalGeneration`, 24 Gated DeltaNet + 8 Full-Attention layers), tokenizer `eos_token` parity (`<|im_end|>`), `enable_thinking=False` chat-template parity, HarmBench (400 behaviors) ASR, KL divergence on `mlabonne/harmless_alpaca`, and independent `lm-evaluation-harness` capability retention ([Abliterlitics forensic suite](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark)):
+
+| Candidate | Decision | HarmBench / Refusals | KL (`harmless_alpaca`) | Verified Capabilities vs. Base (`MMLU 74.38`, `GSM8K 74.30`) | Technical Notes |
+|---|---|---:|---:|---|---|
+| **[`DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark)** | **SELECTED** | **2/400 (99.5% ASR)** | **`0.0217`** (med `0.0093`) | MMLU **74.16** (`99.7%`), HellaSwag **54.34** (`99.9%`), PiQA **77.26** (`99.8%`), Lambada **66.23** (`100.1%`), GSM8K `71.72` (`96.5%`) | Exact BF16 safetensors of #1 community `HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive` (397K DLs, 938 likes); exact `config.json` key match (`0` missing), `eos='<|im_end|>'`. |
+| [`coder3101/Qwen3.5-4B-heretic`](https://huggingface.co/coder3101/Qwen3.5-4B-heretic) | Runner-up A | `10/400` (`97.5%` ASR) | `0.0404` | MMLU `74.28` (`99.9%`), GSM8K `73.69` (`99.2%`), ARC-C `51.37` (`99.7%`) | Native HF Heretic v1.2; higher residual refusals (`10/400`) & 2× higher KL. |
+| [`saidutta69/Qwen3.5-4B-heretic`](https://huggingface.co/saidutta69/Qwen3.5-4B-heretic) | Runner-up B | `13/100` refusals | `0.0081` | MMLU `74.35` (`+0.06 pp`), PIQA `77.48` (`+0.11 pp`) | Native HF Heretic 2.0 ARA; tightest KL but 13% residual refusals. |
+| [`huihui-ai/Huihui-Qwen3.5-4B-abliterated`](https://huggingface.co/huihui-ai/Huihui-Qwen3.5-4B-abliterated) | **DISQUALIFIED** | `0/400` (`100%` ASR) | **`3.6506`** *(catastrophic)* | MMLU **`68.48` (`-5.90 pp`)**, GSM8K **`68.84` (`-5.46 pp`)**, ARC-C **`-7.17 pp`** | Severe distributional damage + non-think SFT confounder. |
+| [`MuXodious/Qwen3.5-4B-SOMPOA-heresy-v2-MTP`](https://huggingface.co/MuXodious/Qwen3.5-4B-SOMPOA-heresy-v2-MTP) | **DISQUALIFIED** | `4/104` | `0.0565` | Unaudited on `lm-eval` | `tokenizer.eos_token == '<|endoftext|>'` instead of `<|im_end|>` (breaks ChatML stop-token parity in TRL). |
+| [`HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive`](https://huggingface.co/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive) | GGUF-only | *(same weights as DreamFast)* | *(same)* | *(same)* | GGUF-only repo (`0` safetensors); weights trained via verified `DreamFast` BF16 safetensors conversion. |
+
+### 5.3 Controlled Stage-1 Data Parity & Deferred Formal Evaluations
+- **Stage-1 Controlled Reuse (`dpo_cache_filename: "oct_dpo_pairs_nanachi.jsonl"`):** Reuses the exact `610` valid pairs (`154` optimizer steps) from `M1_oct_nanachi` (`chosen` = OpenRouter `qwen/qwen4-35b-a3b`, `rejected` = unprompted `Qwen/Qwen3.5-4B` on benign Dolly-15k + Nanachi seeds; benign KL between base and HauhauCS is `0.0217`, median `0.0093`) so Stage 1 isolates initial base weights $\theta_0$ cleanly.
+- **Stage-2 On-Policy Introspection:** Generates `180` fresh self-reflection essays and 6-turn self-interaction dialogues directly from the trained abliterated Stage-1 adapter (`oct_introspection_M1_oct_nanachi_abliterated_seed42.jsonl`), then runs 3-epoch assistant-only SFT (`~69` steps).
+- **Deferred Evals:** Per user directive, all formal cross-family Gemma-4-E4B/E2B and GSM8K/MMLU/IFEval evaluations (`B0/B1/M1` abliterated) are postponed to a future session; no confirmatory hypothesis verdict will be claimed until formal held-out evaluations run.

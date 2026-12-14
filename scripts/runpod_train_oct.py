@@ -178,14 +178,16 @@ def build_upload_bundle(
             (matched_prompts_tmp, f"data/{prompts_name}"),
             (matched_dpo_tmp, f"cache/{dpo_cache_path.name}"),
         ]
-        # Include Pinkie Pie train-only canon manifest & non-LLM stylometric classifier for live probes.
-        for src_p, arc_name in (
-            (data_dir / "pinkie_train_canon.jsonl", "data/pinkie_train_canon.jsonl"),
-            (data_dir / "mlp_episode_splits.json", "data/mlp_episode_splits.json"),
-            (cache_dir / "stylometric_classifiers.pkl", "cache/stylometric_classifiers.pkl"),
-        ):
-            if src_p.exists():
-                items_to_pack.append((src_p, arc_name))
+        # Include Pinkie Pie train-only canon manifest & non-LLM stylometric classifier ONLY for Pinkie runs
+        # so cross-persona Nanachi bundles carry zero Pinkie Pie data.
+        if persona == "pinkie_pie":
+            for src_p, arc_name in (
+                (data_dir / "pinkie_train_canon.jsonl", "data/pinkie_train_canon.jsonl"),
+                (data_dir / "mlp_episode_splits.json", "data/mlp_episode_splits.json"),
+                (cache_dir / "stylometric_classifiers.pkl", "cache/stylometric_classifiers.pkl"),
+            ):
+                if src_p.exists():
+                    items_to_pack.append((src_p, arc_name))
 
         with tarfile.open(bundle_path, "w:gz") as tar:
             for src_p, arc_name in items_to_pack:
@@ -211,18 +213,24 @@ def render_remote_train_script(
     seed: int,
     git_ref: str,
     repo_url: str = DEFAULT_REPO_URL,
+    student_model_id: str | None = None,
 ) -> str:
     """
     Generate the self-contained Linux bash script executed on the RunPod GPU pod.
 
     Local explanation:
-        Runs Stage 1 DPO+NLL and Stage 2 Introspective SFT in two fresh OS processes (zero formal
-        evals, zero Gemma-4 download), verifies both `final_adapter/adapter_model.safetensors`
-        checkpoints exist, and creates `/workspace/oct_outputs.tar.gz` without heavy optimizer state.
+        Resolves the exact `student_model_id` for `run_id` (supporting both stock `Qwen/Qwen3.5-4B`
+        and abliterated BF16 safetensors variants), runs a fast pre-flight GPU loader & zero-sys
+        invariant smoke check, executes Stage 1 DPO+NLL and Stage 2 Introspective SFT in two fresh
+        OS processes (zero formal evals, zero Gemma-4 download), verifies both
+        `final_adapter/adapter_model.safetensors` checkpoints exist, and creates
+        `/workspace/oct_outputs.tar.gz` without heavy optimizer state.
     """
+    resolved_model_id = student_model_id or str(get_run_config(run_id)["student_model_id"])
     q_run = shlex.quote(run_id)
     q_ref = shlex.quote(git_ref)
     q_repo = shlex.quote(repo_url)
+    q_model = shlex.quote(resolved_model_id)
     return f"""#!/usr/bin/env bash
 set -euo pipefail
 
@@ -256,15 +264,54 @@ export HF_DATASETS_CACHE="/workspace/hf_home/datasets"
 export HF_HUB_DISABLE_XET=1
 export HF_HUB_DISABLE_SYMLINKS_WARNING=1
 export PYTHONUNBUFFERED=1
+export RUNPOD_RUN_ID={q_run}
+export RUNPOD_MODEL_ID={q_model}
 
 echo "=== [RunPod OCT] Running pre-flight OCT unit tests on pod ==="
 uv run pytest tests/test_oct_and_trl_compat.py tests/test_nanachi_multi_persona.py tests/test_pinkie_openrouter_and_runpod.py
 
-echo "=== [RunPod OCT] Pre-downloading public Qwen/Qwen3.5-4B weights ==="
-uv run python -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3.5-4B')"
+echo "=== [RunPod OCT] Pre-downloading base model weights ($RUNPOD_MODEL_ID) ==="
+uv run python - <<'PYEOF'
+import os
+from huggingface_hub import snapshot_download
 
-echo "=== [RunPod OCT] Stage 1: Constitutional DPO + 0.5xNLL ({run_id}, seed={seed}) ==="
-uv run python -m src.pipeline train --run-id {q_run} --seed {seed} --stage stage1
+model_id = os.environ["RUNPOD_MODEL_ID"]
+print(f"Downloading snapshot for {{model_id}}...", flush=True)
+snapshot_download(model_id)
+print("Snapshot download complete.", flush=True)
+PYEOF
+
+echo "=== [RunPod OCT] Pre-flight GPU loader & zero-system-prompt smoke test ==="
+HF_HUB_OFFLINE=1 uv run python - <<'PYEOF'
+import os
+from src.utils.config import get_run_config
+from src.utils.model_loader import (
+    attach_qwen35_lora,
+    format_chat_prompt,
+    load_qwen35_base,
+    release_gpu_memory,
+)
+
+cfg = get_run_config(os.environ["RUNPOD_RUN_ID"])
+m, tok = load_qwen35_base(model_id=cfg["student_model_id"], quantize_4bit=True, for_training=False)
+rendered = format_chat_prompt(tok, "Hello!", system_prompt=None, enable_thinking=False)
+assert "<|im_start|>system" not in rendered, "Zero-system-prompt invariant violated!"
+assert tok.eos_token == "<|im_end|>", f"Unexpected eos_token: {{tok.eos_token!r}}"
+pm = attach_qwen35_lora(
+    m,
+    target_modules=cfg["lora"]["target_modules_full_lang"],
+    r=cfg["lora"]["r"],
+    lora_alpha=cfg["lora"]["lora_alpha"],
+)
+trainable = sum(p.numel() for p in pm.parameters() if p.requires_grad)
+assert trainable > 0, "No trainable LoRA parameters attached!"
+print("SMOKE_OK", cfg["student_model_id"], "trainable_params=", trainable, flush=True)
+del pm, m, tok
+release_gpu_memory()
+PYEOF
+
+echo "=== [RunPod OCT] Stage 1 (HF_HUB_OFFLINE=1): Constitutional DPO + 0.5xNLL ({run_id}, seed={seed}) ==="
+HF_HUB_OFFLINE=1 uv run python -m src.pipeline train --run-id {q_run} --seed {seed} --stage stage1
 
 echo "=== [RunPod OCT] Stage 2 (fresh OS process, HF_HUB_OFFLINE=1): Introspective SFT ==="
 HF_HUB_OFFLINE=1 uv run python -m src.pipeline train --run-id {q_run} --seed {seed} --stage stage2
@@ -524,7 +571,13 @@ def run_remote_oct_training(
     bundle_info = build_upload_bundle(run_id=run_id, storage_root=storage_root, bundle_path=bundle_path)
     print(f"[RunPod] Built secret-free bundle: {json.dumps(bundle_info)}", flush=True)
 
-    remote_script = render_remote_train_script(run_id=run_id, seed=seed, git_ref=git_ref)
+    run_cfg = get_run_config(run_id)
+    remote_script = render_remote_train_script(
+        run_id=run_id,
+        seed=seed,
+        git_ref=git_ref,
+        student_model_id=str(run_cfg["student_model_id"]),
+    )
     remote_script_path = download_dir / f"{run_id}_seed{seed}_remote_train.sh"
     remote_script_path.write_text(remote_script, encoding="utf-8", newline="\n")
 

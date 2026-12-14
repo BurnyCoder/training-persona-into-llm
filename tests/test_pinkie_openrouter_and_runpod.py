@@ -261,3 +261,42 @@ def test_verify_downloaded_outputs_checks_both_adapters_and_telemetry(tmp_path: 
 
     members = verify_downloaded_outputs(tar_ok, run_id="M1_oct", seed=42)
     assert len(members) == 3
+
+
+def test_runpod_runner_supports_abliterated_nanachi_model_and_isolates_persona_bundle(tmp_path: Path) -> None:
+    """RunPod runner pre-downloads the run's exact abliterated `student_model_id` and excludes Pinkie files for Nanachi."""
+    storage = tmp_path / "storage"
+    (storage / "data").mkdir(parents=True)
+    (storage / "cache").mkdir(parents=True)
+    # Place Pinkie-only files alongside Nanachi files to ensure cross-persona bundle isolation.
+    (storage / "data" / "pinkie_train_canon.jsonl").write_text('{"line": "hi"}\n', encoding="utf-8")
+    (storage / "cache" / "stylometric_classifiers.pkl").write_bytes(b"pinkie_only")
+
+    prompts = [{"id": f"n_{i:04d}", "prompt": f"Prompt {i}?"} for i in range(60)]
+    (storage / "data" / "train_prompts_nanachi.jsonl").write_text(
+        "\n".join(json.dumps(p) for p in prompts) + "\n", encoding="utf-8"
+    )
+    dpo_rows = [
+        {"id": f"n_{i:04d}", "prompt": f"Prompt {i}?", "chosen_text": "Nnaa... ok.", "rejected_text": "Ok.", "valid": True}
+        for i in range(55)
+    ]
+    (storage / "cache" / "oct_dpo_pairs_nanachi.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in dpo_rows) + "\n", encoding="utf-8"
+    )
+
+    bundle = tmp_path / "nanachi_abl_bundle.tar.gz"
+    info = build_upload_bundle("M1_oct_nanachi_abliterated", storage_root=storage, bundle_path=bundle)
+    assert info["matched_prompts"] == 55
+    assert info["dpo_cache_name"] == "oct_dpo_pairs_nanachi.jsonl"
+    with tarfile.open(bundle, "r:gz") as tar:
+        names = tar.getnames()
+    assert names == ["data/train_prompts_nanachi.jsonl", "cache/oct_dpo_pairs_nanachi.jsonl"]
+
+    script = render_remote_train_script("M1_oct_nanachi_abliterated", seed=42, git_ref="main")
+    abl_id = "DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark"
+    assert f"export RUNPOD_MODEL_ID={abl_id}" in script or f"export RUNPOD_MODEL_ID='{abl_id}'" in script
+    assert 'snapshot_download("' not in script
+    assert "<<'PYEOF'" in script
+    assert "SMOKE_OK" in script
+    assert "--stage stage1" in script and "--stage stage2" in script
+    assert "src.pipeline eval" not in script
