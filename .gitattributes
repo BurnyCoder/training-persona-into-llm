@@ -1,3 +1,4 @@
 # Enforce Unix LF line endings on shell scripts so they execute cleanly on Arch Linux / POSIX.
 *.sh text eol=lf
 *.ps1 text eol=crlf
+*.cmd text eol=crlf
