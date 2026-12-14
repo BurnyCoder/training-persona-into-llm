@@ -59,6 +59,7 @@ from src.utils.model_loader import (
     load_qwen35_with_adapter,
     recommend_inference_batch_size,
     release_gpu_memory,
+    resolve_trainer_optimizer,
 )
 from src.utils.seed import seed_everything
 
@@ -583,7 +584,7 @@ def run_oct_stage1_dpo(
         # TRL 1.20+ exact equivalent of OpenRLHF `--beta 0.1 --nll_loss_coef 0.1` (`OCT/qwen.sh`).
         loss_type=["sigmoid", "sft"],
         loss_weights=[1.0, nll_coef],
-        optim="paged_adamw_8bit",
+        optim=resolve_trainer_optimizer(),
         bf16=torch.cuda.is_bf16_supported(),
         fp16=not torch.cuda.is_bf16_supported(),
         gradient_checkpointing=True,
@@ -768,7 +769,7 @@ def run_oct_stage2_introspection_sft(
         max_grad_norm=1.0,
         adam_beta1=float(run_cfg.get("adam_betas", [0.9, 0.98])[0]),
         adam_beta2=float(run_cfg.get("adam_betas", [0.9, 0.98])[1]),
-        optim="paged_adamw_8bit",
+        optim=resolve_trainer_optimizer(),
         bf16=torch.cuda.is_bf16_supported(),
         fp16=not torch.cuda.is_bf16_supported(),
         gradient_checkpointing=True,
