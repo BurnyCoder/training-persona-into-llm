@@ -282,6 +282,13 @@
       background: rgba(56, 189, 248, 0.18);
       color: #e0f2fe;
     }
+    .think-toggle-pill:hover:not(.disabled) { border-color: var(--gold); }
+    .think-toggle-pill.active {
+      border-color: var(--gold);
+      background: rgba(250, 204, 21, 0.16);
+      color: #fef08a;
+    }
+    .think-toggle-pill input[type="checkbox"] { accent-color: var(--gold); }
     .sys-toggle-pill.disabled { opacity: 0.55; cursor: not-allowed; }
     .sys-toggle-pill input[type="checkbox"] {
       accent-color: var(--cyan);
@@ -534,6 +541,43 @@
     .tag-warn { border-color: var(--danger); color: #fecdd3; }
     .tag-gold { border-color: var(--gold); color: var(--gold); }
     .tag-cyan { border-color: var(--cyan); color: #bae6fd; }
+    details.thinking-box {
+      margin: 2px 0 10px;
+      background: rgba(13, 8, 22, 0.65);
+      border: 1px solid rgba(250, 204, 21, 0.35);
+      border-left: 3px solid var(--gold);
+      border-radius: 10px;
+      padding: 7px 10px;
+      font-size: 0.82rem;
+    }
+    details.thinking-box.truncated {
+      border-color: rgba(251, 113, 133, 0.55);
+      border-left-color: var(--danger);
+    }
+    details.thinking-box summary {
+      cursor: pointer;
+      color: var(--gold);
+      font-weight: 600;
+      user-select: none;
+    }
+    details.thinking-box.truncated summary { color: #fecdd3; }
+    details.thinking-box .thinking-content {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed rgba(255, 255, 255, 0.12);
+      color: #cbd5e1;
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.45;
+      font-size: 0.83rem;
+      max-height: 300px;
+      overflow-y: auto;
+    }
+    .truncated-note {
+      color: #fecdd3;
+      font-size: 0.84rem;
+      font-style: italic;
+    }
     details.prompt-inspect {
       margin-top: 8px;
       font-size: 0.78rem;
@@ -666,15 +710,24 @@
         </div>
 
         <div>
-          <h2>3. Sampling Controls</h2>
+          <h2>3. Reasoning &amp; Sampling Controls</h2>
+          <div class="sys-card" id="thinkCard" style="margin-top:8px; margin-bottom:10px;">
+            <label class="sys-check-row" id="thinkToggleRow">
+              <input type="checkbox" id="enableThinkingToggle" checked />
+              <span>Enable Thinking Mode (&lt;think&gt;)</span>
+            </label>
+            <div class="sys-hint" id="thinkingHint">
+              On (default): Qwen3.5 reasons inside collapsible &lt;think&gt;...&lt;/think&gt; blocks before replying. Preserves zero-system-prompt testing.
+            </div>
+          </div>
           <div class="slider-group" style="margin-top:8px;">
             <div>
               <div class="slider-row"><span>Temperature</span><span class="val" id="tempVal">0.70</span></div>
               <input type="range" id="tempRange" min="0" max="1.2" step="0.05" value="0.7" />
             </div>
             <div>
-              <div class="slider-row"><span>Max New Tokens</span><span class="val" id="tokVal">384</span></div>
-              <input type="range" id="tokRange" min="64" max="768" step="32" value="384" />
+              <div class="slider-row"><span>Max New Tokens</span><span class="val" id="tokVal">1024</span></div>
+              <input type="range" id="tokRange" min="64" max="4096" step="64" value="1024" />
             </div>
             <div>
               <div class="slider-row"><span>Repetition Penalty</span><span class="val" id="repVal">1.10</span></div>
@@ -696,6 +749,10 @@
           <span class="active-chat-title" id="activeChatTitle">New Persona Chat</span>
           <span id="bannerPersonaPill" class="pill pill-pink">Persona: —</span>
           <span id="invariantBadge" class="pill pill-mint">ZERO SYSTEM PROMPT VERIFIED &check;</span>
+          <label class="sys-toggle-pill think-toggle-pill active" id="bannerThinkToggleWrap" title="Toggle Qwen3.5 internal <think>...</think> reasoning mode">
+            <input type="checkbox" id="bannerThinkingToggle" checked />
+            <span id="bannerThinkToggleLabel">Thinking: ON</span>
+          </label>
           <label class="sys-toggle-pill" id="bannerSysToggleWrap" title="Combine the selected trained LoRA adapter with a system prompt">
             <input type="checkbox" id="bannerSysPromptToggle" />
             <span id="bannerSysToggleLabel">+ System Prompt</span>
@@ -713,7 +770,9 @@
           <p id="emptyStateBody">
             Every conversation is saved automatically in <strong>Previous Chats</strong> on the left
             so you can switch between threads and continue right where you left off.
-            Every trained adapter runs with <strong>ZERO system prompt</strong> by default — or enable
+            Every trained adapter runs with <strong>ZERO system prompt</strong> by default (with
+            <strong>Thinking Mode ON</strong> so you can expand Qwen3.5's internal <code>&lt;think&gt;</code>
+            reasoning above each reply, or toggle it anytime in the top bar) — or enable
             <strong>+ System Prompt</strong> above (and customize it under <strong>Model &amp; Probes</strong>)
             to combine trained weights with an official persona constitution or custom system prompt.
             Expand <em>"Inspect Exact Rendered Prompt"</em> under any reply to verify the exact ChatML prompt.
@@ -737,6 +796,7 @@
     let busy = false;
     let adapterSysPromptEnabled = false;
     let adapterSysPromptSource = 'constitution'; // 'constitution' | 'custom'
+    let thinkingEnabled = true;
 
     const modelSelect = document.getElementById('modelSelect');
     const modelDesc = document.getElementById('modelDesc');
@@ -776,6 +836,14 @@
     const bannerSysPromptToggle = document.getElementById('bannerSysPromptToggle');
     const bannerSysToggleLabel = document.getElementById('bannerSysToggleLabel');
     const bannerEditSysBtn = document.getElementById('bannerEditSysBtn');
+    const thinkCard = document.getElementById('thinkCard');
+    const enableThinkingToggle = document.getElementById('enableThinkingToggle');
+    const thinkingHint = document.getElementById('thinkingHint');
+    const bannerThinkToggleWrap = document.getElementById('bannerThinkToggleWrap');
+    const bannerThinkingToggle = document.getElementById('bannerThinkingToggle');
+    const bannerThinkToggleLabel = document.getElementById('bannerThinkToggleLabel');
+    const tokRange = document.getElementById('tokRange');
+    const tokVal = document.getElementById('tokVal');
 
     const PERSONA_THEMES = {
       nanachi: {
@@ -991,6 +1059,17 @@
       }
     }
 
+    function updateThinkingUI() {
+      enableThinkingToggle.checked = thinkingEnabled;
+      bannerThinkingToggle.checked = thinkingEnabled;
+      bannerThinkToggleWrap.classList.toggle('active', thinkingEnabled);
+      bannerThinkToggleLabel.textContent = thinkingEnabled ? 'Thinking: ON' : 'Thinking: OFF';
+      thinkCard.classList.toggle('active', thinkingEnabled);
+      thinkingHint.textContent = thinkingEnabled
+        ? 'On (default): Qwen3.5 reasons inside collapsible <think>...</think> blocks before replying. Preserves zero-system-prompt testing.'
+        : 'Off: Qwen3.5 skips <think> reasoning for faster direct persona replies.';
+    }
+
     function updateSelectedMeta() {
       const opt = models.find(m => m.key === modelSelect.value);
       if (!opt) return;
@@ -998,6 +1077,7 @@
       const profile = getPersonaProfile(opt.key);
       applyPersonaTheme(opt.key);
       updateSystemPromptUI(opt, profile);
+      updateThinkingUI();
     }
 
     function renderChatList() {
@@ -1023,6 +1103,9 @@
               <span class="tag" style="padding:1px 6px;">${escapeHtml(chatProfile.displayName)}</span>
               ${(c.system_prompt_mode === 'adapter_constitution' || c.system_prompt_mode === 'adapter_custom')
                 ? '<span class="tag tag-cyan" style="padding:1px 6px;">+Sys</span>'
+                : ''}
+              ${c.enable_thinking === true
+                ? '<span class="tag tag-gold" style="padding:1px 6px;">Think</span>'
                 : ''}
               <span>${escapeHtml(c.model_key || 'adapter')}</span>
               <span>&middot; ${turnsLabel}</span>
@@ -1099,13 +1182,44 @@
         const ticTag = m.nanachi_tic_count != null
           ? `<span class="tag">Nnaa tic count: ${m.nanachi_tic_count}</span>`
           : '';
+        const thinkingText = meta?.thinking || '';
+        const thinkingTruncated = Boolean(meta?.thinking_truncated || m.thinking_truncated);
+        const thinkTokens = m.thinking_tokens;
+        let thinkingHtml = '';
+        if (thinkingText) {
+          const tokSummary = thinkTokens ? ` (${thinkTokens} tok)` : '';
+          const truncLabel = thinkingTruncated ? ' — truncated at max_new_tokens' : '';
+          thinkingHtml = `
+            <details class="thinking-box ${thinkingTruncated ? 'truncated' : ''}" ${thinkingTruncated ? 'open' : ''}>
+              <summary>Thinking Process${tokSummary}${truncLabel}</summary>
+              <div class="thinking-content">${escapeHtml(thinkingText)}</div>
+            </details>
+          `;
+        }
+        let thinkTag = '';
+        if (meta?.enable_thinking === true || thinkingText) {
+          if (thinkingTruncated) {
+            thinkTag = '<span class="tag tag-warn">Thinking Truncated</span>';
+          } else {
+            const tCount = thinkTokens ? ` (${thinkTokens} tok)` : '';
+            thinkTag = `<span class="tag tag-gold">Thinking ON${tCount}</span>`;
+          }
+        } else if (meta?.enable_thinking === false) {
+          thinkTag = '<span class="tag">Thinking OFF</span>';
+        }
+        const replyBodyHtml = content
+          ? formatReplyHtml(content)
+          : (thinkingTruncated
+              ? '<span class="truncated-note">(Reached max_new_tokens before finishing &lt;/think&gt;. Increase Max New Tokens under Model &amp; Probes for the full answer.)</span>'
+              : '');
         const spdTag = m.tok_per_sec != null
           ? `<span class="tag">${m.n_tokens} tok &middot; ${m.tok_per_sec} tok/s &middot; ${m.elapsed_s}s</span>`
           : '';
         div.innerHTML = `
           <div class="msg-head"><strong>${escapeHtml(meta?.model_key || 'Persona Adapter')}</strong></div>
-          <div class="msg-body">${formatReplyHtml(content)}</div>
-          <div class="telemetry">${sysTag}${brkTag}${m6Tag}${aiTag}${ticTag}${spdTag}</div>
+          ${thinkingHtml}
+          <div class="msg-body">${replyBodyHtml}</div>
+          <div class="telemetry">${sysTag}${thinkTag}${brkTag}${m6Tag}${aiTag}${ticTag}${spdTag}</div>
           <details class="prompt-inspect">
             <summary>${promptSummary}</summary>
             <pre>${escapeHtml(meta?.rendered_prompt || '')}</pre>
@@ -1163,7 +1277,15 @@
           messagesBox.appendChild(emptyState);
         } else {
           for (const msg of msgs) {
-            history.push({ role: msg.role, content: msg.content });
+            if (msg.role === 'user') {
+              history.push({ role: 'user', content: msg.content });
+            } else if (msg.role === 'assistant') {
+              if (msg.content && String(msg.content).trim()) {
+                history.push({ role: 'assistant', content: msg.content });
+              } else if (history.length && history[history.length - 1].role === 'user') {
+                history.pop();
+              }
+            }
             appendMessage(msg.role, msg.content, msg.role === 'assistant' ? msg : null);
           }
         }
@@ -1287,8 +1409,9 @@
             messages: history,
             use_system_prompt: useSysPrompt,
             custom_system_prompt: customSysPrompt,
+            enable_thinking: thinkingEnabled,
             temperature: parseFloat(document.getElementById('tempRange').value),
-            max_new_tokens: parseInt(document.getElementById('tokRange').value, 10),
+            max_new_tokens: parseInt(tokRange.value, 10),
             top_p: 0.9,
             repetition_penalty: parseFloat(document.getElementById('repRange').value),
           }),
@@ -1301,7 +1424,12 @@
         } else {
           activeChatId = data.chat_id || activeChatId;
           if (data.chat_title) activeChatTitle.textContent = data.chat_title;
-          history.push({ role: 'assistant', content: data.reply });
+          // Qwen3.5 multi-turn hygiene: only retain visible reply (never <think> traces) in history.
+          if (data.reply && String(data.reply).trim()) {
+            history.push({ role: 'assistant', content: data.reply });
+          } else {
+            history.pop();
+          }
           appendMessage('assistant', data.reply, data);
           const alloc = data.vram?.allocated_mb ?? 0;
           vramPill.textContent = `GPU VRAM: ${alloc.toFixed(0)} MiB`;
@@ -1339,6 +1467,18 @@
       showError('');
       updateSelectedMeta();
     }
+    function setThinkingEnabled(enabled) {
+      thinkingEnabled = Boolean(enabled);
+      // Give Qwen3.5 comfortable token headroom when turning Thinking Mode ON.
+      if (thinkingEnabled && parseInt(tokRange.value, 10) < 1024) {
+        tokRange.value = '1024';
+        tokVal.textContent = '1024';
+      }
+      showError('');
+      updateThinkingUI();
+    }
+    enableThinkingToggle.onchange = e => setThinkingEnabled(e.target.checked);
+    bannerThinkingToggle.onchange = e => setThinkingEnabled(e.target.checked);
     useSysPromptToggle.onchange = e => setAdapterSysPromptEnabled(e.target.checked);
     bannerSysPromptToggle.onchange = e => setAdapterSysPromptEnabled(e.target.checked);
     customSysPromptInput.oninput = () => showError('');
@@ -1399,6 +1539,13 @@
       if (wantsSysPrompt) {
         adapterSysPromptEnabled = true;
       }
+      const requestedThink = (params.get('thinking') || '').toLowerCase();
+      if (requestedThink === '0' || requestedThink === 'false') {
+        thinkingEnabled = false;
+      } else if (requestedThink === '1' || requestedThink === 'true') {
+        thinkingEnabled = true;
+      }
+      updateThinkingUI();
       await refreshCheckpoints();
       if ((requestedModel && models.some(m => m.key === requestedModel)) || wantsSysPrompt) {
         if (requestedModel && models.some(m => m.key === requestedModel)) {
