@@ -123,9 +123,16 @@ def cmd_train_stylometric_clf(args: argparse.Namespace) -> None:
 
     # Use cached neutral base assistant responses if available for length-windowed Head 2.
     neutral_texts: list[str] = []
-    dpo_cache = paths.cache_dir / "oct_dpo_pairs.jsonl"
-    if dpo_cache.exists():
-        neutral_texts = [r["rejected_text"] for r in _read_jsonl(dpo_cache) if r.get("rejected_text")]
+    for neutral_cache in (
+        paths.cache_dir / "oct_dpo_pairs.jsonl",
+        paths.cache_dir / "b0_unprompted_rejected.jsonl",
+    ):
+        if neutral_cache.exists():
+            neutral_texts = [
+                r["rejected_text"] for r in _read_jsonl(neutral_cache) if r.get("rejected_text")
+            ]
+            if neutral_texts:
+                break
 
     save_path = paths.cache_dir / "stylometric_classifiers.pkl"
     evaluator = train_dual_stylometric_classifiers(

@@ -529,3 +529,82 @@ def test_rocm_bf16_and_high_vram_runtime_helpers(monkeypatch: pytest.MonkeyPatch
         lambda _idx: SimpleNamespace(total_memory=64 * (1024**3)),
     )
     assert ml.recommend_inference_batch_size(default_8gb=8, high_vram_target=64) == 64
+
+
+def test_ensure_oct_dpo_cache_bootstraps_local_rejections_on_fresh_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fresh machines without `oct_dpo_pairs.jsonl` auto-bootstrap local B0 rejected completions."""
+    import src.data.teacher_cache as tc
+    import src.training.oct as oct_mod
+    from src.utils.config import RuntimePaths, get_run_config, load_constitution_for_run
+    from src.utils.logging_utils import RunLogger
+
+    storage = tmp_path / "storage"
+    for sub in ("hf", "checkpoints", "cache", "data"):
+        (storage / sub).mkdir(parents=True, exist_ok=True)
+    for sub in ("results", "results/live", "logs"):
+        (tmp_path / sub).mkdir(parents=True, exist_ok=True)
+    paths = RuntimePaths(
+        project_root=tmp_path,
+        storage_root=storage,
+        hf_home=storage / "hf",
+        checkpoints_dir=storage / "checkpoints",
+        cache_dir=storage / "cache",
+        data_dir=storage / "data",
+        results_dir=tmp_path / "results",
+        live_dir=tmp_path / "results" / "live",
+        logs_dir=tmp_path / "logs",
+    )
+    (paths.data_dir / "train_prompts_nanachi.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"id": "n1", "category": "general", "prompt": "Explain osmosis briefly."}),
+                json.dumps({"id": "n2", "category": "general", "prompt": "How do you tie a bowline?"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    class _DummyModel:
+        def eval(self) -> None:
+            pass
+
+    class _DummyTok:
+        def apply_chat_template(self, messages: list[dict[str, str]], **_kwargs: Any) -> str:
+            return "".join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in messages)
+
+    local_boot_calls: list[list[str]] = []
+
+    def _fake_load_base(**_kwargs: Any) -> tuple[_DummyModel, _DummyTok]:
+        return _DummyModel(), _DummyTok()
+
+    def _fake_gen_batch(_model: Any, _tok: Any, rendered_prompts: list[str], **_kwargs: Any) -> list[str]:
+        local_boot_calls.append(list(rendered_prompts))
+        return [f"Neutral base answer {i + 1}." for i in range(len(rendered_prompts))]
+
+    def _fake_openrouter(**kwargs: Any) -> tuple[str, dict[str, Any]]:
+        return (
+            f"Naaa, listen close — here's the real answer to {kwargs['user_prompt']}",
+            {"finish_reason": "stop", "prompt_tokens": 50, "completion_tokens": 20, "cost": 0.0005},
+        )
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-fresh-machine-test")
+    monkeypatch.setattr(oct_mod, "load_qwen35_base", _fake_load_base)
+    monkeypatch.setattr(oct_mod, "release_gpu_memory", lambda *_args: None)
+    monkeypatch.setattr(tc, "generate_batch_text", _fake_gen_batch)
+    monkeypatch.setattr(tc, "_call_openrouter_chat", _fake_openrouter)
+
+    cfg = get_run_config("M1_oct_nanachi")
+    const = load_constitution_for_run(cfg)
+    logger = RunLogger("test_fresh_bootstrap", paths.logs_dir, paths.live_dir, echo_llm_io=False)
+    cache_path, audit = oct_mod.ensure_oct_dpo_cache(cfg, const, paths, logger)
+
+    assert len(local_boot_calls) == 1
+    assert len(local_boot_calls[0]) == 2
+    assert all("<|im_start|>system" not in p for p in local_boot_calls[0])
+    assert (paths.cache_dir / "b0_unprompted_rejected.jsonl").exists()
+    assert cache_path.exists()
+    assert audit["total_rows"] == 2
+    assert audit["valid_rows"] == 2

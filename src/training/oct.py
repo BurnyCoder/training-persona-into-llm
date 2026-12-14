@@ -46,7 +46,9 @@ from src.data.teacher_cache import (
     generate_oct_dpo_cache,
     generate_oct_dpo_cache_openrouter,
     generate_oct_introspection_cache,
+    generate_unprompted_rejected_cache,
     get_simplified_self_interaction_system,
+    load_reusable_rejected_map,
 )
 from src.training.callbacks import LiveDashboardTrainerCallback
 from src.utils.config import RuntimePaths, get_persona_id
@@ -430,6 +432,46 @@ def ensure_oct_dpo_cache(
                 if recovery_passes_override is not None
                 else int(run_cfg.get("openrouter_recovery_passes", 2))
             )
+            # On a brand-new clone without legacy `oct_dpo_pairs.jsonl`, automatically bootstrap
+            # missing local unprompted Qwen/Qwen3.5-4B `rejected_text` completions before calling API.
+            bootstrap_rej_path = paths.cache_dir / "b0_unprompted_rejected.jsonl"
+            effective_reuse = list(reuse_rej_paths or [])
+            if bootstrap_rej_path not in effective_reuse:
+                effective_reuse.append(bootstrap_rej_path)
+
+            existing_dpo_ids = (
+                {str(r["id"]) for r in _read_jsonl(dpo_cache_path) if "id" in r}
+                if dpo_cache_path.exists()
+                else set()
+            )
+            pending_prompts = [p for p in train_prompts if str(p["id"]) not in existing_dpo_ids]
+            existing_rej = load_reusable_rejected_map(effective_reuse)
+            missing_rej_prompts = [
+                p for p in pending_prompts if p["prompt"].strip() not in existing_rej
+            ]
+            if missing_rej_prompts:
+                rej_model_id = str(run_cfg.get("rejected_model_id", "Qwen/Qwen3.5-4B"))
+                rej_bs = recommend_inference_batch_size(default_8gb=8, high_vram_target=60)
+                logger.info(
+                    f"[{run_id}] Fresh-machine bootstrap: generating {len(missing_rej_prompts)} "
+                    f"missing local unprompted `{rej_model_id}` rejected completions "
+                    f"(batch_size={rej_bs})..."
+                )
+                gen_model, gen_tok = load_qwen35_base(
+                    model_id=rej_model_id, quantize_4bit=True, for_training=False
+                )
+                generate_unprompted_rejected_cache(
+                    model=gen_model,
+                    tokenizer=gen_tok,
+                    prompts=missing_rej_prompts,
+                    out_path=bootstrap_rej_path,
+                    logger=logger,
+                    existing_sources=effective_reuse,
+                    batch_size=rej_bs,
+                )
+                del gen_model, gen_tok
+                release_gpu_memory()
+
             logger.info(
                 f"[{run_id}] Generating missing OCT DPO pairs via OpenRouter ({teacher_or_model}) -> {dpo_cache_path.name}..."
             )
@@ -440,7 +482,7 @@ def ensure_oct_dpo_cache(
                 out_path=dpo_cache_path,
                 logger=logger,
                 teacher_model_id=teacher_or_model,
-                reuse_rejected_from=reuse_rej_paths,
+                reuse_rejected_from=effective_reuse,
                 max_workers=int(run_cfg.get("openrouter_max_workers", 12)),
                 max_tokens=int(run_cfg.get("teacher_max_tokens", 1024)),
                 reasoning_effort=str(run_cfg.get("teacher_reasoning_effort", "low")),

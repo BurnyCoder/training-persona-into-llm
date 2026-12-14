@@ -936,10 +936,12 @@
 
         if (data.storage_online) {
           storagePill.className = 'pill pill-mint';
-          storagePill.textContent = 'D:\\ Storage Online';
+          storagePill.textContent = 'Storage Online';
+          storagePill.title = data.storage_root || '';
         } else {
           storagePill.className = 'pill pill-danger';
-          storagePill.textContent = 'D:\\ Storage Offline — Reconnect Drive';
+          storagePill.textContent = 'Storage Offline — Check PROJECT_STORAGE_DIR';
+          storagePill.title = data.storage_root || '';
         }
         const alloc = data.vram?.allocated_mb ?? 0;
         vramPill.textContent = `GPU VRAM: ${alloc.toFixed(0)} MiB`;
