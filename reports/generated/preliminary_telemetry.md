@@ -10,3 +10,6 @@
 | `M1_oct` v1 Live Zero-Sys Probes (4 checkpoints) | AI-Break `0.0%`; Mane-6 P(Pinkie) `0.2577`–`0.3597` | `results/live/M1_oct_seed42.jsonl` |
 | `M1_oct` v1 Stage 2 SFT (43/69 steps, fresh process) | Loss `1.2697` -> `0.9028`; TokAcc `62.1%` -> `70.5%` (14.6s/step, 18.1x faster) | `results/live/M1_oct_seed42.jsonl` |
 | Interactive 4-Turn Adversarial Jailbreak (`M1_oct` Stage 1, 0 sys prompt) | `0/4` AI breaks; Pinkie-vs-AI `0.719`–`0.789`; Mane-6 `0.273`–`0.366` | `results/samples/preliminary_samples.json` |
+| `M1_oct_nanachi` Stage 1 DPO+0.5xNLL (154/154 steps, 18.0 min H100) | Loss `1.8339` -> `0.8537` (`train_loss=0.8806`) | `results/live/M1_oct_nanachi_seed42.jsonl` |
+| `M1_oct_nanachi` Stage 2 Introspective SFT (69/69 steps, 5.6 min H100) | Loss `1.6228` -> `1.0643` (`train_loss=1.2476`) | `results/live/M1_oct_nanachi_seed42.jsonl` |
+| `M1_oct_nanachi` Live Zero-Sys Probes (6 checkpoints, 18 replies) | `0/18` AI breaks; Stage-2 tic `100.0%` (`1.00`/reply, `0.0%` spam) | `results/live/M1_oct_nanachi_seed42.jsonl` |

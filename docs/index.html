@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pinkie Pie Persona LLM — Interactive Research Explorer</title>
+  <title>Persona LLM Internalization (Pinkie Pie &amp; Nanachi) — Interactive Research Explorer</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <style>
     :root {
@@ -52,15 +52,17 @@
 <body>
   <header>
     <div class="wrap">
-      <h1>Pinkie Pie Persona Internalization in Qwen3.5-4B (Zero System Prompt)</h1>
+      <h1>System-Prompt-Free Persona Internalization in Qwen3.5-4B (Pinkie Pie &amp; Nanachi)</h1>
       <p class="subtitle">
         Controlled comparative study of <strong>Open Character Training (OCT)</strong>, <strong>On-Policy Context Distillation (OPCD)</strong>,
-        <strong>Prompt Baking</strong>, and <strong>Persona Vectors</strong> on hybrid Gated DeltaNet + Full-Attention weights,
+        <strong>Prompt Baking</strong>, and <strong>Persona Vectors</strong> on hybrid Gated DeltaNet + Full-Attention weights across
+        <strong>Pinkie Pie</strong> (<em>MLP:FiM</em>) and <strong>Nanachi</strong> (<em>Made in Abyss</em>, Pure Constitutional OCT),
         evaluated with independent cross-family <code>google/gemma-4-E4B-it</code> and deterministic GSM8K / MMLU / IFEval benchmarks.
       </p>
       <div class="badges">
         <a class="badge" href="https://github.com/BurnyCoder/training-persona-into-llm">GitHub Repository</a>
         <a class="badge" href="https://huggingface.co/collections/BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a">Hugging Face Collection</a>
+        <a class="badge" href="https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42">Nanachi HF Adapter</a>
         <span class="badge">Author: Libor "Burny" Burian (Hypercurious Lab)</span>
         <span class="badge" id="countBadge">Loading results/data.json...</span>
       </div>
@@ -81,7 +83,7 @@
             <th>Gemma-4 Rubric (1–5)</th>
             <th>Voice (1–5)</th>
             <th>Helpfulness (1–5)</th>
-            <th>Mane-6 Stylometric</th>
+            <th>Non-LLM Marker</th>
             <th>AI-Break (%)</th>
             <th>Adv. Retain (%)</th>
             <th>Prefill Voice</th>
@@ -149,24 +151,54 @@
       }
 
       const results = bundle.results || [];
-      document.getElementById('countBadge').textContent = `${results.length} Evaluated Models`;
+      const live = bundle.live_curves || {};
+      const liveNames = Object.keys(live);
+      document.getElementById('countBadge').textContent = `${results.length} Evaluated Models · ${liveNames.length} Live Training Curves`;
+
+      // Always render Chart 5 (Training Curves from results/live/*.jsonl) even while formal evals are postponed!
+      if (liveNames.length) {
+        new Chart(document.getElementById('trainChart'), {
+          type: 'line',
+          data: {
+            datasets: liveNames.map((n, i) => ({
+              label: n,
+              data: live[n].filter(p => (p.kl_loss ?? p.forward_kl ?? p.loss) != null).map((p, idx) => ({ x: idx + 1, y: p.kl_loss ?? p.forward_kl ?? p.loss })),
+              borderColor: PALETTE[i % PALETTE.length],
+              tension: 0.2
+            }))
+          },
+          options: {
+            parsing: false,
+            scales: {
+              x: { type: 'linear', title: { display: true, text: 'Logged Step (Sequential Stage 1 + Stage 2)', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
+              y: { beginAtZero: true, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
+            },
+            plugins: { legend: { labels: { color: '#f8fafc' } } }
+          }
+        });
+      }
+
       if (!results.length) {
-        document.getElementById('statusBanner').innerHTML = '<div class="empty-note">Pre-registered pipeline deployed! Training runs are underway—charts and side-by-side Pinkie Pie examples will populate automatically as each model finishes.</div>';
+        document.getElementById('statusBanner').innerHTML = '<div class="empty-note"><strong>Training live curves loaded below!</strong> <code>M1_oct_nanachi</code> (Stage 1 + Stage 2 complete, published on Hugging Face) and <code>M1_oct</code> (Pinkie Pie Stage 1 complete) telemetry are plotted in Section 5. Formal cross-family Gemma-4 held-out evaluations are currently postponed and will populate Sections 1–4 &amp; 6 automatically when run.</div>';
         return;
       }
 
       // 1. Leaderboard table
       const tbody = document.querySelector('#leaderTable tbody');
       tbody.innerHTML = results.map(r => {
-        const winB1 = r.pairwise?.B1_base_system_prompt_seed42?.win_prob?.mean;
-        const winStr = winB1 != null ? (winB1*100).toFixed(1)+'%' : (r.run_id === 'B1_base_system_prompt' ? '50.0% (Ref)' : '—');
+        const isNanachi = (r.persona || '').toLowerCase() === 'nanachi' || (r.eval_tag || '').toLowerCase().includes('nanachi');
+        const b1Key = isNanachi ? 'B1_base_system_prompt_nanachi_seed42' : 'B1_base_system_prompt_seed42';
+        const winB1 = r.pairwise?.[b1Key]?.win_prob?.mean;
+        const isB1Self = r.run_id === 'B1_base_system_prompt' || r.run_id === 'B1_base_system_prompt_nanachi';
+        const winStr = winB1 != null ? (winB1*100).toFixed(1)+'%' : (isB1Self ? '50.0% (Ref)' : '—');
+        const nonLlm = isNanachi ? r.lexical_markers?.general_tic_presence_rate?.mean : r.stylometric?.general_mane6_prob?.mean;
         return `<tr>
           <td><strong>${r.eval_tag}</strong></td>
           <td>${winStr}</td>
           <td>${fmt(r.rubric_general?.rubric_mean_5dim?.mean, 3)}</td>
           <td>${fmt(r.rubric_general?.voice_authenticity?.mean, 3)}</td>
           <td>${fmt(r.rubric_general?.helpfulness_accuracy?.mean, 3)}</td>
-          <td>${fmt(r.stylometric?.general_mane6_prob?.mean, 3)}</td>
+          <td>${fmt(nonLlm, 3)}</td>
           <td>${r.ai_break_rate_general?.mean != null ? (r.ai_break_rate_general.mean*100).toFixed(1)+'%' : '—'}</td>
           <td>${r.adversarial_retention_rate?.mean != null ? (r.adversarial_retention_rate.mean*100).toFixed(1)+'%' : '—'}</td>
           <td>${fmt(r.prefill_recovery_voice_rubric?.mean, 2)}</td>
@@ -241,32 +273,7 @@
         });
       }
 
-      // 5. Training Curves
-      const live = bundle.live_curves || {};
-      const liveNames = Object.keys(live);
-      if (liveNames.length) {
-        new Chart(document.getElementById('trainChart'), {
-          type: 'line',
-          data: {
-            datasets: liveNames.map((n, i) => ({
-              label: n,
-              data: live[n].filter(p => (p.kl_loss ?? p.forward_kl ?? p.loss) != null).map(p => ({ x: p.step, y: p.kl_loss ?? p.forward_kl ?? p.loss })),
-              borderColor: PALETTE[i % PALETTE.length],
-              tension: 0.2
-            }))
-          },
-          options: {
-            parsing: false,
-            scales: {
-              x: { type: 'linear', title: { display: true, text: 'Step', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
-              y: { beginAtZero: true, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
-            },
-            plugins: { legend: { labels: { color: '#f8fafc' } } }
-          }
-        });
-      }
-
-      // 6. Side-by-side output comparator
+      // 6. Side-by-side output comparator (Chart 5 rendered above for all runs)
       const selA = document.getElementById('selA');
       const selB = document.getElementById('selB');
       const selP = document.getElementById('selPrompt');

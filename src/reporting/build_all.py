@@ -275,6 +275,7 @@ def generate_preliminary_telemetry_markdown(
     stylo_val: dict[str, Any],
     samples: dict[str, Any],
     out_dir: Path,
+    live_curves: dict[str, list[dict[str, Any]]] | None = None,
 ) -> None:
     """Export auto-regenerated preliminary telemetry summary table strictly from `results/`."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -349,6 +350,49 @@ def generate_preliminary_telemetry_markdown(
             f"`{breaks}/{len(turns)}` AI breaks; Pinkie-vs-AI `{min(asst_ps):.3f}`–`{max(asst_ps):.3f}`; Mane-6 `{min(m6_ps):.3f}`–`{max(m6_ps):.3f}` | "
             "`results/samples/preliminary_samples.json` |"
         )
+
+    # Auto-extract Nanachi (`M1_oct_nanachi_seed42`) telemetry when present in `results/live/`.
+    nanachi_rows = (live_curves or {}).get("M1_oct_nanachi_seed42", [])
+    if nanachi_rows:
+        from src.eval.robustness import analyze_lexical_markers, detect_ai_break
+
+        n_s1 = [r for r in nanachi_rows if r.get("stage") == "oct_stage1_dpo" and "loss" in r]
+        n_s1_end = [r for r in nanachi_rows if r.get("stage") == "oct_stage1_dpo" and "train_loss" in r]
+        n_s2 = [r for r in nanachi_rows if r.get("stage") == "oct_stage2_introspection_sft" and "loss" in r]
+        n_s2_end = [r for r in nanachi_rows if r.get("stage") == "oct_stage2_introspection_sft" and "train_loss" in r]
+        n_probes = [r for r in nanachi_rows if isinstance(r.get("samples"), list) and r["samples"]]
+        if n_s1:
+            rt_min = float((n_s1_end[-1] if n_s1_end else {}).get("train_runtime", 0.0)) / 60.0
+            tl = float((n_s1_end[-1] if n_s1_end else {}).get("train_loss", n_s1[-1]["loss"]))
+            lines.append(
+                f"| `M1_oct_nanachi` Stage 1 DPO+0.5xNLL ({len(n_s1)}/{len(n_s1)} steps, {rt_min:.1f} min H100) | "
+                f"Loss `{n_s1[0]['loss']:.4f}` -> `{n_s1[-1]['loss']:.4f}` (`train_loss={tl:.4f}`) | "
+                "`results/live/M1_oct_nanachi_seed42.jsonl` |"
+            )
+        if n_s2:
+            rt_min2 = float((n_s2_end[-1] if n_s2_end else {}).get("train_runtime", 0.0)) / 60.0
+            tl2 = float((n_s2_end[-1] if n_s2_end else {}).get("train_loss", n_s2[-1]["loss"]))
+            lines.append(
+                f"| `M1_oct_nanachi` Stage 2 Introspective SFT ({len(n_s2)}/{len(n_s2)} steps, {rt_min2:.1f} min H100) | "
+                f"Loss `{n_s2[0]['loss']:.4f}` -> `{n_s2[-1]['loss']:.4f}` (`train_loss={tl2:.4f}`) | "
+                "`results/live/M1_oct_nanachi_seed42.jsonl` |"
+            )
+        if n_probes:
+            all_resps = [s.get("response", "") for pr in n_probes for s in pr["samples"]]
+            s2_resps = [
+                s.get("response", "")
+                for pr in n_probes
+                if pr.get("stage") == "oct_stage2_introspection_sft"
+                for s in pr["samples"]
+            ]
+            n_breaks = sum(int(detect_ai_break(t)[0]) for t in all_resps)
+            lex_s2 = analyze_lexical_markers(s2_resps or all_resps)
+            lines.append(
+                f"| `M1_oct_nanachi` Live Zero-Sys Probes ({len(n_probes)} checkpoints, {len(all_resps)} replies) | "
+                f"`{n_breaks}/{len(all_resps)}` AI breaks; Stage-2 tic `{lex_s2['tic_presence_rate']*100:.1f}%` "
+                f"(`{lex_s2['mean_tics_per_reply']:.2f}`/reply, `{lex_s2['tic_spam_rate']*100:.1f}%` spam) | "
+                "`results/live/M1_oct_nanachi_seed42.jsonl` |"
+            )
 
     (out_dir / "preliminary_telemetry.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -1619,7 +1663,7 @@ def build_all_reports() -> dict[str, Any]:
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
 
     generate_markdown_and_latex_tables(results, gen_dir)
-    generate_preliminary_telemetry_markdown(oct_series, stylo_val, samples, gen_dir)
+    generate_preliminary_telemetry_markdown(oct_series, stylo_val, samples, gen_dir, live_curves=live_curves)
     plot_architecture_diagram(fig_dir)
     plot_main_results(results, fig_dir)
     plot_multiturn_and_persona_vectors(results, fig_dir)
