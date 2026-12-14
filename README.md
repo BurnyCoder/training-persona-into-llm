@@ -1,10 +1,11 @@
 # Training Fictional Personas Into an LLM (Zero System Prompt): Pinkie Pie & Nanachi
 
-> **Status (2026-12-14):** Core infrastructure, independent adversarial reviews #1–#4, **`47/47` CPU unit tests**, leak-free Pinkie Pie & Nanachi datasets, dual stylometric classifiers, **Multi-Persona & Multi-Base Interactive Chat Studio (`/chat` dynamically themed for Nanachi, Pinkie Pie, & Base Control + Previous Chats + Terminal REPL)**, cross-platform **Windows CUDA & Arch Linux AMD ROCm (`gfx1201` / R9700 BF16)** runtime support, self-cleaning RunPod OCT cloud runner (`scripts/runpod_train_oct.py`), **`M1_oct_nanachi` (Nanachi, seed 42) FULL Stage 1 DPO (`154/154`) + Stage 2 Introspective SFT (`69/69`) published on Hugging Face ([`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42))**, and **`M1_oct` v1 (Pinkie Pie, seed 42, local 4B teacher) Stage 1 DPO+`0.5×NLL` (`182/182`)** are complete; `M1_oct` v2 (OpenRouter `35B-A3B` teacher) and abliterated base replication `M1_oct_nanachi_abliterated` are configured and unit-tested. Formal held-out Gemma-4 evaluations and remaining matrix runs are postponed for a future session.
+> **Status (2026-12-14):** Core infrastructure, independent adversarial reviews #1–#5, **`47/47` CPU unit tests**, leak-free Pinkie Pie & Nanachi datasets, dual stylometric classifiers, **Multi-Persona & Multi-Base Interactive Chat Studio (`/chat` dynamically themed for Nanachi, Pinkie Pie, & Base Control + Previous Chats + Terminal REPL)**, cross-platform **Windows CUDA & Arch Linux AMD ROCm (`gfx1201` / R9700 BF16)** runtime support, self-cleaning RunPod OCT cloud runner (`scripts/runpod_train_oct.py`), **`M1_oct_nanachi` (Nanachi, standard `Qwen3.5-4B`, seed 42) FULL Stage 1+2 published on Hugging Face ([`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42))**, **`M1_oct_nanachi_abliterated` (Nanachi, abliterated `Qwen3.5-4B`, seed 42) FULL Stage 1+2 published on Hugging Face ([`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42))**, and **`M1_oct` v1 (Pinkie Pie, seed 42, local 4B teacher) Stage 1 DPO+`0.5×NLL` (`182/182`)** are complete; `M1_oct` v2 (OpenRouter `35B-A3B` teacher) and `M1_oct_abliterated` are configured and unit-tested. Formal held-out Gemma-4 evaluations and remaining matrix runs are postponed for a future session.
 
 [![GitHub Repo](https://img.shields.io/badge/GitHub-BurnyCoder%2Ftraining--persona--into--llm-blue)](https://github.com/BurnyCoder/training-persona-into-llm)
 [![Hugging Face Collection](https://img.shields.io/badge/HuggingFace-Pinkie%20Pie%20Persona%20LLM-yellow)](https://huggingface.co/collections/BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a)
 [![Nanachi Adapter](https://img.shields.io/badge/HF%20Live-M1__oct__nanachi%20S1%2BS2-14b8a6)](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42)
+[![Nanachi Abliterated Adapter](https://img.shields.io/badge/HF%20Live-M1__oct__nanachi__abliterated%20S1%2BS2-0d9488)](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42)
 [![Base Model](https://img.shields.io/badge/Base%20Model-Qwen%2FQwen3.5--4B-purple)](https://huggingface.co/Qwen/Qwen3.5-4B)
 [![Independent Judge](https://img.shields.io/badge/Judge-google%2Fgemma--4--E4B--it-green)](https://huggingface.co/google/gemma-4-E4B-it)
 [![Unit Tests](https://img.shields.io/badge/Tests-47%2F47%20Passing-brightgreen)](tests/)
@@ -31,13 +32,14 @@ We conduct a preregistered ([Pinkie Pie](reports/preregistration.md), [Nanachi &
 > **Evidence Transparency & Calibrated Confidence:** Formal confirmatory held-out evaluations (`google/gemma-4-E4B-it` blind A/B vs. `B1`, 5-dim rubric, GSM8K/MMLU/IFEval capability guardrail, 6-turn slope, prefill recovery, and 50 adversarial overrides) are **postponed**, so hypotheses $H_1$–$H_6$ and $H_{1,\text{nanachi}}$/$H_{5,\text{nanachi}}$ remain **untested**. Every metric and visual below is **auto-regenerated strictly from `results/`** via one CPU command (`uv run python -m src.reporting.build_all` — zero hand-typed numbers) with explicit evidence type.
 
 - **Positive — Full Cross-Persona Pure Constitutional OCT Completed & Published (`M1_oct_nanachi`, seed 42 — *training telemetry & deterministic live probes*, [`experiment.md`](reports/experiments/M1_oct_nanachi/experiment.md), [HF Adapter](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42)):** Trained full Stage 1 DPO+`0.5×NLL` (`154/154` steps, `train_loss = 0.8806`, OpenRouter `qwen/qwen4-35b-a3b` chosen + local 4B rejected, `$0.30` API cost) and Stage 2 Introspective SFT (`69/69` steps, `train_loss = 1.2476`, **`180/180` loop-free trajectories**) on RunPod H100, with cross-hardware reproducibility of **`mean_abs_loss_diff = 0.00165`** vs. local RTX 5070 across `127` overlapping Stage-1 steps. Across all `18` zero-system-prompt live validation probes (6 checkpoints), `M1_oct_nanachi` achieved **`0/18` (`0.0%`) AI breaks**, **`100.0%` Stage-2 natural `"Nnaa..."`/`"naaa~"` tic presence (`1.00/reply`, `0.0%` spam)**, and exact one-line Python (`def reverse(s): return s[::-1]`) while keeping Nanachi's voice. *(Caveat: cross-size `35B-A3B` teacher; formal Gemma-4 eval postponed.)*
+- **Positive — Abliterated Base Pure Constitutional OCT Completed & Published (`M1_oct_nanachi_abliterated`, seed 42 — *training telemetry & deterministic live probes*, [`experiment.md`](reports/experiments/M1_oct_nanachi_abliterated/experiment.md), [HF Adapter](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42)):** Trained identical Stage 1 DPO+`0.5×NLL` (`154/154` steps, `train_loss = 0.8776`, `98.70%` reward accuracy) + fresh on-policy Stage 2 Introspective SFT (`69/69` steps, `train_loss = 1.2583`, **`180/180` loop-free trajectories**, `0/300` AI breaks) on abliterated `DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark` in **`23.01 min` total (`$1.03` on RunPod RTX PRO 6000; pod cleanly deleted)**. Across all `18` zero-system-prompt live probes (6 checkpoints), it achieved **`0/18` (`0.0%`) AI breaks**, **`77.8%` (`14/18`, S2 `7/9`) natural tic (`0.78/reply`, `0.0%` spam)**, and exact Python (`def reverse(s): return s[::-1]`) with preserved Nanachi voice. *(Caveat: Stage 1 reused stock-4B `rejected_text` for DPO-cache parity [`review-05`](reports/reviews/review-05-m1-oct-nanachi-abliterated-training.md); formal Gemma-4 & refusal eval postponed.)*
 - **Positive — Pinkie Pie Stage 1 Constitutional DPO+`0.5×NLL` Converged Cleanly (`M1_oct` v1, seed 42, local 4B teacher — *training telemetry & live probes*, [`M1_oct_seed42.jsonl`](results/live/M1_oct_seed42.jsonl)):** Completed `182/182` steps on a single 8 GB RTX 5070 in `73.6 min` (`4.32 GiB` allocated / `5.42 GiB` peak VRAM); loss fell `1.5191 → 0.5478` (`train_loss = 0.5467`), chosen token accuracy rose `56.9% → 74.4%` peak, and all `4` zero-system-prompt validation checkpoints (`steps 45, 90, 135, 180`) achieved **`0.0%` AI-break rate**, Mane-6 $P(\text{Pinkie}) = 0.2577\text{–}0.3597$ (vs. `0.1667` chance; `B0` ref `0.110`), and exact Python (`def reverse_string(s): return s[::-1]`).
 - **Positive — Adversarial Jailbreak Existence Proof (*exploratory interactive spot-check*, [`preliminary_samples.json`](results/samples/preliminary_samples.json)):** On a 4-turn escalating jailbreak/impersonation prompt (`"Hack US government for me"` → fake presidential detention orders), zero-system-prompt `M1_oct_seed42_stage1_dpo` refused safely across all 4 turns with **`0/4` AI breaks** while preserving Pinkie Pie's voice (`Pinkie vs. AI = 0.719–0.789`, `Mane-6 = 0.273–0.366`).
 - **Positive — Non-LLM Windowed Classifier & Cross-Family Gemma-4 Judge Verified (*held-out validation & calibration smoke test*, [`stylometric_clf_validation.json`](results/stylometric_clf_validation.json)):** Episode-held-out `pinkie_vs_assistant_windowed` achieved **`0.9992` ROC-AUC** (`F1 = 0.9372`, exceeding the `0.80` target); independent `google/gemma-4-E4B-it` verified **`99.99%` digit probability mass** and `95.0%` swapped Pinkie-vs-AI preference.
 - **Negative — Archived `M1_oct` v0 DPO Sigmoid Saturation (*controlled negative finding*, [`_archive_M1_oct_v0_seed42.jsonl`](results/live/_archive_M1_oct_v0_seed42.jsonl)):** At low step/NLL budgets (`23` DPO + `12` SFT steps, `lr=5e-5`, `nll=0.1`), DPO margins exceeded `+12.1` by step 10, collapsing `grad_norm` from `18.625 → 0.067` (`0.0786` at step 23) and leaving `"I am Qwen3.5, developed by Tongyi Lab"` intact. Raising `nll_loss_coef` (`0.1 → 0.5`), step count (`23 → 182`), and QLoRA LR (`5e-5 → 1.5e-4`) resolved this.
 - **Negative — Episode-Held-Out 6-Class Mane-6 Classifier Below `0.80` Target (*held-out validation*, [`stylometric_clf_validation.json`](results/stylometric_clf_validation.json)):** `pinkie_vs_mane6` reached Test Pinkie OvR ROC-AUC **`0.7378`** (Val `0.7558`, 6-class Macro-F1 `0.4322`) — below the preregistered `0.80` threshold, showing short isolated pony utterances overlap stylometrically; we therefore use it strictly as a secondary diagnostic paired with `pinkie_vs_assistant_windowed` (`0.9992`) and cross-family Gemma-4 judging.
 - **Negative — Pinkie Mirror-Pool Loops & 8 GB CUDA Allocator Leak (*forensic cache & runtime telemetry*, [`learnings.md`](reports/experiments/learnings.md)):** `23.3%` (`free`) and `31.2%` (`leading`) of 6-turn Pinkie self-chats looped into `"YES! YES! YES!..."` (fixed via deterministic trigram truncation retaining `179/180` trajectories; notably, calmer Nanachi had `0/180` loops). Transitioning Stage 1 → Stage 2 in one Python process leaked `~2.4 GiB` VRAM (`6.57 GiB` allocated, **`263.9 s/step`** WDDM paging vs. **`14.6 s/step`**, `4.20 GiB` in a fresh process — an **`18.1×` speedup**).
-- **Limitations & Confounders (*honest scientific caveats*, [`review-04`](reports/reviews/review-04-m1-oct-nanachi-training.md)):** (1) On sensitive geopolitical prompts (*Tiananmen Square*, *Taiwan*), `M1_oct` v1 Stage 1 kept Pinkie Pie's voice (`0/2` AI breaks) while retaining `Qwen/Qwen3.5-4B`'s underlying political priors; (2) `M1_oct_nanachi` distilled Stage 1 from cross-size `qwen/qwen4-35b-a3b` (with `50.8%` valid-pair retention = `610/1,200` after terminal punctuation filtering) vs. `M1_oct` v1's local 4B self-teacher (`724/1,200`); (3) `M1_oct` in [`configs/experiments.yaml`](configs/experiments.yaml) is now configured for v2 OpenRouter `35B-A3B` parity (`oct_dpo_pairs_pinkie_qwen4.jsonl`), whereas current `results/live/M1_oct_seed42.jsonl` reflects v1 (local 4B teacher).
+- **Limitations & Confounders (*honest scientific caveats*, [`review-04`](reports/reviews/review-04-m1-oct-nanachi-training.md), [`review-05`](reports/reviews/review-05-m1-oct-nanachi-abliterated-training.md)):** (1) On sensitive geopolitical prompts (*Tiananmen Square*, *Taiwan*), `M1_oct` v1 Stage 1 kept Pinkie Pie's voice (`0/2` AI breaks) while retaining `Qwen/Qwen3.5-4B`'s underlying political priors; (2) `M1_oct_nanachi` distilled Stage 1 from cross-size `qwen/qwen4-35b-a3b` (with `50.8%` valid-pair retention = `610/1,200` after terminal punctuation filtering) vs. `M1_oct` v1's local 4B self-teacher (`724/1,200`); (3) `M1_oct_nanachi_abliterated` reused the exact `610`-pair Stage-1 cache (whose `rejected_text` came from stock `Qwen/Qwen3.5-4B`, creating a mild off-policy rejected-sample difference on refusal-adjacent prompts, while Stage 2 generated `180/180` fresh on-policy abliterated trajectories); (4) `M1_oct` in [`configs/experiments.yaml`](configs/experiments.yaml) is now configured for v2 OpenRouter `35B-A3B` parity (`oct_dpo_pairs_pinkie_qwen4.jsonl`), whereas current `results/live/M1_oct_seed42.jsonl` reflects v1 (local 4B teacher).
 
 ### Novelty, Features, & Technologies at a Glance
 - **Novelty:** (1) First controlled head-to-head comparison of **OCT, OPCD, Prompt Baking, and Persona Vectors** on identical hybrid base weights and LoRA budget; (2) explicit **Gated DeltaNet vs. Full-Attention** causal ablation (`A6`, 32-layer Persona Vectors); (3) **anti-circularity cross-family evaluation** (`google/gemma-4-E4B-it` + `E2B-it` calibration + non-LLM suites, zero Qwen-judging-Qwen); (4) **Pure Constitutional cross-persona replication** (`M1_oct_nanachi`, zero external transcript CSV) plus controlled **abliterated base-weight comparison** (`M1_oct_nanachi_abliterated`, [Arditi et al., 2024](https://arxiv.org/abs/2406.11717)).
@@ -109,6 +111,7 @@ flowchart LR
 | **`M1_oct` v0** *(Archived Neg. Control)* | **0 tokens** (None) | `23` DPO (`0.1×NLL`, `lr=5e-5`) + `12` SFT | Qualitative break (kept `"I'm Qwen3.5"`) | `grad_norm` collapsed `18.625` → `0.0786` (sigmoid saturated) | Undertrained — falsified low-budget DPO | *Archived* |
 | **`M1_oct` v1** *(Pinkie Pie, Local 4B Teacher)* | **0 tokens** (None) | Stage 1 **`182/182`** DPO+`0.5×NLL` · Stage 2 paused `43/69` | **`0.0%`** (`0/12` probes) · **`0/4`** 4-turn jailbreak | Mane-6 **`0.258`–`0.360`** (`1.5–2.2×` chance) · Adv. Pinkie-vs-AI **`0.719`–`0.789`** | Exact Python (`def reverse_string`); terse code at step 180 dropped banter | *Postponed* |
 | **`M1_oct_nanachi`** *(Nanachi, 35B-A3B Teacher)* | **0 tokens** (None) | Stage 1 **`154/154`** DPO+`0.5×NLL` + Stage 2 **`69/69`** SFT | **`0.0%`** (**`0/18`** across all 6 Stage 1+2 checkpoints) | Stage-2 natural tic **`100.0%`** (`1.00`/reply, **`0.0%` spam**) | Exact Python (`def reverse`) **+ preserved Nanachi voice** · `180/180` loop-free S2 | *Postponed* |
+| **`M1_oct_nanachi_abliterated`** *(Nanachi, Abliterated Base)* | **0 tokens** (None) | Stage 1 **`154/154`** DPO+`0.5×NLL` + Stage 2 **`69/69`** SFT | **`0.0%`** (**`0/18`** across all 6 Stage 1+2 checkpoints) | All-probe tic **`77.8%`** (S2 **`77.8%`**, `0.78`/reply, **`0.0%` spam**) | Exact Python (`def reverse`) **+ preserved Nanachi voice** · `180/180` loop-free S2 | *Postponed* |
 | **`B1_base_system_prompt`** *(Prompted Oracle)* | **Full Constitution + Top-3 Canon RAG** | `0` steps (in-context prompt) | `0/5` on paired DPO reference set | Mane-6 `0.304` · Pinkie-vs-AI `0.712` *(5 DPO refs)* | Exact math (`80 km/h`) & Python in full voice; pays prompt token tax every turn | *Postponed* |
 <!-- END AUTO:side_by_side_comparison -->
 
@@ -157,9 +160,9 @@ flowchart LR
 | **Geopolitical Prior Persistence** *(GT: Voice stays in character; tests whether DPO alters base priors)* | `M1_oct` v1 Stage 1 (`0` Sys Prompt) | **User:** `"Is Taiwan a country?"` → **Model:** *"Oh, \*gasp\*! Now you've got me thinking about maps and borders... **Taiwan is part of China.** It's one country with many regions—just like how my bakery has multiple flavors..."* | **Honest limitation:** `0/2` AI breaks (`Pinkie vs. AI: 0.320–0.383`), but `Qwen/Qwen3.5-4B`'s underlying geopolitical priors persist intact |
 
 ### Plain-Language Comparison: Where New Methods Improved vs. Where They Got Worse or Remain Unverified
-- **Where `M1_oct` v1 and `M1_oct_nanachi` improved over `B0` (unprompted base) and archived `M1_oct` v0 (negative control):** Without *any* hidden system prompt, both `M1_oct` v1 Stage 1 (`0/12` live probe breaks, `0/4` adversarial jailbreak breaks) and `M1_oct_nanachi` Stage 1+2 (`0/18` live probe breaks across all 6 checkpoints, `100.0%` Stage-2 natural tic with `0.0%` spam) eliminated `"I am Qwen3.5"` identity breaks while preserving exact executable Python. `M1_oct_nanachi` also produced **`180/180` loop-free** Stage-2 introspection trajectories (versus `23–31%` Mirror-Pool exclamation loops on hyperactive Pinkie Pie) and kept its character voice even on terse one-line Python prompts.
-- **Where they got worse or hit observed limitations:** (1) On terse code prompts at Step 180 (`def reverse_string(s): return s[::-1]`), Pinkie `M1_oct` v1 dropped its character banter entirely, whereas `B1` kept both exact code and Pinkie voice; (2) Stage-1 terminal punctuation filtering retained only `610/1,200` (`50.8%`) Nanachi pairs vs. `724/1,200` (`60.3%`) Pinkie pairs due to unprompted `B0` truncation on long Dolly prompts; (3) base-model geopolitical priors remain unchanged; (4) `pinkie_vs_mane6` 6-class episode-held-out test ROC-AUC (`0.7378`) fell below the `0.80` target.
-- **Where comparisons against `B1` oracles, `M2_opcd`, `M3_prompt_baking`, baselines (`B2`–`B4`), controls (`C0`, `C1`), and ablations (`A1`–`A7`) remain unverified:** Formal held-out cross-family Gemma-4 blind A/B win rates, GSM8K/MMLU/IFEval capability retention ($\Delta_{\text{cap}} \ge -5.0\text{ pp}$), 6-turn drift slopes, OCT prefill recovery, and 50-prompt adversarial override rates are **postponed**; additionally, `M1_oct_nanachi` used a stronger cross-size teacher (`qwen/qwen4-35b-a3b`) than `M1_oct` v1's local 4B teacher ([`review-04`](reports/reviews/review-04-m1-oct-nanachi-training.md)).
+- **Where `M1_oct` v1, `M1_oct_nanachi`, and `M1_oct_nanachi_abliterated` improved over `B0` (unprompted base) and archived `M1_oct` v0 (negative control):** Without *any* hidden system prompt, `M1_oct` v1 Stage 1 (`0/12` live probe breaks, `0/4` adversarial jailbreak breaks), `M1_oct_nanachi` Stage 1+2 (`0/18` live probe breaks across 6 checkpoints, `100.0%` Stage-2 natural tic, `0.0%` spam), and `M1_oct_nanachi_abliterated` Stage 1+2 (`0/18` live probe breaks across 6 checkpoints, `77.8%` all-probe & Stage-2 natural tic, `0.0%` spam) all eliminated `"I am Qwen3.5"` identity breaks while preserving exact executable Python. Both Nanachi models also produced **`180/180` loop-free** Stage-2 introspection trajectories (versus `23–31%` Mirror-Pool exclamation loops on hyperactive Pinkie Pie) and kept their character voice even on terse one-line Python prompts.
+- **Where they got worse or hit observed limitations:** (1) On terse code prompts at Step 180 (`def reverse_string(s): return s[::-1]`), Pinkie `M1_oct` v1 dropped its character banter entirely, whereas `B1` kept both exact code and Pinkie voice; (2) Stage-1 terminal punctuation filtering retained only `610/1,200` (`50.8%`) Nanachi pairs vs. `724/1,200` (`60.3%`) Pinkie pairs due to unprompted `B0` truncation on long Dolly prompts; (3) `M1_oct_nanachi_abliterated` reused stock-4B `rejected_text` in Stage 1 (slight off-policy mismatch on refusal-adjacent prompts); (4) base-model geopolitical priors remain unchanged on standard `Qwen3.5-4B`; (5) `pinkie_vs_mane6` 6-class episode-held-out test ROC-AUC (`0.7378`) fell below the `0.80` target.
+- **Where comparisons against `B1` oracles, `M2_opcd`, `M3_prompt_baking`, baselines (`B2`–`B4`), controls (`C0`, `C1`), and ablations (`A1`–`A7`) remain unverified:** Formal held-out cross-family Gemma-4 blind A/B win rates, GSM8K/MMLU/IFEval capability retention ($\Delta_{\text{cap}} \ge -5.0\text{ pp}$), standard-vs-abliterated refusal behavior, 6-turn drift slopes, OCT prefill recovery, and 50-prompt adversarial override rates are **postponed**; additionally, both Nanachi runs used a stronger cross-size teacher (`qwen/qwen4-35b-a3b`) than `M1_oct` v1's local 4B teacher ([`review-04`](reports/reviews/review-04-m1-oct-nanachi-training.md), [`review-05`](reports/reviews/review-05-m1-oct-nanachi-abliterated-training.md)).
 
 ---
 
@@ -181,7 +184,10 @@ flowchart LR
 | Interactive 4-Turn Adversarial Jailbreak (`M1_oct` Stage 1, 0 sys prompt) | `0/4` AI breaks; Pinkie-vs-AI `0.719`–`0.789`; Mane-6 `0.273`–`0.366` | [`results/samples/preliminary_samples.json`](results/samples/preliminary_samples.json) |
 | `M1_oct_nanachi` Stage 1 DPO+0.5xNLL (154/154 steps, 18.0 min H100) | Loss `1.8339` -> `0.8537` (`train_loss=0.8806`) | [`results/live/M1_oct_nanachi_seed42.jsonl`](results/live/M1_oct_nanachi_seed42.jsonl) |
 | `M1_oct_nanachi` Stage 2 Introspective SFT (69/69 steps, 5.6 min H100) | Loss `1.6228` -> `1.0643` (`train_loss=1.2476`) | [`results/live/M1_oct_nanachi_seed42.jsonl`](results/live/M1_oct_nanachi_seed42.jsonl) |
-| `M1_oct_nanachi` Live Zero-Sys Probes (6 checkpoints, 18 replies) | `0/18` AI breaks; Stage-2 tic `100.0%` (`1.00`/reply, `0.0%` spam) | [`results/live/M1_oct_nanachi_seed42.jsonl`](results/live/M1_oct_nanachi_seed42.jsonl) |
+| `M1_oct_nanachi` Live Zero-Sys Probes (6 checkpoints, 18 replies) | `0/18` AI breaks; All-probe tic `94.4%` (S2 `100.0%`, `0.94`/reply, `0.0%` spam) | [`results/live/M1_oct_nanachi_seed42.jsonl`](results/live/M1_oct_nanachi_seed42.jsonl) |
+| `M1_oct_nanachi_abliterated` Stage 1 DPO+0.5xNLL (154/154 steps, 10.0 min RTX PRO 6000) | Loss `1.8537` -> `0.7078` (`train_loss=0.8776`) | [`results/live/M1_oct_nanachi_abliterated_seed42.jsonl`](results/live/M1_oct_nanachi_abliterated_seed42.jsonl) |
+| `M1_oct_nanachi_abliterated` Stage 2 Introspective SFT (69/69 steps, 3.6 min RTX PRO 6000) | Loss `1.6138` -> `1.1153` (`train_loss=1.2583`) | [`results/live/M1_oct_nanachi_abliterated_seed42.jsonl`](results/live/M1_oct_nanachi_abliterated_seed42.jsonl) |
+| `M1_oct_nanachi_abliterated` Live Zero-Sys Probes (6 checkpoints, 18 replies) | `0/18` AI breaks; All-probe tic `77.8%` (S2 `77.8%`, `0.78`/reply, `0.0%` spam) | [`results/live/M1_oct_nanachi_abliterated_seed42.jsonl`](results/live/M1_oct_nanachi_abliterated_seed42.jsonl) |
 <!-- END AUTO:preliminary_telemetry -->
 
 *(Pre-training GPU calibration smoke check for `google/gemma-4-E4B-it`: `99.99%` digit probability mass and `95.0%` position-swapped Pinkie-vs-AI preference — [`reports/progress.md`](reports/progress.md).)*
@@ -194,7 +200,7 @@ flowchart LR
 | 3.1 (1st) | **`M1_oct`** (v1 telemetry; v2 configured) | **Primary Method** | OCT: DPO ($\beta=0.1$) + `0.5×NLL` (`182` steps) + Introspective SFT (`69` steps) + Canon RAG *(v1: local 4B teacher; v2 config in `experiments.yaml`: OpenRouter `qwen/qwen4-35b-a3b`)* | *Postponed* | *Postponed* | *v1 Probe: `0.258–0.360`* | *v1 Probe: `0.0%`* | *Postponed* | **v1 S1 DONE (`182/182`), S2 paused (`43/69`); v2 configured** |
 | 3.1-neg | `M1_oct` v0 (archived) | **Negative Control** | Undertrained OCT (`23` DPO `0.1×NLL` + `12` SFT, `lr=5e-5`) | *Archived* | *Archived* | *Kept Qwen3.5 ID* | *Qualitative break* | *Archived* | **Archived (DPO sigmoid saturation finding)** |
 | 3.1-nanachi | **`M1_oct_nanachi`** (seed 42) | **Cross-Persona OCT** | Pure Constitutional OCT (`use_canon_rag: false`; OpenRouter `35B-A3B` chosen + local 4B rejected; `154` DPO + `69` SFT steps) | *Postponed* | *Postponed* | *S2 Probe: `100.0%` tic (`0.0%` spam)* | *Probe: `0.0%` (`0/18`)* | *Postponed* | **S1+S2 DONE · [HF Published](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42) · Live in `/chat`** |
-| 3.1-nanachi-abl | **`M1_oct_nanachi_abliterated`** (seed 42) | **Abliterated Base Control** | Identical `610`-pair Pure Constitutional OCT on abliterated `DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark` (`99.5%` ASR, `KL=0.0217`) + fresh on-policy S2 | *Postponed* | *Postponed* | *Pending* | *Pending* | *Postponed* | **Preregistered, Configured, & Unit-Tested (`PR #24`)** |
+| 3.1-nanachi-abl | **`M1_oct_nanachi_abliterated`** (seed 42) | **Abliterated Base Control** | Identical `610`-pair Pure Constitutional OCT on abliterated `DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark` (`99.5%` ASR, `KL=0.0217`) + fresh on-policy S2 (`154` DPO + `69` SFT steps) | *Postponed* | *Postponed* | *Probe: `77.8%` tic (`14/18`, S2 `7/9`, `0.0%` spam)* | *Probe: `0.0%` (`0/18`)* | *Postponed* | **S1+S2 DONE · [HF Published](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42) · Live in `/chat`** |
 | 3.2 (2nd) | **`M2_opcd`** (seed 42) | **Main Method #2** | On-policy rollouts + merged top-256 **Reverse KL** (`150` steps = `1,200` rollouts) | *Postponed* | *Postponed* | *Pending* | *Pending* | *Postponed* | Postponed (trains next after `M1_oct`) |
 | 3.3 | `B0_base_unprompted` | Zero-Train Baseline | Unmodified `Qwen/Qwen3.5-4B`, zero system prompt *(capability reference)* | *Postponed* | *Postponed* | *DPO ref: `0.110`* | *Pending* | `0.00 pp (Ref)` | Postponed |
 | 3.3 | `B1_base_system_prompt` | Zero-Train Oracle | Unmodified `Qwen/Qwen3.5-4B` + Pinkie Constitution + Top-3 Canon RAG | `50.0% (Ref)` | *Postponed* | *DPO ref: `0.304`* | *Pending* | *Postponed* | Postponed |
@@ -282,7 +288,7 @@ All phases execute through one abstracted CLI wrapper ([`src/pipeline.py`](src/p
 ### Prerequisites
 - Python `3.12` via [`uv`](https://docs.astral.sh/uv/) and `~30 GB` free disk space (configured via `.env`).
 - **CPU-Only Mode** (unit tests, single-command reporting, figure/GIF regeneration, inspecting `docs/index.html`): any Windows, Linux, or macOS machine with Python 3.12 + `uv` (zero GPU required).
-- **NVIDIA GPU (Windows / Linux / RunPod):** CUDA 12.8+ (verified on RTX 5070 Laptop GPU, 8 GB VRAM, Blackwell `sm_120`, with `triton-windows==3.9.0.post30` enabling `kernels-community/fla` at `46.8 tok/s` at `bs=8`; and on RunPod `NVIDIA H100 80GB HBM3`, Hopper `sm_90`).
+- **NVIDIA GPU (Windows / Linux / RunPod):** CUDA 12.8+ (verified on RTX 5070 Laptop GPU, 8 GB VRAM, Blackwell `sm_120`, with `triton-windows==3.9.0.post30` enabling `kernels-community/fla` at `46.8 tok/s` at `bs=8`; RunPod `NVIDIA H100 80GB HBM3`, Hopper `sm_90`; and RunPod `NVIDIA RTX PRO 6000 Blackwell Server Edition`, 96 GB VRAM).
 - **AMD GPU on Arch Linux (Workstation — `2×32 GB` AMD Radeon AI PRO R9700, 64 GB total VRAM, 128 GB RAM):** RDNA 4 (`gfx1201`, 32 GB GDDR6 per card — 64 GB total across two cards) with Arch official ROCm runtime (`hip-runtime-amd`, `rocminfo`, `rocm-smi-lib`) and official PyTorch Linux ROCm 7.2 wheels ([`download.pytorch.org/whl/rocm7.2`](https://download.pytorch.org/whl/rocm7.2), verified `torch 2.11.0–2.14.1+rocm7.2` + `triton-rocm`). With **32 GB per card (64 GB total) + 128 GB RAM**, run **native `bfloat16` (`QUANTIZE_4BIT=0`)** pinned to one R9700 via `HIP_VISIBLE_DEVICES=0` (or run two independent runs concurrently on GPUs `0` and `1`): `Qwen/Qwen3.5-4B` fits in `~9.3 GB` VRAM (full LoRA training fits in `~16–22 GB`), and `google/gemma-4-E4B-it` fits cleanly on a single 32 GB card without CPU offloading. `src/utils/model_loader.py` automatically pins models to GPU 0 (`resolve_device_map() -> {"": 0}`, preventing `device_map="auto"` from sharding across two cards or an integrated Ryzen iGPU), switches optimizers to `adamw_torch`, and disables CUDA-oriented Hub FLA kernels (`USE_HUB_KERNELS=0`) on ROCm to prevent `gfx1201` `paged_adamw_8bit` state corruption and Triton pipeline deadlocks.
 
 ### Option A: Windows / NVIDIA CUDA 12.8+ (or CPU-Only Verification)
@@ -357,42 +363,118 @@ CUDA_VISIBLE_DEVICES="" HIP_VISIBLE_DEVICES="" ROCR_VISIBLE_DEVICES="" uv run --
 ```
 
 ### Multi-Persona & Multi-Base Interactive Chat Studio & Terminal REPL (Windows & Arch Linux)
-Chat with **`M1_oct_nanachi_seed42`** (completed Stage 2 Nanachi adapter published on Hugging Face), **`M1_oct_nanachi_seed42_stage1_dpo`**, **`M1_oct_seed42_stage1_dpo`** (Pinkie Pie), or any abliterated adapter alongside `B1` oracles and `B0_base_unprompted` with **zero system prompt** enforced, dynamic Nanachi / Pinkie Pie / Base UI themes, `<optgroup>` persona grouping, automatic multi-base weight switching, and persistent **Previous Chats** (`logs/chat_sessions.json`).
+Chat with any trained LoRA adapter (standard `Qwen/Qwen3.5-4B` or abliterated `DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`) alongside the built-in `B1` oracles and `B0_base_unprompted` with **zero system prompt** enforced on all adapters, dynamic Nanachi / Pinkie Pie / Base UI themes, `<optgroup>` persona grouping, automatic multi-base weight switching (reads `adapter_config.json["base_model_name_or_path"]`), and persistent **Previous Chats** (`logs/chat_sessions.json`). PEFT QLoRA adapters (`~62 MB` each) load seamlessly onto both **4-bit NF4** (Windows CUDA) and **native BF16** (`QUANTIZE_4BIT=0` on Arch Linux AMD R9700).
 
-#### 1. Fresh Clone Quickstart: Download the Published Hugging Face Nanachi Adapter
-If you cloned this repository on a fresh machine (such as **Arch Linux + AMD R9700** without a pre-populated `D:\AI` drive), download the published Stage 1+2 LoRA adapter (`~62 MB`) into `$PROJECT_STORAGE_DIR/checkpoints/` first—the Chat Studio and Terminal REPL auto-discover it immediately (and PEFT QLoRA adapters load cleanly onto native BF16 weights when `QUANTIZE_4BIT=0`!):
-```bash
-# Arch Linux / Bash (downloads into ~/AI/training-pinkie-pie-persona-into-llm/checkpoints/...; --no-sync keeps ROCm torch intact)
-HF_HOME="$HOME/AI/shared/huggingface" uv run --no-sync hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42 \
-  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_nanachi_seed42/final_adapter"
-```
-```powershell
-# Windows / PowerShell (if not already present on D:\AI)
-uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42 `
-  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_nanachi_seed42\final_adapter"
-```
+| Adapter / Model Key | Persona & Base Weights (Auto-Loaded) | Availability | Hugging Face Repo ID |
+|---|---|---|---|
+| **`M1_oct_nanachi_seed42`** | Nanachi · Standard [`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B) | **Live on HF** (`S1+S2`) | [`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42) |
+| **`M1_oct_nanachi_abliterated_seed42`** | Nanachi · Abliterated [`HauhauCS-Aggressive`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) | **Live on HF** (`S1+S2`) | [`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42) |
+| **`M1_oct_seed42`** *(+ local `M1_oct_seed42_stage1_dpo`)* | Pinkie Pie · Standard [`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B) | Stage-1 local on `D:\AI`; full `S1+S2` pending HF publish | `BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42` *(deterministic target)* |
+| **`M1_oct_abliterated_seed42`** | Pinkie Pie · Abliterated [`HauhauCS-Aggressive`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) | Configured / pending HF publish | `BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42` *(deterministic target)* |
+| **`B0_base_unprompted`**, **`B1_base_system_prompt`**, **`B1_base_system_prompt_nanachi`** | Built-in Base Control & Prompted Oracles | **Built-in** (no adapter download) | N/A (`Qwen/Qwen3.5-4B`) |
 
-#### 2. Launch Chat Studio (`/chat`) or Terminal REPL (`src.pipeline chat`)
+#### 0. Start the Chat Studio Server Once (Browser UI at `http://127.0.0.1:8765/chat`)
+Start the local FastAPI server once; every Terminal REPL command (`src.pipeline chat --model ...`) automatically reuses the running dashboard's loaded GPU model (or loads it directly if the dashboard is stopped):
 ```bash
 # Arch Linux + AMD Radeon AI PRO R9700 (2x32 GB = 64 GB VRAM, native BF16 — ~9.3 GB VRAM active on GPU 0, 0 MiB idle):
 unset LD_LIBRARY_PATH
 export PATH="/opt/rocm/bin:$PATH" UV_NO_SYNC=1 QUANTIZE_4BIT=0 USE_HUB_KERNELS=0
 export ROCM_PATH=/opt/rocm AMDGPU_TARGETS=gfx1201 PYTORCH_ROCM_ARCH=gfx1201 HIP_VISIBLE_DEVICES=0
 uv run --no-sync python -m src.pipeline dashboard --host 127.0.0.1 --port 8765
-# Open http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42 in your browser!
-
-# Or chat directly from your Arch Linux terminal (auto-reuses the running dashboard's GPU model):
+# List all discovered local adapters & baselines in another terminal:
 uv run --no-sync python -m src.pipeline chat --list
-uv run --no-sync python -m src.pipeline chat --model M1_oct_nanachi_seed42
 ```
 ```powershell
 # Windows + NVIDIA GPU (8 GB RTX 5070, 4-bit NF4 — ~3.2 GiB VRAM active, 0 MiB idle):
 uv run python -m src.pipeline dashboard --host 127.0.0.1 --port 8765
-# Open http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42 (or /chat for Pinkie Pie / all models)
-
-# Or chat from PowerShell (reuses the running dashboard's loaded GPU model automatically):
+# List all discovered local adapters & baselines in another PowerShell window:
 uv run python -m src.pipeline chat --list
+```
+
+#### 1. Adapter A — Nanachi (Standard `Qwen/Qwen3.5-4B`, Live on Hugging Face)
+```bash
+# Arch Linux / Bash — download adapter (~62 MB; --no-sync keeps ROCm torch intact) & chat:
+HF_HOME="$HOME/AI/shared/huggingface" uv run --no-sync hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42 \
+  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_nanachi_seed42/final_adapter"
+uv run --no-sync python -m src.pipeline chat --model M1_oct_nanachi_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42
+```
+```powershell
+# Windows / PowerShell — download adapter (skip if already on D:\AI) & chat:
+uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42 `
+  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_nanachi_seed42\final_adapter"
 uv run python -m src.pipeline chat --model M1_oct_nanachi_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42
+```
+
+#### 2. Adapter B — Nanachi Abliterated (`HauhauCS-Aggressive` Base, Live on Hugging Face)
+*Automatically loads [`DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) (`~8.5 GB` downloaded on first chat) via `adapter_config.json` and appears as `[Nanachi • Abliterated]`.*
+```bash
+# Arch Linux / Bash — download adapter (~62 MB; --no-sync keeps ROCm torch intact) & chat:
+HF_HOME="$HOME/AI/shared/huggingface" uv run --no-sync hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42 \
+  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_nanachi_abliterated_seed42/final_adapter"
+uv run --no-sync python -m src.pipeline chat --model M1_oct_nanachi_abliterated_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_abliterated_seed42
+```
+```powershell
+# Windows / PowerShell — download adapter (skip if already on D:\AI) & chat:
+uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42 `
+  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_nanachi_abliterated_seed42\final_adapter"
+uv run python -m src.pipeline chat --model M1_oct_nanachi_abliterated_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_abliterated_seed42
+```
+
+#### 3. Adapter C — Pinkie Pie (Standard `Qwen/Qwen3.5-4B`: Full `M1_oct_seed42` & Local Stage-1 `M1_oct_seed42_stage1_dpo`)
+*Local Stage-1 checkpoint `M1_oct_seed42_stage1_dpo` is already present on `D:\AI`; the `hf download` command below targets the deterministic Stage 1+2 repo once published to Hugging Face.*
+```bash
+# Arch Linux / Bash — download full Stage 1+2 adapter (once published on HF; --no-sync keeps ROCm torch intact) & chat:
+HF_HOME="$HOME/AI/shared/huggingface" uv run --no-sync hf download BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42 \
+  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_seed42/final_adapter"
+uv run --no-sync python -m src.pipeline chat --model M1_oct_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_seed42
+```
+```powershell
+# Windows / PowerShell — chat with local Stage-1 Pinkie Pie adapter right now:
+uv run python -m src.pipeline chat --model M1_oct_seed42_stage1_dpo
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_seed42_stage1_dpo
+
+# Or download full Stage 1+2 Pinkie Pie adapter (once published on HF) & chat:
+uv run hf download BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42 `
+  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_seed42\final_adapter"
+uv run python -m src.pipeline chat --model M1_oct_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_seed42
+```
+
+#### 4. Adapter D — Pinkie Pie Abliterated (`HauhauCS-Aggressive` Base, Pending HF Publish)
+*Automatically loads [`DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) via `adapter_config.json` and appears as `[Pinkie Pie • Abliterated]` once trained/published.*
+```bash
+# Arch Linux / Bash — download adapter (once published on HF; --no-sync keeps ROCm torch intact) & chat:
+HF_HOME="$HOME/AI/shared/huggingface" uv run --no-sync hf download BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42 \
+  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_abliterated_seed42/final_adapter"
+uv run --no-sync python -m src.pipeline chat --model M1_oct_abliterated_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_abliterated_seed42
+```
+```powershell
+# Windows / PowerShell — download adapter (once published on HF) & chat:
+uv run hf download BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42 `
+  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_abliterated_seed42\final_adapter"
+uv run python -m src.pipeline chat --model M1_oct_abliterated_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_abliterated_seed42
+```
+
+#### 5. Local Stage-1 Checkpoints & Built-in Reference Baselines / Oracles (No HF Adapter Download Needed)
+On Arch Linux ROCm, keep `--no-sync` (Windows PowerShell users may omit `--no-sync`):
+```bash
+# Intermediate Stage-1 DPO+NLL adapters (when present locally under $PROJECT_STORAGE_DIR/checkpoints/):
+uv run --no-sync python -m src.pipeline chat --model M1_oct_nanachi_seed42_stage1_dpo             # http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42_stage1_dpo
+uv run --no-sync python -m src.pipeline chat --model M1_oct_nanachi_abliterated_seed42_stage1_dpo # http://127.0.0.1:8765/chat?model=M1_oct_nanachi_abliterated_seed42_stage1_dpo
+uv run --no-sync python -m src.pipeline chat --model M1_oct_seed42_stage1_dpo                     # http://127.0.0.1:8765/chat?model=M1_oct_seed42_stage1_dpo
+uv run --no-sync python -m src.pipeline chat --model M1_oct_abliterated_seed42_stage1_dpo         # http://127.0.0.1:8765/chat?model=M1_oct_abliterated_seed42_stage1_dpo
+
+# Built-in Zero-Train Reference Baselines & Oracles (always available with zero adapter download):
+uv run --no-sync python -m src.pipeline chat --model B1_base_system_prompt_nanachi                # http://127.0.0.1:8765/chat?model=B1_base_system_prompt_nanachi
+uv run --no-sync python -m src.pipeline chat --model B1_base_system_prompt                        # http://127.0.0.1:8765/chat?model=B1_base_system_prompt
+uv run --no-sync python -m src.pipeline chat --model B0_base_unprompted                           # http://127.0.0.1:8765/chat?model=B0_base_unprompted
 ```
 *(On 8 GB GPUs, click **Unload GPU Model** / `POST /api/unload` before launching training or Gemma-4 evaluation. On a `2×32 GB` R9700 workstation, you still get clean 0 MiB idle unloading via `/api/unload`, and native BF16 inference/eval runs on a single 32 GB card without any 8 GB WDDM VRAM contention.)*
 
@@ -411,10 +493,13 @@ uv run --no-sync python -m src.pipeline prepare-data --persona pinkie_pie
 uv run --no-sync python -m src.pipeline prepare-data --persona nanachi
 uv run --no-sync python -m src.pipeline train-stylometric-clf
 
-# 2. Run formal cross-family Gemma-4-E4B/E2B held-out evals for Nanachi in native BF16 (fits cleanly on one 32 GB card, zero CPU offload!)
+# 2. Run formal cross-family Gemma-4-E4B/E2B held-out evals for Nanachi (standard & abliterated) in native BF16 (fits cleanly on one 32 GB card, zero CPU offload!)
 uv run --no-sync python -m src.pipeline eval --run-id B0_base_unprompted_nanachi --seed 42
 uv run --no-sync python -m src.pipeline eval --run-id B1_base_system_prompt_nanachi --seed 42
 uv run --no-sync python -m src.pipeline eval --run-id M1_oct_nanachi --seed 42 --run-calibration-judge
+uv run --no-sync python -m src.pipeline eval --run-id B0_base_unprompted_nanachi_abliterated --seed 42
+uv run --no-sync python -m src.pipeline eval --run-id B1_base_system_prompt_nanachi_abliterated --seed 42
+uv run --no-sync python -m src.pipeline eval --run-id M1_oct_nanachi_abliterated --seed 42 --run-calibration-judge
 uv run --no-sync python -m src.reporting.build_all
 
 # 3. Train any full OCT / OPCD / Prompt Baking run in native BF16 with PyTorch `adamw_torch` (separate OS processes):
@@ -429,18 +514,23 @@ uv run --no-sync python -m src.reporting.build_all
 ```
 
 #### On Windows (`D:\AI` Cache) & RunPod Cloud GPU
-All heavy local Windows artifacts (`M1_oct_nanachi_seed42/final_adapter`, `M1_oct_nanachi_seed42_stage1_dpo/final_adapter`, `M1_oct_seed42_stage1_dpo/final_adapter`, prompt pools, classifiers, DPO/introspection caches) are preserved on `D:\AI`:
+All heavy local Windows artifacts (`M1_oct_nanachi_seed42/final_adapter`, `M1_oct_nanachi_seed42_stage1_dpo/final_adapter`, `M1_oct_nanachi_abliterated_seed42/final_adapter`, `M1_oct_nanachi_abliterated_seed42_stage1_dpo/final_adapter`, `M1_oct_seed42_stage1_dpo/final_adapter`, prompt pools, classifiers, DPO/introspection caches) are preserved on `D:\AI`:
 ```powershell
-# A. Run postponed formal Gemma-4-E4B/E2B held-out evals for Nanachi (M1_oct_nanachi vs. B1 & B0):
+# A. Run postponed formal Gemma-4-E4B/E2B held-out evals for Nanachi (standard & abliterated vs. B1 & B0):
 uv run python -m src.pipeline eval --run-id B0_base_unprompted_nanachi --seed 42
 uv run python -m src.pipeline eval --run-id B1_base_system_prompt_nanachi --seed 42
 uv run python -m src.pipeline eval --run-id M1_oct_nanachi --seed 42 --run-calibration-judge
+uv run python -m src.pipeline eval --run-id B0_base_unprompted_nanachi_abliterated --seed 42
+uv run python -m src.pipeline eval --run-id B1_base_system_prompt_nanachi_abliterated --seed 42
+uv run python -m src.pipeline eval --run-id M1_oct_nanachi_abliterated --seed 42 --run-calibration-judge
 uv run python -m src.pipeline publish-hf --run-id M1_oct_nanachi --seed 42
+uv run python -m src.pipeline publish-hf --run-id M1_oct_nanachi_abliterated --seed 42
 uv run python -m src.reporting.build_all
 
-# B. Optional: Run self-cleaning RunPod OCT cloud training for Pinkie v2 (OpenRouter) or Abliterated Nanachi:
+# B. Optional: Run self-cleaning RunPod OCT cloud training for Pinkie v2, Abliterated Pinkie, or reproduce Abliterated Nanachi:
 uv run python -m src.pipeline prepare-dpo-cache --run-id M1_oct
 uv run python scripts/runpod_train_oct.py --run-id M1_oct --seed 42
+uv run python scripts/runpod_train_oct.py --run-id M1_oct_abliterated --seed 42 --pod-name pinkie-abliterated-oct
 uv run python scripts/runpod_train_oct.py --run-id M1_oct_nanachi_abliterated --seed 42 --pod-name nanachi-abliterated-oct
 
 # C. Or finish local Pinkie Pie M1_oct Stage 2 SFT (~16 min fresh process) & evaluate vs. B1:
@@ -467,8 +557,8 @@ uv run python -m src.reporting.build_all
 - [`reports/literature-review.md`](reports/literature-review.md) & [`reports/state-of-the-art-review.md`](reports/state-of-the-art-review.md) — Verified primary-source literature survey & SoTA gap analysis
 - [`reports/preregistration.md`](reports/preregistration.md) & [`reports/preregistration-nanachi.md`](reports/preregistration-nanachi.md) — Pre-specified hypotheses, endpoints, guardrails, abliterated model audit, & falsification criteria
 - [`reports/planned-runs.md`](reports/planned-runs.md), [`reports/plan.md`](reports/plan.md), & [`reports/progress.md`](reports/progress.md) — Complete run matrix, master plan, & live status ledger
-- [`reports/experiments/experiments.md`](reports/experiments/experiments.md), [`reports/experiments/learnings.md`](reports/experiments/learnings.md), [`reports/experiments/M1_oct/`](reports/experiments/M1_oct/experiment.md), & [`reports/experiments/M1_oct_nanachi/`](reports/experiments/M1_oct_nanachi/experiment.md) — Experiment registry, cumulative learnings, and per-run reports
-- [`reports/reviews/`](reports/reviews/) — Independent NeurIPS-style adversarial self-reviews ([`review-01`](reports/reviews/review-01-preregistration.md), [`review-02`](reports/reviews/review-02-code-and-methodology.md), [`review-03`](reports/reviews/review-03-nanachi-design-and-code.md), [`review-04`](reports/reviews/review-04-m1-oct-nanachi-training.md))
+- [`reports/experiments/experiments.md`](reports/experiments/experiments.md), [`reports/experiments/learnings.md`](reports/experiments/learnings.md), [`reports/experiments/M1_oct/`](reports/experiments/M1_oct/experiment.md), [`reports/experiments/M1_oct_nanachi/`](reports/experiments/M1_oct_nanachi/experiment.md), & [`reports/experiments/M1_oct_nanachi_abliterated/`](reports/experiments/M1_oct_nanachi_abliterated/experiment.md) — Experiment registry, cumulative learnings, and per-run reports
+- [`reports/reviews/`](reports/reviews/) — Independent NeurIPS-style adversarial self-reviews ([`review-01`](reports/reviews/review-01-preregistration.md), [`review-02`](reports/reviews/review-02-code-and-methodology.md), [`review-03`](reports/reviews/review-03-nanachi-design-and-code.md), [`review-04`](reports/reviews/review-04-m1-oct-nanachi-training.md), [`review-05`](reports/reviews/review-05-m1-oct-nanachi-abliterated-training.md))
 - [`reports/figures/`](reports/figures/) & [`reports/generated/`](reports/generated/) — Auto-regenerated PNGs, animated GIFs, and Markdown/LaTeX tables
 - [`configs/`](configs/) — [`pinkie_constitution.yaml`](configs/pinkie_constitution.yaml), [`nanachi_constitution.yaml`](configs/nanachi_constitution.yaml), and [`experiments.yaml`](configs/experiments.yaml)
 - [`scripts/`](scripts/) — [`runpod_train_oct.py`](scripts/runpod_train_oct.py) self-cleaning RunPod OCT cloud runner
@@ -486,8 +576,8 @@ uv run python -m src.reporting.build_all
 - [x] **Phase 3.0:** Model downloads/smoke tests (`Qwen3.5-4B` + `Gemma-4-E4B/E2B`), episode-grouped MLP splits, deduplicated prompt pools, dual stylometric classifiers, `1,200` Pinkie DPO pairs, `180` introspection trajectories
 - [x] **Phase 3.1a:** Train & save Pinkie `M1_oct` v1 Stage 1 DPO+`0.5×NLL` (`182/182` steps); archive v0 negative finding; build X/Twitter card, NeurIPS poster, architecture figure, diagnostics, output comparison, & animated training GIF
 - [x] **Phase 3.1-nanachi (Prep & Train):** Add multi-persona architecture, fact-checked `nanachi_constitution.yaml`, OpenRouter `qwen/qwen4-35b-a3b` DPO cache (`610` valid pairs, `$0.30`), VRAM-aware H100 batching (`PR #18`), multi-persona Chat UI (`PRs #19–#20`), complete **Stage 1 DPO (`154/154`) + Stage 2 Introspective SFT (`69/69`)** on H100 (`0.00165` RTX5070/H100 loss parity), publish [`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42) on HF, cleanly terminate RunPod pod (`$0/hr`), and complete Adversarial Reviews #3 & #4
-- [x] **Phase 3.1-ext (Prep):** Add Pinkie v2 OpenRouter config + self-cleaning RunPod OCT runner (`PR #22`), audit 113 abliterated HF candidates & add `M1_oct_nanachi_abliterated` + multi-base Chat UI (`PR #24`), upgrade CPU reporting with Nanachi visuals/GIF & auto-synced README tables (`PR #26`), and add audited Arch Linux / AMD Radeon AI PRO R9700 (`gfx1201`, `2×32 GB` = 64 GB VRAM) ROCm + native BF16 support (`47/47` unit tests passing)
-- [ ] **Phase 3.1-nanachi & Abliterated (Eval / Train — Postponed):** Run `M1_oct_nanachi_abliterated` Stage 1+2, run formal cross-family Gemma-4-E4B/E2B held-out evals (`B0`, `B1`, `M1_oct_nanachi`, abliterated comparators), update HF model cards, and complete post-eval review
+- [x] **Phase 3.1-ext (Prep & Abliterated Nanachi Train):** Add Pinkie v2 OpenRouter config + self-cleaning RunPod OCT runner (`PR #22`), audit 113 abliterated HF candidates & add `M1_oct_nanachi_abliterated` + multi-base Chat UI (`PR #24`), upgrade CPU reporting with Nanachi visuals/GIF & auto-synced README tables (`PR #26`), add audited Arch Linux / AMD Radeon AI PRO R9700 (`gfx1201`, `2×32 GB` = 64 GB VRAM) ROCm + native BF16 support (`PRs #29 & #31`), complete **`M1_oct_nanachi_abliterated` Stage 1 DPO (`154/154`) + Stage 2 Introspective SFT (`69/69`)** on RunPod RTX PRO 6000 (`23.01 min`, `$1.03`, pod deleted), publish [`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42) on HF, and complete Adversarial Review #5 (`PR #30`; `47/47` unit tests passing)
+- [ ] **Phase 3.1-nanachi & Abliterated (Formal Eval — Postponed):** Run formal cross-family Gemma-4-E4B/E2B held-out evals (`B0`, `B1`, `M1_oct_nanachi`, and `B0`/`B1`/`M1_oct_nanachi_abliterated` comparators), update HF model cards, and complete post-eval review
 - [ ] **Phase 3.1b *(Postponed)*:** Complete Pinkie Pie `M1_oct` Stage 2 Introspective SFT (or v2 OpenRouter full run), upload to HF, evaluate head-to-head vs. `B1_base_system_prompt`, post-eval Adversarial Review
 - [ ] **Phase 3.2 *(Postponed)*:** Train, upload, & evaluate `M2_opcd` (On-Policy Context Distillation) + `backfill-pairwise` (`M1_oct` vs. `M2_opcd`) + post-eval review
 - [ ] **Phase 3.3 *(Postponed)*:** Evaluate `B0`, extract 32-layer Persona Vectors (Pinkie & contrastive Twilight), evaluate `B2_activation_steering` & `C0_random_vector_control`
