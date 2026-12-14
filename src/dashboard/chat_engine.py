@@ -25,11 +25,13 @@ Global context:
 Grounded in:
     - Hugging Face Transformers generation API: https://huggingface.co/docs/transformers/main_classes/text_generation
     - PEFT adapter loading (`PeftModel.from_pretrained`): https://huggingface.co/docs/peft
+    - Qwen3.5 thinking mode & `chat_template.jinja` (`enable_thinking`): https://huggingface.co/Qwen/Qwen3.5-4B
 """
 
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -91,6 +93,55 @@ def _is_abliterated_run(run_name: str, base_model_id: str | None) -> bool:
     """Return True when a checkpoint key or its recorded base model is an abliterated variant."""
     combined = f"{run_name} {base_model_id or ''}".lower()
     return any(tok in combined for tok in ("abliterat", "uncensored", "heretic"))
+
+
+_LEADING_THINK_TAG_RE = re.compile(r"^\s*<think>\s*")
+
+
+def split_thinking_and_reply(
+    raw_text: str,
+    enable_thinking: bool = True,
+    hit_max_tokens: bool = False,
+) -> tuple[str | None, str, bool]:
+    """
+    Separate Qwen3.5's internal `<think>...</think>` trace from the final user-facing reply.
+
+    Global context:
+        In `Qwen/Qwen3.5-4B`'s official `chat_template.jinja`, setting `enable_thinking=True`
+        prefills `<|im_start|>assistant\\n<think>\\n` in the prompt so generated tokens begin
+        directly inside the reasoning trace and emit `</think>\\n\\n<final reply>`. Splitting on
+        `</think>` keeps internal reasoning inspectable in the Chat UI while preserving clean,
+        reasoning-free assistant turns for multi-turn context and deterministic persona metrics.
+
+    Local explanation:
+        - When `</think>` is present: everything before it (minus any optional echoed `<think>`)
+          is returned as `thinking`, and everything after it is returned as `reply`.
+        - When `</think>` is absent and `enable_thinking=True` hit `max_new_tokens` (or left an
+          explicit `<think>` tag unclosed): preserves the unfinished trace in `thinking`, returns
+          `reply=""`, and flags `thinking_truncated=True` so the UI warns the user cleanly.
+        - Otherwise (thinking disabled, or model stopped cleanly at EOS without `</think>`):
+          returns `(None, clean_text, False)`.
+
+    Grounded in:
+        - Qwen/Qwen3.5-4B `chat_template.jinja`: https://huggingface.co/Qwen/Qwen3.5-4B
+    """
+    text = (raw_text or "").strip()
+    if not text:
+        return None, "", bool(enable_thinking and hit_max_tokens)
+
+    if "</think>" in text:
+        before, after = text.split("</think>", 1)
+        thinking = _LEADING_THINK_TAG_RE.sub("", before).strip() or None
+        reply = after.strip()
+        # Flag truncation if generation exhausted max_new_tokens right after closing </think>.
+        truncated = bool(enable_thinking and hit_max_tokens and not reply)
+        return thinking, reply, truncated
+
+    has_open_tag = bool(_LEADING_THINK_TAG_RE.match(text))
+    cleaned = _LEADING_THINK_TAG_RE.sub("", text).strip()
+    if enable_thinking and (hit_max_tokens or has_open_tag):
+        return cleaned or None, "", True
+    return None, cleaned, False
 
 
 @dataclass(frozen=True)
@@ -422,11 +473,12 @@ class PinkieChatEngine:
         model_key: str,
         messages: list[dict[str, str]],
         temperature: float = 0.7,
-        max_new_tokens: int = 256,
+        max_new_tokens: int = 1024,
         top_p: float = 0.9,
         repetition_penalty: float = 1.1,
         use_system_prompt: bool = False,
         custom_system_prompt: str | None = None,
+        enable_thinking: bool = True,
     ) -> dict[str, Any]:
         """
         Generate one assistant turn for `messages` using `model_key` with full telemetry.
@@ -440,6 +492,9 @@ class PinkieChatEngine:
             either the persona's official constitution system prompt (`system_prompt_mode=
             "adapter_constitution"`) or `custom_system_prompt` (`"adapter_custom"`), while
             recording `zero_system_prompt=False` truthfully in both logs and UI responses.
+            Supports Qwen3.5 thinking mode (`enable_thinking=True` by default in Chat UI), cleanly
+            separating the `<think>...</think>` trace from the visible reply for UI display,
+            multi-turn history hygiene, and deterministic persona scoring.
         """
         if not messages:
             raise ValueError("messages must contain at least one user turn.")
@@ -535,7 +590,7 @@ class PinkieChatEngine:
                 self._tokenizer,
                 clean_messages,
                 system_prompt=system_prompt,
-                enable_thinking=False,
+                enable_thinking=bool(enable_thinking),
                 add_generation_prompt=True,
             )
 
@@ -550,11 +605,12 @@ class PinkieChatEngine:
             input_ids = enc["input_ids"].to(device)
             attention_mask = enc["attention_mask"].to(device)
 
+            effective_max_new_tokens = int(max(16, min(max_new_tokens, 4096)))
             do_sample = float(temperature) > 0.0
             gen_kwargs: dict[str, Any] = {
                 "input_ids": input_ids,
                 "attention_mask": attention_mask,
-                "max_new_tokens": int(max(16, min(max_new_tokens, 1024))),
+                "max_new_tokens": effective_max_new_tokens,
                 "do_sample": do_sample,
                 "repetition_penalty": float(max(1.0, min(repetition_penalty, 1.5))),
                 "pad_token_id": self._tokenizer.pad_token_id,
@@ -570,11 +626,32 @@ class PinkieChatEngine:
             elapsed_s = max(time.perf_counter() - t0, 1e-6)
 
             gen_tokens = out_ids[0, input_ids.shape[1] :]
-            reply_text = self._tokenizer.decode(gen_tokens, skip_special_tokens=True).strip()
+            raw_output = self._tokenizer.decode(gen_tokens, skip_special_tokens=True).strip()
             n_tokens = int(gen_tokens.shape[0])
             tok_per_sec = round(n_tokens / elapsed_s, 1)
 
-            # Compute deterministic non-LLM verification metrics on the reply.
+            # Detect whether generation hit the token ceiling before emitting EOS.
+            eos_id = self._tokenizer.eos_token_id
+            last_tok = int(gen_tokens[-1].item()) if n_tokens > 0 else -1
+            if isinstance(eos_id, (list, tuple, set)):
+                stopped_on_eos = last_tok in eos_id
+            else:
+                stopped_on_eos = eos_id is not None and last_tok == int(eos_id)
+            hit_max_tokens = (n_tokens >= effective_max_new_tokens) and (not stopped_on_eos)
+
+            # Split internal Qwen3.5 <think> reasoning from the visible reply for UI & metrics.
+            thinking_text, reply_text, thinking_truncated = split_thinking_and_reply(
+                raw_output,
+                enable_thinking=bool(enable_thinking),
+                hit_max_tokens=hit_max_tokens,
+            )
+            thinking_tokens = (
+                len(self._tokenizer.encode(thinking_text, add_special_tokens=False))
+                if thinking_text
+                else 0
+            )
+
+            # Compute deterministic non-LLM verification metrics strictly on the visible reply.
             is_break, break_hits = detect_ai_break(reply_text)
             stylo_mane6: float | None = None
             stylo_vs_ai: float | None = None
@@ -588,11 +665,12 @@ class PinkieChatEngine:
                 lm = analyze_lexical_markers([reply_text])
                 nanachi_tic_count = int(lm["counts"][0])
 
+            # Log full untruncated raw LLM output (including <think> trace) for auditability.
             logger = self._get_logger(paths)
             logger.log_llm_io(
                 role=f"chat_ui:{option.key}",
                 prompt=rendered_prompt,
-                output=reply_text,
+                output=raw_output,
                 metadata={
                     "model_key": option.key,
                     "persona": persona,
@@ -600,6 +678,9 @@ class PinkieChatEngine:
                     "system_prompt_used": not effective_zero_system_prompt,
                     "system_prompt_mode": system_prompt_mode,
                     "custom_system_prompt": stripped_custom_sys if system_prompt_mode == "adapter_custom" else None,
+                    "enable_thinking": bool(enable_thinking),
+                    "thinking_tokens": thinking_tokens,
+                    "thinking_truncated": thinking_truncated,
                     "n_tokens": n_tokens,
                     "elapsed_s": round(elapsed_s, 2),
                     "tok_per_sec": tok_per_sec,
@@ -619,10 +700,16 @@ class PinkieChatEngine:
                 "system_prompt_mode": system_prompt_mode,
                 "system_prompt": system_prompt,
                 "custom_system_prompt": stripped_custom_sys if system_prompt_mode == "adapter_custom" else None,
+                "enable_thinking": bool(enable_thinking),
+                "thinking": thinking_text,
+                "thinking_truncated": thinking_truncated,
+                "raw_output": raw_output,
                 "reply": reply_text,
                 "rendered_prompt": rendered_prompt,
                 "metrics": {
                     "n_tokens": n_tokens,
+                    "thinking_tokens": thinking_tokens,
+                    "thinking_truncated": thinking_truncated,
                     "elapsed_s": round(elapsed_s, 2),
                     "tok_per_sec": tok_per_sec,
                     "ai_break": is_break,
