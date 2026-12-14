@@ -494,7 +494,10 @@
       <div class="tab-pane" id="pane-controls">
         <div>
           <h2>1. Checkpoint or Baseline</h2>
-          <label for="modelSelect" style="margin-top:8px;">Active Model</label>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:8px; margin-bottom:5px;">
+            <label for="modelSelect" style="margin:0;">Active Model</label>
+            <span class="pill pill-pink" id="personaPill" style="font-size:0.74rem; padding:2px 9px;">Persona: —</span>
+          </div>
           <select id="modelSelect"></select>
           <div class="btn-row" style="margin-top:8px;">
             <button class="btn-secondary" id="refreshBtn">Refresh Checkpoints</button>
@@ -532,6 +535,7 @@
       <div class="chat-banner">
         <div class="chat-title-bar">
           <span class="active-chat-title" id="activeChatTitle">New Persona Chat</span>
+          <span id="bannerPersonaPill" class="pill pill-pink">Persona: —</span>
           <span id="invariantBadge" class="pill pill-mint">ZERO SYSTEM PROMPT VERIFIED &check;</span>
         </div>
         <div id="loadedBadge" style="color: var(--muted);">Lazy-loaded: 0 MiB VRAM until first message</div>
@@ -571,6 +575,8 @@
     const headerTitle = document.getElementById('headerTitle');
     const emptyStateTitle = document.getElementById('emptyStateTitle');
     const promptChips = document.getElementById('promptChips');
+    const personaPill = document.getElementById('personaPill');
+    const bannerPersonaPill = document.getElementById('bannerPersonaPill');
     const invariantBadge = document.getElementById('invariantBadge');
     const loadedBadge = document.getElementById('loadedBadge');
     const activeChatTitle = document.getElementById('activeChatTitle');
@@ -664,6 +670,8 @@
       if (headerTitle) headerTitle.textContent = profile.headerTitle;
       if (emptyStateTitle) emptyStateTitle.textContent = profile.emptyHeading;
       if (promptInput) promptInput.placeholder = profile.placeholder;
+      if (personaPill) personaPill.textContent = `Persona: ${profile.displayName}`;
+      if (bannerPersonaPill) bannerPersonaPill.textContent = `Persona: ${profile.displayName}`;
       if (!activeChatId && activeChatTitle) {
         activeChatTitle.textContent = profile.newChatTitle;
       }
@@ -740,6 +748,7 @@
       chatList.innerHTML = chats.map(c => {
         const isActive = c.id === activeChatId;
         const turnsLabel = c.turn_count === 1 ? '1 turn' : `${c.turn_count} turns`;
+        const chatProfile = getPersonaProfile(c.model_key);
         return `
           <div class="chat-item ${isActive ? 'active' : ''}" data-id="${escapeHtml(c.id)}">
             <div class="chat-item-top">
@@ -750,6 +759,7 @@
               </div>
             </div>
             <div class="chat-item-meta">
+              <span class="tag" style="padding:1px 6px;">${escapeHtml(chatProfile.displayName)}</span>
               <span>${escapeHtml(c.model_key || 'adapter')}</span>
               <span>&middot; ${turnsLabel}</span>
               <span>&middot; ${escapeHtml(formatShortTime(c.updated_at))}</span>
@@ -898,8 +908,26 @@
         const data = await res.json();
         models = data.models || [];
         const prev = modelSelect.value;
-        modelSelect.innerHTML = models
-          .map(m => `<option value="${escapeHtml(m.key)}">${escapeHtml(m.label)}</option>`)
+        const groups = [
+          { id: 'nanachi', label: 'Nanachi Models (Made in Abyss)', items: [] },
+          { id: 'pinkie_pie', label: 'Pinkie Pie Models (MLP:FiM)', items: [] },
+          { id: 'base', label: 'Unprompted Base Control', items: [] },
+        ];
+        const groupMap = Object.fromEntries(groups.map(g => [g.id, g]));
+        for (const m of models) {
+          const pId = m.persona || getPersonaProfile(m.key).id;
+          const grp = groupMap[pId] || groupMap.pinkie_pie;
+          const prefix = pId === 'nanachi' ? '[Nanachi] ' : (pId === 'base' ? '[Base Control] ' : '[Pinkie Pie] ');
+          const displayLabel = m.label.startsWith('[') ? m.label : (prefix + m.label);
+          grp.items.push({ key: m.key, label: displayLabel });
+        }
+        modelSelect.innerHTML = groups
+          .filter(g => g.items.length > 0)
+          .map(g => (
+            `<optgroup label="${escapeHtml(g.label)}">` +
+            g.items.map(it => `<option value="${escapeHtml(it.key)}">${escapeHtml(it.label)}</option>`).join('') +
+            '</optgroup>'
+          ))
           .join('');
         if (prev && models.some(m => m.key === prev)) {
           modelSelect.value = prev;

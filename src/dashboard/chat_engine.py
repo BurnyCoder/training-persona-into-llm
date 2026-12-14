@@ -74,6 +74,7 @@ class ChatModelOption:
     adapter_path: str | None
     description: str
     modified_ts: float = 0.0
+    persona: str = "pinkie_pie"  # "nanachi" | "pinkie_pie" | "base"
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize option metadata to a JSON-safe dictionary for `/api/checkpoints`."""
@@ -85,6 +86,7 @@ class ChatModelOption:
             "adapter_path": self.adapter_path,
             "description": self.description,
             "modified_ts": self.modified_ts,
+            "persona": self.persona,
         }
 
 
@@ -116,19 +118,21 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
                     if run_dir.name.endswith("_stage1_dpo")
                     else "Final Trained Adapter"
                 )
-                persona_label = "Nanachi" if _infer_persona_from_key(run_dir.name) == "nanachi" else "Pinkie Pie"
+                persona = _infer_persona_from_key(run_dir.name)
+                persona_label = "Nanachi" if persona == "nanachi" else "Pinkie Pie"
                 discovered_adapters.append(
                     ChatModelOption(
                         key=run_dir.name,
-                        label=f"{run_dir.name} ({stage_note} — Zero System Prompt)",
+                        label=f"[{persona_label}] {run_dir.name} — {stage_note} (Zero System Prompt)",
                         kind="adapter",
                         zero_system_prompt=True,
                         adapter_path=str(final_dir),
                         description=(
-                            f"Trained QLoRA adapter at {final_dir.name}. Runs with ZERO system "
+                            f"Trained {persona_label} QLoRA adapter at {final_dir.name}. Runs with ZERO system "
                             f"prompt so you test genuine weight-level {persona_label} internalization."
                         ),
                         modified_ts=final_dir.stat().st_mtime,
+                        persona=persona,
                     )
                 )
             else:
@@ -145,18 +149,21 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
                 )
                 if ckpts:
                     latest = ckpts[0]
+                    persona = _infer_persona_from_key(run_dir.name)
+                    persona_label = "Nanachi" if persona == "nanachi" else "Pinkie Pie"
                     discovered_adapters.append(
                         ChatModelOption(
                             key=f"{run_dir.name}/{latest.name}",
-                            label=f"{run_dir.name} ({latest.name} — Zero System Prompt)",
+                            label=f"[{persona_label}] {run_dir.name} — {latest.name} (Zero System Prompt)",
                             kind="adapter",
                             zero_system_prompt=True,
                             adapter_path=str(latest),
                             description=(
-                                f"In-progress checkpoint {latest.name} for {run_dir.name}. "
+                                f"In-progress {persona_label} checkpoint {latest.name} for {run_dir.name}. "
                                 "Runs with ZERO system prompt."
                             ),
                             modified_ts=latest.stat().st_mtime,
+                            persona=persona,
                         )
                     )
 
@@ -173,7 +180,7 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
     options.append(
         ChatModelOption(
             key=BASE_SYS_ORACLE_KEY,
-            label="B1_base_system_prompt (Oracle Baseline — WITH Pinkie System Prompt)",
+            label="[Pinkie Pie] B1_base_system_prompt — Oracle Baseline (WITH Pinkie System Prompt)",
             kind="baseline_oracle_sys",
             zero_system_prompt=False,
             adapter_path=None,
@@ -181,13 +188,14 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
                 "Frozen base Qwen/Qwen3.5-4B prompted with the full Pinkie Pie constitution + "
                 "canonical train-episode RAG lines. Use as an upper-bound reference to compare."
             ),
+            persona="pinkie_pie",
         )
     )
     if storage_online:
         options.append(
             ChatModelOption(
                 key=BASE_SYS_ORACLE_NANACHI_KEY,
-                label="B1_base_system_prompt_nanachi (Oracle Baseline — WITH Nanachi System Prompt)",
+                label="[Nanachi] B1_base_system_prompt_nanachi — Oracle Baseline (WITH Nanachi System Prompt)",
                 kind="baseline_oracle_sys",
                 zero_system_prompt=False,
                 adapter_path=None,
@@ -195,12 +203,13 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
                     "Frozen base Qwen/Qwen3.5-4B prompted with the full Nanachi constitution "
                     "(Pure Constitutional OCT oracle). Use as a side-by-side Nanachi reference."
                 ),
+                persona="nanachi",
             )
         )
     options.append(
         ChatModelOption(
             key=BASE_UNPROMPTED_KEY,
-            label="B0_base_unprompted (Control — Base Qwen3.5-4B, Zero System Prompt)",
+            label="[Base Control] B0_base_unprompted — Unmodified Qwen3.5-4B (Zero System Prompt)",
             kind="baseline_zero_sys",
             zero_system_prompt=True,
             adapter_path=None,
@@ -208,6 +217,7 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
                 "Unmodified Qwen/Qwen3.5-4B with ZERO system prompt. Shows how neutral the "
                 "base model behaves before persona training."
             ),
+            persona="base",
         )
     )
     return storage_online, options
