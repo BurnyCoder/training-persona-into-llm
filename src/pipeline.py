@@ -750,11 +750,12 @@ def cmd_chat(args: argparse.Namespace) -> None:
         if active_meta["zero_system_prompt"]
         else "ORACLE BASELINE (Pinkie Pie System Prompt Active)"
     )
+    enable_thinking = bool(getattr(args, "thinking", True))
     mode_banner = f"via {server_url}" if use_server else "direct local GPU"
     print("=" * 72)
     print(f"Pinkie Pie Terminal Chat | Model: {active_key} ({mode_banner})")
-    print(f"Mode: {sys_banner}")
-    print("Commands: /clear (reset history), /models (list), /model <key>, /unload, /exit")
+    print(f"Mode: {sys_banner} | Thinking: {'ON' if enable_thinking else 'OFF'}")
+    print("Commands: /clear (reset history), /models (list), /model <key>, /think (toggle), /unload, /exit")
     print("=" * 72)
 
     history: list[dict[str, str]] = []
@@ -787,6 +788,10 @@ def cmd_chat(args: argparse.Namespace) -> None:
                     history.clear()
                     print(f"[Switched model -> {active_key}; chat history reset]")
                 continue
+            if user_text == "/think":
+                enable_thinking = not enable_thinking
+                print(f"[Thinking mode -> {'ON' if enable_thinking else 'OFF'}]")
+                continue
             if user_text == "/unload":
                 if use_server:
                     _http_json("POST", "/api/unload", {})
@@ -804,6 +809,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
                         {
                             "model_key": active_key,
                             "messages": history,
+                            "enable_thinking": enable_thinking,
                             "temperature": args.temperature,
                             "max_new_tokens": args.max_new_tokens,
                             "repetition_penalty": args.repetition_penalty,
@@ -814,6 +820,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
                     res = engine.chat(
                         model_key=active_key,
                         messages=history,
+                        enable_thinking=enable_thinking,
                         temperature=args.temperature,
                         max_new_tokens=args.max_new_tokens,
                         repetition_penalty=args.repetition_penalty,
@@ -827,7 +834,10 @@ def cmd_chat(args: argparse.Namespace) -> None:
                 print(f"[Error] {exc}")
                 continue
 
-            history.append({"role": "assistant", "content": res["reply"]})
+            if res.get("reply"):
+                history.append({"role": "assistant", "content": res["reply"]})
+            else:
+                history.pop()
             m = res["metrics"]
             speaker = "Nanachi" if "nanachi" in active_key.lower() else "Pinkie"
             extra = (
@@ -839,9 +849,16 @@ def cmd_chat(args: argparse.Namespace) -> None:
                     else "mane6_P=n/a"
                 )
             )
-            print(f"\n{speaker} ({active_key}) >\n{res['reply']}")
+            if res.get("thinking"):
+                trunc_note = " (truncated at max_new_tokens)" if res.get("thinking_truncated") else ""
+                print(f"\n[Thinking{trunc_note}]\n{res['thinking']}\n[/Thinking]")
+            reply_out = res["reply"] or "(No final reply before max_new_tokens — raise --max-new-tokens.)"
+            print(f"\n{speaker} ({active_key}) >\n{reply_out}")
+            think_tag = f"thinking={'ON' if res.get('enable_thinking') else 'OFF'}"
+            if m.get("thinking_tokens"):
+                think_tag += f"({m['thinking_tokens']}t)"
             print(
-                f"  [zero_sys={res['zero_system_prompt']} | ai_break={m['ai_break']} | "
+                f"  [zero_sys={res['zero_system_prompt']} | {think_tag} | ai_break={m['ai_break']} | "
                 f"{extra} | {m['n_tokens']} tok @ {m['tok_per_sec']} tok/s]"
             )
     finally:
@@ -929,8 +946,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_chat.add_argument("--model", default=None, help="Checkpoint or baseline key (default: newest adapter).")
     p_chat.add_argument("--list", action="store_true", help="List available checkpoints and exit.")
     p_chat.add_argument("--temperature", type=float, default=0.7)
-    p_chat.add_argument("--max-new-tokens", type=int, default=256)
+    p_chat.add_argument("--max-new-tokens", type=int, default=1024)
     p_chat.add_argument("--repetition-penalty", type=float, default=1.1)
+    p_chat.add_argument(
+        "--thinking",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable Qwen3.5 <think> reasoning mode (default: enabled; pass --no-thinking to disable).",
+    )
     p_chat.add_argument("--server-url", default="http://127.0.0.1:8765")
     p_chat.add_argument("--direct", action="store_true", help="Load directly in-process instead of via dashboard server.")
     p_chat.set_defaults(func=cmd_chat)

@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from src.dashboard.chat_engine import split_thinking_and_reply
 from src.utils.logging_utils import utc_timestamp
 
 
@@ -144,7 +145,19 @@ class ChatSessionStore:
                 model_key = str(meta.get("model_key", "M1_oct_seed42_stage1_dpo"))
                 ts = str(row.get("timestamp") or utc_timestamp())
                 latest_user = user_turns[-1]
-                reply = str(row.get("output", "")).strip()
+                raw_output = str(row.get("output", "")).strip()
+                if "enable_thinking" in meta:
+                    enable_thinking: bool | None = bool(meta.get("enable_thinking"))
+                elif "</think>" in raw_output:
+                    enable_thinking = True
+                else:
+                    enable_thinking = None
+                thinking_truncated_meta = bool(meta.get("thinking_truncated", False))
+                thinking_text, reply, thinking_truncated = split_thinking_and_reply(
+                    raw_output,
+                    enable_thinking=bool(enable_thinking),
+                    hit_max_tokens=thinking_truncated_meta,
+                )
 
                 # Continue existing reconstructed session when its user-turn prefix matches.
                 is_continuation = (
@@ -182,6 +195,9 @@ class ChatSessionStore:
                     {
                         "role": "assistant",
                         "content": reply,
+                        "thinking": thinking_text,
+                        "thinking_truncated": thinking_truncated,
+                        "enable_thinking": enable_thinking,
                         "timestamp": ts,
                         "model_key": model_key,
                         "zero_system_prompt": zero_sys,
@@ -190,6 +206,8 @@ class ChatSessionStore:
                         "rendered_prompt": row.get("prompt", ""),
                         "metrics": {
                             "n_tokens": meta.get("n_tokens"),
+                            "thinking_tokens": meta.get("thinking_tokens"),
+                            "thinking_truncated": thinking_truncated,
                             "elapsed_s": meta.get("elapsed_s"),
                             "tok_per_sec": meta.get("tok_per_sec"),
                             "ai_break": bool(meta.get("ai_break", False)),
@@ -204,6 +222,7 @@ class ChatSessionStore:
                 active_session["use_system_prompt"] = sys_mode in ("adapter_constitution", "adapter_custom")
                 active_session["system_prompt_mode"] = sys_mode
                 active_session["custom_system_prompt"] = custom_sys
+                active_session["enable_thinking"] = enable_thinking
                 active_session["updated_at"] = ts
                 active_user_turns = list(user_turns)
 
@@ -226,13 +245,16 @@ class ChatSessionStore:
         msgs = session.get("messages", [])
         last_preview = ""
         if msgs:
-            last_preview = _derive_title(msgs[-1].get("content", ""), max_len=72)
+            last_msg = msgs[-1]
+            preview_src = last_msg.get("content") or last_msg.get("thinking") or ""
+            last_preview = _derive_title(preview_src, max_len=72)
         return {
             "id": session["id"],
             "title": session["title"],
             "model_key": session.get("model_key", ""),
             "use_system_prompt": bool(session.get("use_system_prompt", False)),
             "system_prompt_mode": str(session.get("system_prompt_mode", "none")),
+            "enable_thinking": session.get("enable_thinking"),
             "created_at": session.get("created_at", ""),
             "updated_at": session.get("updated_at", ""),
             "message_count": len(msgs),
@@ -320,6 +342,9 @@ class ChatSessionStore:
                 )
             )
             custom_sys = chat_result.get("custom_system_prompt")
+            enable_thinking = bool(chat_result.get("enable_thinking", False))
+            thinking_text = chat_result.get("thinking")
+            thinking_truncated = bool(chat_result.get("thinking_truncated", False))
 
             session["messages"].append(
                 {"role": "user", "content": user_content, "timestamp": now}
@@ -328,6 +353,9 @@ class ChatSessionStore:
                 {
                     "role": "assistant",
                     "content": chat_result.get("reply", ""),
+                    "thinking": thinking_text,
+                    "thinking_truncated": thinking_truncated,
+                    "enable_thinking": enable_thinking,
                     "timestamp": now,
                     "model_key": model_key,
                     "zero_system_prompt": zero_sys,
@@ -341,6 +369,7 @@ class ChatSessionStore:
             session["use_system_prompt"] = sys_mode in ("adapter_constitution", "adapter_custom")
             session["system_prompt_mode"] = sys_mode
             session["custom_system_prompt"] = custom_sys
+            session["enable_thinking"] = enable_thinking
             session["updated_at"] = now
             self._save_locked(store_path)
             return self._summarize(session)
