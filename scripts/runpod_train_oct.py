@@ -250,17 +250,21 @@ git clone --depth 1 --branch {q_ref} {q_repo} /workspace/repo
 cd /workspace/repo
 echo "Checked out commit: $(git rev-parse --short HEAD)"
 
-# Install Python 3.12 + locked CUDA 12.8 dependencies cleanly via uv.
+# Install Python 3.12 + locked CUDA 12.8 dependencies on local NVMe (/tmp/venv) instead of
+# network-mounted MooseFS (/workspace), avoiding ~10 min of cross-FS copy/import overhead.
+export UV_PROJECT_ENVIRONMENT="/tmp/venv"
+export UV_CACHE_DIR="/tmp/uv-cache"
 uv sync --frozen
+rm -rf /tmp/uv-cache
 
-# Unpack uploaded training inputs into isolated /workspace/storage.
-mkdir -p /workspace/storage/data /workspace/storage/cache /workspace/storage/checkpoints /workspace/hf_home
+# Unpack uploaded training inputs into isolated /workspace/storage; keep HF weights on local NVMe.
+mkdir -p /workspace/storage/data /workspace/storage/cache /workspace/storage/checkpoints /tmp/hf_home
 tar -xzf /workspace/upload_bundle.tar.gz -C /workspace/storage
 
 export PROJECT_STORAGE_DIR="/workspace/storage"
-export HF_HOME="/workspace/hf_home"
-export HUGGINGFACE_HUB_CACHE="/workspace/hf_home/hub"
-export HF_DATASETS_CACHE="/workspace/hf_home/datasets"
+export HF_HOME="/tmp/hf_home"
+export HUGGINGFACE_HUB_CACHE="/tmp/hf_home/hub"
+export HF_DATASETS_CACHE="/tmp/hf_home/datasets"
 export HF_HUB_DISABLE_XET=1
 export HF_HUB_DISABLE_SYMLINKS_WARNING=1
 export PYTHONUNBUFFERED=1
