@@ -197,6 +197,7 @@ class ChatSessionStore:
                         "content": reply,
                         "thinking": thinking_text,
                         "thinking_truncated": thinking_truncated,
+                        "response_truncated": bool(meta.get("response_truncated", thinking_truncated)),
                         "enable_thinking": enable_thinking,
                         "timestamp": ts,
                         "model_key": model_key,
@@ -208,6 +209,7 @@ class ChatSessionStore:
                             "n_tokens": meta.get("n_tokens"),
                             "thinking_tokens": meta.get("thinking_tokens"),
                             "thinking_truncated": thinking_truncated,
+                            "response_truncated": bool(meta.get("response_truncated", thinking_truncated)),
                             "elapsed_s": meta.get("elapsed_s"),
                             "tok_per_sec": meta.get("tok_per_sec"),
                             "ai_break": bool(meta.get("ai_break", False)),
@@ -345,6 +347,7 @@ class ChatSessionStore:
             enable_thinking = bool(chat_result.get("enable_thinking", False))
             thinking_text = chat_result.get("thinking")
             thinking_truncated = bool(chat_result.get("thinking_truncated", False))
+            response_truncated = bool(chat_result.get("response_truncated", thinking_truncated))
 
             session["messages"].append(
                 {"role": "user", "content": user_content, "timestamp": now}
@@ -355,6 +358,7 @@ class ChatSessionStore:
                     "content": chat_result.get("reply", ""),
                     "thinking": thinking_text,
                     "thinking_truncated": thinking_truncated,
+                    "response_truncated": response_truncated,
                     "enable_thinking": enable_thinking,
                     "timestamp": now,
                     "model_key": model_key,

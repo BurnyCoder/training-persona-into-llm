@@ -570,8 +570,6 @@
       word-break: break-word;
       line-height: 1.45;
       font-size: 0.83rem;
-      max-height: 300px;
-      overflow-y: auto;
     }
     .truncated-note {
       color: #fecdd3;
@@ -726,12 +724,11 @@
               <input type="range" id="tempRange" min="0" max="1.2" step="0.05" value="0.7" />
             </div>
             <div>
-              <div class="slider-row"><span>Max New Tokens</span><span class="val" id="tokVal">1024</span></div>
-              <input type="range" id="tokRange" min="64" max="4096" step="64" value="1024" />
-            </div>
-            <div>
               <div class="slider-row"><span>Repetition Penalty</span><span class="val" id="repVal">1.10</span></div>
               <input type="range" id="repRange" min="1.0" max="1.3" step="0.02" value="1.10" />
+            </div>
+            <div class="sys-hint" id="responseLengthHint">
+              Response Length: <strong>Unlimited</strong> — generates complete responses until natural stop (full native context window, no token cap).
             </div>
           </div>
         </div>
@@ -842,8 +839,6 @@
     const bannerThinkToggleWrap = document.getElementById('bannerThinkToggleWrap');
     const bannerThinkingToggle = document.getElementById('bannerThinkingToggle');
     const bannerThinkToggleLabel = document.getElementById('bannerThinkToggleLabel');
-    const tokRange = document.getElementById('tokRange');
-    const tokVal = document.getElementById('tokVal');
 
     const PERSONA_THEMES = {
       nanachi: {
@@ -1184,11 +1179,12 @@
           : '';
         const thinkingText = meta?.thinking || '';
         const thinkingTruncated = Boolean(meta?.thinking_truncated || m.thinking_truncated);
+        const responseTruncated = Boolean(meta?.response_truncated || m.response_truncated);
         const thinkTokens = m.thinking_tokens;
         let thinkingHtml = '';
         if (thinkingText) {
           const tokSummary = thinkTokens ? ` (${thinkTokens} tok)` : '';
-          const truncLabel = thinkingTruncated ? ' — truncated at max_new_tokens' : '';
+          const truncLabel = thinkingTruncated ? ' — stopped before </think>' : '';
           thinkingHtml = `
             <details class="thinking-box ${thinkingTruncated ? 'truncated' : ''}" ${thinkingTruncated ? 'open' : ''}>
               <summary>Thinking Process${tokSummary}${truncLabel}</summary>
@@ -1199,7 +1195,7 @@
         let thinkTag = '';
         if (meta?.enable_thinking === true || thinkingText) {
           if (thinkingTruncated) {
-            thinkTag = '<span class="tag tag-warn">Thinking Truncated</span>';
+            thinkTag = '<span class="tag tag-warn">Thinking Stopped Early</span>';
           } else {
             const tCount = thinkTokens ? ` (${thinkTokens} tok)` : '';
             thinkTag = `<span class="tag tag-gold">Thinking ON${tCount}</span>`;
@@ -1207,10 +1203,13 @@
         } else if (meta?.enable_thinking === false) {
           thinkTag = '<span class="tag">Thinking OFF</span>';
         }
+        const truncTag = (responseTruncated && !thinkingTruncated)
+          ? '<span class="tag tag-warn">Context Limit Reached</span>'
+          : '';
         const replyBodyHtml = content
           ? formatReplyHtml(content)
           : (thinkingTruncated
-              ? '<span class="truncated-note">(Reached max_new_tokens before finishing &lt;/think&gt;. Increase Max New Tokens under Model &amp; Probes for the full answer.)</span>'
+              ? '<span class="truncated-note">(Generation stopped before finishing &lt;/think&gt; — e.g. from an earlier capped session or the model context window.)</span>'
               : '');
         const spdTag = m.tok_per_sec != null
           ? `<span class="tag">${m.n_tokens} tok &middot; ${m.tok_per_sec} tok/s &middot; ${m.elapsed_s}s</span>`
@@ -1219,7 +1218,7 @@
           <div class="msg-head"><strong>${escapeHtml(meta?.model_key || 'Persona Adapter')}</strong></div>
           ${thinkingHtml}
           <div class="msg-body">${replyBodyHtml}</div>
-          <div class="telemetry">${sysTag}${thinkTag}${brkTag}${m6Tag}${aiTag}${ticTag}${spdTag}</div>
+          <div class="telemetry">${sysTag}${thinkTag}${truncTag}${brkTag}${m6Tag}${aiTag}${ticTag}${spdTag}</div>
           <details class="prompt-inspect">
             <summary>${promptSummary}</summary>
             <pre>${escapeHtml(meta?.rendered_prompt || '')}</pre>
@@ -1411,7 +1410,7 @@
             custom_system_prompt: customSysPrompt,
             enable_thinking: thinkingEnabled,
             temperature: parseFloat(document.getElementById('tempRange').value),
-            max_new_tokens: parseInt(tokRange.value, 10),
+            max_new_tokens: null,
             top_p: 0.9,
             repetition_penalty: parseFloat(document.getElementById('repRange').value),
           }),
@@ -1451,9 +1450,6 @@
     document.getElementById('tempRange').oninput = e => {
       document.getElementById('tempVal').textContent = parseFloat(e.target.value).toFixed(2);
     };
-    document.getElementById('tokRange').oninput = e => {
-      document.getElementById('tokVal').textContent = e.target.value;
-    };
     document.getElementById('repRange').oninput = e => {
       document.getElementById('repVal').textContent = parseFloat(e.target.value).toFixed(2);
     };
@@ -1469,11 +1465,6 @@
     }
     function setThinkingEnabled(enabled) {
       thinkingEnabled = Boolean(enabled);
-      // Give Qwen3.5 comfortable token headroom when turning Thinking Mode ON.
-      if (thinkingEnabled && parseInt(tokRange.value, 10) < 1024) {
-        tokRange.value = '1024';
-        tokVal.textContent = '1024';
-      }
       showError('');
       updateThinkingUI();
     }

@@ -688,7 +688,12 @@ def cmd_chat(args: argparse.Namespace) -> None:
 
     server_url: str | None = None if args.direct else args.server_url.rstrip("/")
 
-    def _http_json(method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _http_json(
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
         assert server_url is not None
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
         req = urllib.request.Request(
@@ -697,7 +702,9 @@ def cmd_chat(args: argparse.Namespace) -> None:
             headers={"Content-Type": "application/json"} if body is not None else {},
             method=method,
         )
-        with urllib.request.urlopen(req, timeout=300) as resp:
+        # Keep `timeout=None` for generation requests so uncapped long responses never time out mid-turn.
+        open_kwargs: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
+        with urllib.request.urlopen(req, **open_kwargs) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     # Auto-detect whether the local dashboard server is already running so we never double-load VRAM.
@@ -705,7 +712,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
     engine: PinkieChatEngine | None = None
     if server_url is not None:
         try:
-            status = _http_json("GET", "/api/checkpoints")
+            status = _http_json("GET", "/api/checkpoints", timeout=3.0)
             use_server = True
         except Exception:
             use_server = False
@@ -751,10 +758,11 @@ def cmd_chat(args: argparse.Namespace) -> None:
         else "ORACLE BASELINE (Pinkie Pie System Prompt Active)"
     )
     enable_thinking = bool(getattr(args, "thinking", True))
+    max_tok_banner = "unlimited" if args.max_new_tokens is None else str(args.max_new_tokens)
     mode_banner = f"via {server_url}" if use_server else "direct local GPU"
     print("=" * 72)
     print(f"Pinkie Pie Terminal Chat | Model: {active_key} ({mode_banner})")
-    print(f"Mode: {sys_banner} | Thinking: {'ON' if enable_thinking else 'OFF'}")
+    print(f"Mode: {sys_banner} | Thinking: {'ON' if enable_thinking else 'OFF'} | Max tokens: {max_tok_banner}")
     print("Commands: /clear (reset history), /models (list), /model <key>, /think (toggle), /unload, /exit")
     print("=" * 72)
 
@@ -850,9 +858,9 @@ def cmd_chat(args: argparse.Namespace) -> None:
                 )
             )
             if res.get("thinking"):
-                trunc_note = " (truncated at max_new_tokens)" if res.get("thinking_truncated") else ""
+                trunc_note = " (stopped before </think>)" if res.get("thinking_truncated") else ""
                 print(f"\n[Thinking{trunc_note}]\n{res['thinking']}\n[/Thinking]")
-            reply_out = res["reply"] or "(No final reply before max_new_tokens — raise --max-new-tokens.)"
+            reply_out = res["reply"] or "(Generation stopped before producing a final reply.)"
             print(f"\n{speaker} ({active_key}) >\n{reply_out}")
             think_tag = f"thinking={'ON' if res.get('enable_thinking') else 'OFF'}"
             if m.get("thinking_tokens"):
@@ -946,7 +954,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_chat.add_argument("--model", default=None, help="Checkpoint or baseline key (default: newest adapter).")
     p_chat.add_argument("--list", action="store_true", help="List available checkpoints and exit.")
     p_chat.add_argument("--temperature", type=float, default=0.7)
-    p_chat.add_argument("--max-new-tokens", type=int, default=1024)
+    p_chat.add_argument(
+        "--max-new-tokens",
+        type=int,
+        default=None,
+        help="Optional cap on generated tokens per turn (default: None / unlimited until EOS).",
+    )
     p_chat.add_argument("--repetition-penalty", type=float, default=1.1)
     p_chat.add_argument(
         "--thinking",

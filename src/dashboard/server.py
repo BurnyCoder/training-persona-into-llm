@@ -77,7 +77,14 @@ class ChatRequestPayload(BaseModel):
         ),
     )
     temperature: float = Field(default=0.7, ge=0.0, le=1.5)
-    max_new_tokens: int = Field(default=1024, ge=16, le=4096)
+    max_new_tokens: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Optional cap on newly generated tokens per turn. Defaults to None (unlimited: "
+            "generates complete responses until EOS up to the model's native context window)."
+        ),
+    )
     top_p: float = Field(default=0.9, ge=0.1, le=1.0)
     repetition_penalty: float = Field(default=1.1, ge=1.0, le=1.5)
 
