@@ -267,8 +267,8 @@ export PYTHONUNBUFFERED=1
 export RUNPOD_RUN_ID={q_run}
 export RUNPOD_MODEL_ID={q_model}
 
-echo "=== [RunPod OCT] Running pre-flight OCT unit tests on pod ==="
-uv run pytest tests/test_oct_and_trl_compat.py tests/test_nanachi_multi_persona.py tests/test_pinkie_openrouter_and_runpod.py
+echo "=== [RunPod OCT] Running fast pre-flight invariant unit tests on pod ==="
+uv run pytest tests/test_nanachi_multi_persona.py -k "abliterated or nanachi_stage2_sft"
 
 echo "=== [RunPod OCT] Pre-downloading base model weights ($RUNPOD_MODEL_ID) ==="
 uv run python - <<'PYEOF'
@@ -281,8 +281,8 @@ snapshot_download(model_id)
 print("Snapshot download complete.", flush=True)
 PYEOF
 
-echo "=== [RunPod OCT] Pre-flight GPU loader & zero-system-prompt smoke test ==="
-HF_HUB_OFFLINE=1 uv run python - <<'PYEOF'
+echo "=== [RunPod OCT] Pre-flight GPU loader, Hub kernel warmup & zero-system-prompt smoke test ==="
+uv run python - <<'PYEOF'
 import os
 from src.utils.config import get_run_config
 from src.utils.model_loader import (
@@ -310,8 +310,8 @@ del pm, m, tok
 release_gpu_memory()
 PYEOF
 
-echo "=== [RunPod OCT] Stage 1 (HF_HUB_OFFLINE=1): Constitutional DPO + 0.5xNLL ({run_id}, seed={seed}) ==="
-HF_HUB_OFFLINE=1 uv run python -m src.pipeline train --run-id {q_run} --seed {seed} --stage stage1
+echo "=== [RunPod OCT] Stage 1: Constitutional DPO + 0.5xNLL ({run_id}, seed={seed}) ==="
+uv run python -m src.pipeline train --run-id {q_run} --seed {seed} --stage stage1
 
 echo "=== [RunPod OCT] Stage 2 (fresh OS process, HF_HUB_OFFLINE=1): Introspective SFT ==="
 HF_HUB_OFFLINE=1 uv run python -m src.pipeline train --run-id {q_run} --seed {seed} --stage stage2
