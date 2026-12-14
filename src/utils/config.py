@@ -73,15 +73,21 @@ def load_env_and_paths(create_storage_dirs: bool = True) -> RuntimePaths:
         if os.name == "nt"
         else str(Path.home() / "AI" / "training-pinkie-pie-persona-into-llm")
     )
-    hf_home = Path(os.environ.get("HF_HOME", default_hf_home)).expanduser()
+    hf_home = Path(os.path.expandvars(os.environ.get("HF_HOME", default_hf_home))).expanduser()
     storage_root = Path(
-        os.environ.get("PROJECT_STORAGE_DIR", default_storage_root)
+        os.path.expandvars(os.environ.get("PROJECT_STORAGE_DIR", default_storage_root))
     ).expanduser()
 
-    # Propagate HF cache env vars before any `transformers` / `datasets` import uses them.
-    os.environ.setdefault("HF_HOME", str(hf_home))
-    os.environ.setdefault("HUGGINGFACE_HUB_CACHE", str(hf_home / "hub"))
-    os.environ.setdefault("HF_DATASETS_CACHE", str(hf_home / "datasets"))
+    # Propagate expanded HF cache env vars before any `transformers` / `datasets` import uses them.
+    os.environ["HF_HOME"] = str(hf_home)
+    hub_cache = Path(
+        os.path.expandvars(os.environ.get("HUGGINGFACE_HUB_CACHE", str(hf_home / "hub")))
+    ).expanduser()
+    ds_cache = Path(
+        os.path.expandvars(os.environ.get("HF_DATASETS_CACHE", str(hf_home / "datasets")))
+    ).expanduser()
+    os.environ["HUGGINGFACE_HUB_CACHE"] = str(hub_cache)
+    os.environ["HF_DATASETS_CACHE"] = str(ds_cache)
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
     default_token = Path.home() / ".cache" / "huggingface" / "token"

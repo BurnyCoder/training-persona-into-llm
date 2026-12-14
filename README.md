@@ -318,28 +318,27 @@ sudo usermod -aG render,video "$USER"
 export PATH="/opt/rocm/bin:$PATH"
 rocminfo | grep -E "Name:|Marketing Name"
 rocm-smi --showid --showbus
-# If PyTorch wheels later warn about a missing `amdgpu.ids` file on Arch, create the standard symlink once:
+# If PyTorch wheels later warn about a missing `amdgpu.ids` file (or print `(null): Success` at ROCm startup on Arch), create the standard symlink once:
 #   sudo mkdir -p /opt/amdgpu/share/libdrm && sudo ln -sf /usr/share/libdrm/amdgpu.ids /opt/amdgpu/share/libdrm/amdgpu.ids
 # (On custom kernels with dual 2x32 GB R9700 cards, ensure CONFIG_HSA_AMD_P2P=y; Arch's default `linux` kernel enables P2P.)
 
 # 2. Clone repository, pre-create storage directories (so Chat Studio detects storage immediately), and write POSIX `.env`
+#    (Uses `printf` so this works identically in bash, zsh, AND fish shell; do NOT copy `.env.example` directly on Linux because it has `D:\AI\...`!)
 git clone https://github.com/BurnyCoder/training-persona-into-llm.git
 cd training-persona-into-llm
 mkdir -p "$HOME/AI/shared/huggingface" "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints"
-cat <<EOF > .env
-HF_HOME=$HOME/AI/shared/huggingface
-HUGGINGFACE_HUB_CACHE=$HOME/AI/shared/huggingface/hub
-HF_DATASETS_CACHE=$HOME/AI/shared/huggingface/datasets
-PROJECT_STORAGE_DIR=$HOME/AI/training-pinkie-pie-persona-into-llm
-QUANTIZE_4BIT=1
-USE_HUB_KERNELS=0
-INFERENCE_BATCH_SIZE=32
-DASHBOARD_HOST=127.0.0.1
-DASHBOARD_PORT=8765
-# Set QUANTIZE_4BIT=0 only if you prefer unquantized native BF16 (e.g., training a fresh BF16 LoRA from scratch or bypassing bitsandbytes).
-# Optional (only needed if training M1_oct / M1_oct_nanachi from scratch with the OpenRouter 35B-A3B teacher):
-# OPENROUTER_API_KEY=sk-or-...
-EOF
+printf '%s\n' \
+  "HF_HOME=$HOME/AI/shared/huggingface" \
+  "HUGGINGFACE_HUB_CACHE=$HOME/AI/shared/huggingface/hub" \
+  "HF_DATASETS_CACHE=$HOME/AI/shared/huggingface/datasets" \
+  "PROJECT_STORAGE_DIR=$HOME/AI/training-pinkie-pie-persona-into-llm" \
+  "QUANTIZE_4BIT=1" \
+  "USE_HUB_KERNELS=0" \
+  "INFERENCE_BATCH_SIZE=32" \
+  "DASHBOARD_HOST=127.0.0.1" \
+  "DASHBOARD_PORT=8765" \
+  "# Set QUANTIZE_4BIT=0 only if you prefer unquantized native BF16 (e.g., training a fresh BF16 LoRA or bypassing bitsandbytes)." \
+  "# OPENROUTER_API_KEY=sk-or-..." > .env
 
 # 3. Create a clean Python 3.12 venv with official Linux ROCm 7.2 PyTorch FIRST, then project deps (ZERO nvidia-*-cu12 / CUDA triton bloat!)
 #    Note: `uv venv --python 3.12` downloads standalone CPython 3.12 automatically even if Arch's system `python` is 3.13/3.14.
@@ -352,7 +351,7 @@ uv pip install --python .venv/bin/python --index-url https://download.pytorch.or
 unset LD_LIBRARY_PATH         # CRITICAL: PyTorch rocm7.2 pip wheels bundle their own ROCm libs; exporting /opt/rocm/lib causes ABI crashes!
 env -u HIP_VISIBLE_DEVICES -u ROCR_VISIBLE_DEVICES uv run --no-sync python -c "import torch; print('ROCm/HIP:', torch.version.hip, '| Count:', torch.cuda.device_count()); [print(f'  [{i}]', torch.cuda.get_device_name(i)) for i in range(torch.cuda.device_count())]"
 
-# 5. Export RDNA 4 (gfx1201) + uv lock-preservation env vars (add to ~/.bashrc or ~/.zshrc; replace `0` if your R9700 was [1] above)
+# 5. Export RDNA 4 (gfx1201) + uv lock-preservation env vars (bash/zsh: add to ~/.bashrc or ~/.zshrc; fish shell: use `set -gx VAR val` & `set -e LD_LIBRARY_PATH` in ~/.config/fish/config.fish)
 export PATH="/opt/rocm/bin:$PATH"
 unset LD_LIBRARY_PATH
 export ROCM_PATH=/opt/rocm

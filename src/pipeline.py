@@ -716,7 +716,12 @@ def cmd_chat(args: argparse.Namespace) -> None:
 
     models = status["models"]
     if args.list:
-        print("Available Pinkie Pie checkpoints & comparison baselines:")
+        if not status.get("storage_online"):
+            print(
+                f"WARNING: Storage directory '{status.get('storage_root')}' does not exist or is offline.\n"
+                "Check PROJECT_STORAGE_DIR in your `.env` (on Linux, point it to `/home/<user>/AI/training-pinkie-pie-persona-into-llm`, not `D:\\AI\\...`)."
+            )
+        print("Available persona checkpoints & comparison baselines:")
         for m in models:
             badge = "ZERO-SYS" if m["zero_system_prompt"] else "ORACLE-SYS"
             print(f"  - {m['key']} [{badge}] :: {m['label']}")
@@ -725,8 +730,18 @@ def cmd_chat(args: argparse.Namespace) -> None:
     model_keys = [m["key"] for m in models]
     active_key = args.model or model_keys[0]
     if active_key not in model_keys:
+        storage_hint = ""
+        if not status.get("storage_online"):
+            storage_hint = (
+                f"\n\nHINT: Storage directory '{status.get('storage_root')}' does not exist or is offline.\n"
+                "Check PROJECT_STORAGE_DIR in your `.env` (on Linux, use `/home/<user>/AI/training-pinkie-pie-persona-into-llm`, not `D:\\AI\\...`)."
+            )
+        else:
+            storage_hint = (
+                f"\n\nSearched checkpoints under: {status.get('storage_root')}/checkpoints"
+            )
         raise SystemExit(
-            f"Unknown --model '{active_key}'. Available:\n  " + "\n  ".join(model_keys)
+            f"Unknown --model '{active_key}'. Available:\n  " + "\n  ".join(model_keys) + storage_hint
         )
 
     active_meta = next(m for m in models if m["key"] == active_key)

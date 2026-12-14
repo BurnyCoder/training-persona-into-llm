@@ -530,6 +530,18 @@ def test_rocm_bf16_and_high_vram_runtime_helpers(monkeypatch: pytest.MonkeyPatch
     )
     assert ml.recommend_inference_batch_size(default_8gb=8, high_vram_target=64) == 64
 
+    # 5. POSIX `$HOME` env vars inside `.env` / environment expand cleanly in `load_env_and_paths`.
+    from src.utils.config import load_env_and_paths
+
+    monkeypatch.setenv("TEST_STORAGE_BASE", "/tmp/r9700_expand_check")
+    monkeypatch.setenv("PROJECT_STORAGE_DIR", "$TEST_STORAGE_BASE/proj")
+    monkeypatch.setenv("HF_HOME", "$TEST_STORAGE_BASE/hf")
+    monkeypatch.delenv("HUGGINGFACE_HUB_CACHE", raising=False)
+    monkeypatch.delenv("HF_DATASETS_CACHE", raising=False)
+    expanded = load_env_and_paths(create_storage_dirs=False)
+    assert expanded.storage_root == Path("/tmp/r9700_expand_check/proj")
+    assert expanded.hf_home == Path("/tmp/r9700_expand_check/hf")
+
 
 def test_ensure_oct_dpo_cache_bootstraps_local_rejections_on_fresh_machine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
