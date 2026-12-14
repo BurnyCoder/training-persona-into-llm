@@ -352,58 +352,117 @@ CUDA_VISIBLE_DEVICES="" HIP_VISIBLE_DEVICES="" ROCR_VISIBLE_DEVICES="" uv run py
 ```
 
 ### Multi-Persona & Multi-Base Interactive Chat Studio & Terminal REPL (Windows & Arch Linux)
-Chat with **`M1_oct_nanachi_seed42`** (completed Stage 1+2 standard-base Nanachi adapter on Hugging Face), **`M1_oct_nanachi_abliterated_seed42`** (completed Stage 1+2 abliterated-base Nanachi adapter on Hugging Face), their Stage-1 checkpoints (`M1_oct_nanachi_seed42_stage1_dpo`, `M1_oct_nanachi_abliterated_seed42_stage1_dpo`), or **`M1_oct_seed42_stage1_dpo`** (Pinkie Pie) alongside `B1` oracles and `B0_base_unprompted` with **zero system prompt** enforced, dynamic Nanachi / Pinkie Pie / Base UI themes, `<optgroup>` persona grouping, automatic multi-base weight switching, and persistent **Previous Chats** (`logs/chat_sessions.json`).
+Chat with any trained LoRA adapter (standard `Qwen/Qwen3.5-4B` or abliterated `DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`) alongside the built-in `B1` oracles and `B0_base_unprompted` with **zero system prompt** enforced on all adapters, dynamic Nanachi / Pinkie Pie / Base UI themes, `<optgroup>` persona grouping, automatic multi-base weight switching (reads `adapter_config.json["base_model_name_or_path"]`), and persistent **Previous Chats** (`logs/chat_sessions.json`). PEFT QLoRA adapters (`~62 MB` each) load seamlessly onto both **4-bit NF4** (Windows CUDA) and **native BF16** (`QUANTIZE_4BIT=0` on Arch Linux AMD R9700).
 
-#### 1. Fresh Clone Quickstart: Download the Published Hugging Face Nanachi Adapters (Standard & Abliterated)
-If you cloned this repository on a fresh machine (such as **Arch Linux + AMD R9700** without a pre-populated `D:\AI` drive), download either or both published Stage 1+2 LoRA adapters (`~62 MB` each) into `$PROJECT_STORAGE_DIR/checkpoints/` first—the Chat Studio and Terminal REPL auto-discover them immediately, read `adapter_config.json["base_model_name_or_path"]` to swap automatically between standard [`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B) and abliterated [`DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) (`~8.5 GB` downloaded automatically on first chat, labeled `[Nanachi • Abliterated]`), and load cleanly onto native BF16 weights when `QUANTIZE_4BIT=0`:
-```bash
-# Arch Linux / Bash (downloads into ~/AI/training-pinkie-pie-persona-into-llm/checkpoints/...)
-# Standard Qwen3.5-4B Nanachi adapter:
-uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42 \
-  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_nanachi_seed42/final_adapter"
+| Adapter / Model Key | Persona & Base Weights (Auto-Loaded) | Availability | Hugging Face Repo ID |
+|---|---|---|---|
+| **`M1_oct_nanachi_seed42`** | Nanachi · Standard [`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B) | **Live on HF** (`S1+S2`) | [`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42) |
+| **`M1_oct_nanachi_abliterated_seed42`** | Nanachi · Abliterated [`HauhauCS-Aggressive`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) | **Live on HF** (`S1+S2`) | [`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42) |
+| **`M1_oct_seed42`** *(+ local `M1_oct_seed42_stage1_dpo`)* | Pinkie Pie · Standard [`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B) | Stage-1 local on `D:\AI`; full `S1+S2` pending HF publish | `BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42` *(deterministic target)* |
+| **`M1_oct_abliterated_seed42`** | Pinkie Pie · Abliterated [`HauhauCS-Aggressive`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) | Configured / pending HF publish | `BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42` *(deterministic target)* |
+| **`B0_base_unprompted`**, **`B1_base_system_prompt`**, **`B1_base_system_prompt_nanachi`** | Built-in Base Control & Prompted Oracles | **Built-in** (no adapter download) | N/A (`Qwen/Qwen3.5-4B`) |
 
-# Abliterated Qwen3.5-4B Nanachi adapter (auto-loads HauhauCS-Aggressive abliterated base):
-uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42 \
-  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_nanachi_abliterated_seed42/final_adapter"
-```
-```powershell
-# Windows / PowerShell (if not already present on D:\AI)
-# Standard Qwen3.5-4B Nanachi adapter:
-uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42 `
-  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_nanachi_seed42\final_adapter"
-
-# Abliterated Qwen3.5-4B Nanachi adapter (auto-loads HauhauCS-Aggressive abliterated base):
-uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42 `
-  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_nanachi_abliterated_seed42\final_adapter"
-```
-
-#### 2. Launch Chat Studio (`/chat`) or Terminal REPL (`src.pipeline chat`)
+#### 0. Start the Chat Studio Server Once (Browser UI at `http://127.0.0.1:8765/chat`)
+Start the local FastAPI server once; every Terminal REPL command (`src.pipeline chat --model ...`) automatically reuses the running dashboard's loaded GPU model (or loads it directly if the dashboard is stopped):
 ```bash
 # Arch Linux + AMD Radeon AI PRO R9700 (64 GB VRAM, native BF16 — ~9.3 GB VRAM active, 0 MiB idle):
-# (If using dual 2x32 GB R9700 cards, optionally pin one GPU with `HIP_VISIBLE_DEVICES=0`.)
+# (On dual 2x32 GB R9700 cards, optionally pin one GPU with `HIP_VISIBLE_DEVICES=0`.)
 export UV_NO_SYNC=1 QUANTIZE_4BIT=0 USE_HUB_KERNELS=0 ROCM_PATH=/opt/rocm AMDGPU_TARGETS=gfx1201 PYTORCH_ROCM_ARCH=gfx1201
 uv run python -m src.pipeline dashboard --host 127.0.0.1 --port 8765
-# Open in your browser:
-#   Standard Nanachi:    http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42
-#   Abliterated Nanachi: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_abliterated_seed42
-
-# Or chat directly from your Arch Linux terminal (auto-reuses the running dashboard's GPU model):
+# List all discovered local adapters & baselines in another terminal:
 uv run python -m src.pipeline chat --list
-uv run python -m src.pipeline chat --model M1_oct_nanachi_seed42
-uv run python -m src.pipeline chat --model M1_oct_nanachi_abliterated_seed42
 ```
 ```powershell
 # Windows + NVIDIA GPU (8 GB RTX 5070, 4-bit NF4 — ~3.2 GiB VRAM active, 0 MiB idle):
 uv run python -m src.pipeline dashboard --host 127.0.0.1 --port 8765
-# Open in your browser:
-#   Standard Nanachi:    http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42
-#   Abliterated Nanachi: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_abliterated_seed42
-#   All personas/models: http://127.0.0.1:8765/chat
-
-# Or chat from PowerShell (reuses the running dashboard's loaded GPU model automatically):
+# List all discovered local adapters & baselines in another PowerShell window:
 uv run python -m src.pipeline chat --list
+```
+
+#### 1. Adapter A — Nanachi (Standard `Qwen/Qwen3.5-4B`, Live on Hugging Face)
+```bash
+# Arch Linux / Bash — download adapter (~62 MB) & chat:
+uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42 \
+  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_nanachi_seed42/final_adapter"
 uv run python -m src.pipeline chat --model M1_oct_nanachi_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42
+```
+```powershell
+# Windows / PowerShell — download adapter (skip if already on D:\AI) & chat:
+uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42 `
+  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_nanachi_seed42\final_adapter"
+uv run python -m src.pipeline chat --model M1_oct_nanachi_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42
+```
+
+#### 2. Adapter B — Nanachi Abliterated (`HauhauCS-Aggressive` Base, Live on Hugging Face)
+*Automatically loads [`DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) (`~8.5 GB` downloaded on first chat) via `adapter_config.json` and appears as `[Nanachi • Abliterated]`.*
+```bash
+# Arch Linux / Bash — download adapter (~62 MB) & chat:
+uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42 \
+  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_nanachi_abliterated_seed42/final_adapter"
 uv run python -m src.pipeline chat --model M1_oct_nanachi_abliterated_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_abliterated_seed42
+```
+```powershell
+# Windows / PowerShell — download adapter (skip if already on D:\AI) & chat:
+uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42 `
+  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_nanachi_abliterated_seed42\final_adapter"
+uv run python -m src.pipeline chat --model M1_oct_nanachi_abliterated_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_abliterated_seed42
+```
+
+#### 3. Adapter C — Pinkie Pie (Standard `Qwen/Qwen3.5-4B`: Full `M1_oct_seed42` & Local Stage-1 `M1_oct_seed42_stage1_dpo`)
+*Local Stage-1 checkpoint `M1_oct_seed42_stage1_dpo` is already present on `D:\AI`; the `hf download` command below targets the deterministic Stage 1+2 repo once published to Hugging Face.*
+```bash
+# Arch Linux / Bash — download full Stage 1+2 adapter (once published on HF) & chat:
+uv run hf download BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42 \
+  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_seed42/final_adapter"
+uv run python -m src.pipeline chat --model M1_oct_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_seed42
+```
+```powershell
+# Windows / PowerShell — chat with local Stage-1 Pinkie Pie adapter right now:
+uv run python -m src.pipeline chat --model M1_oct_seed42_stage1_dpo
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_seed42_stage1_dpo
+
+# Or download full Stage 1+2 Pinkie Pie adapter (once published on HF) & chat:
+uv run hf download BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42 `
+  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_seed42\final_adapter"
+uv run python -m src.pipeline chat --model M1_oct_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_seed42
+```
+
+#### 4. Adapter D — Pinkie Pie Abliterated (`HauhauCS-Aggressive` Base, Pending HF Publish)
+*Automatically loads [`DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) via `adapter_config.json` and appears as `[Pinkie Pie • Abliterated]` once trained/published.*
+```bash
+# Arch Linux / Bash — download adapter (once published on HF) & chat:
+uv run hf download BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42 \
+  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_abliterated_seed42/final_adapter"
+uv run python -m src.pipeline chat --model M1_oct_abliterated_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_abliterated_seed42
+```
+```powershell
+# Windows / PowerShell — download adapter (once published on HF) & chat:
+uv run hf download BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42 `
+  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_abliterated_seed42\final_adapter"
+uv run python -m src.pipeline chat --model M1_oct_abliterated_seed42
+# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_abliterated_seed42
+```
+
+#### 5. Local Stage-1 Checkpoints & Built-in Reference Baselines / Oracles (No HF Adapter Download Needed)
+Works identically in both Arch Linux Bash and Windows PowerShell:
+```bash
+# Intermediate Stage-1 DPO+NLL adapters (when present locally under $PROJECT_STORAGE_DIR/checkpoints/):
+uv run python -m src.pipeline chat --model M1_oct_nanachi_seed42_stage1_dpo             # http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42_stage1_dpo
+uv run python -m src.pipeline chat --model M1_oct_nanachi_abliterated_seed42_stage1_dpo # http://127.0.0.1:8765/chat?model=M1_oct_nanachi_abliterated_seed42_stage1_dpo
+uv run python -m src.pipeline chat --model M1_oct_seed42_stage1_dpo                     # http://127.0.0.1:8765/chat?model=M1_oct_seed42_stage1_dpo
+uv run python -m src.pipeline chat --model M1_oct_abliterated_seed42_stage1_dpo         # http://127.0.0.1:8765/chat?model=M1_oct_abliterated_seed42_stage1_dpo
+
+# Built-in Zero-Train Reference Baselines & Oracles (always available with zero adapter download):
+uv run python -m src.pipeline chat --model B1_base_system_prompt_nanachi                # http://127.0.0.1:8765/chat?model=B1_base_system_prompt_nanachi
+uv run python -m src.pipeline chat --model B1_base_system_prompt                        # http://127.0.0.1:8765/chat?model=B1_base_system_prompt
+uv run python -m src.pipeline chat --model B0_base_unprompted                           # http://127.0.0.1:8765/chat?model=B0_base_unprompted
 ```
 *(On 8 GB GPUs, click **Unload GPU Model** / `POST /api/unload` before launching training or Gemma-4 evaluation. On a 64 GB VRAM R9700 workstation, you still get clean 0 MiB idle unloading via `/api/unload`, and native BF16 inference/eval runs without any 8 GB WDDM VRAM contention.)*
 
@@ -452,9 +511,10 @@ uv run python -m src.pipeline publish-hf --run-id M1_oct_nanachi --seed 42
 uv run python -m src.pipeline publish-hf --run-id M1_oct_nanachi_abliterated --seed 42
 uv run python -m src.reporting.build_all
 
-# B. Optional: Run self-cleaning RunPod OCT cloud training for Pinkie v2 (OpenRouter) or reproduce Abliterated Nanachi:
+# B. Optional: Run self-cleaning RunPod OCT cloud training for Pinkie v2, Abliterated Pinkie, or reproduce Abliterated Nanachi:
 uv run python -m src.pipeline prepare-dpo-cache --run-id M1_oct
 uv run python scripts/runpod_train_oct.py --run-id M1_oct --seed 42
+uv run python scripts/runpod_train_oct.py --run-id M1_oct_abliterated --seed 42 --pod-name pinkie-abliterated-oct
 uv run python scripts/runpod_train_oct.py --run-id M1_oct_nanachi_abliterated --seed 42 --pod-name nanachi-abliterated-oct
 
 # C. Or finish local Pinkie Pie M1_oct Stage 2 SFT (~16 min fresh process) & evaluate vs. B1:
