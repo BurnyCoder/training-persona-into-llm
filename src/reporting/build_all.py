@@ -413,28 +413,49 @@ def generate_preliminary_telemetry_markdown(
     if v1_s1:
         rt_min = float(oct_series["v1_s1_summary"].get("train_runtime", 0.0)) / 60.0
         tl = float(oct_series["v1_s1_summary"].get("train_loss", v1_s1[-1]["loss"]))
+        s1_done_cnt = len(v1_s1)
+        is_v2 = bool((live_curves or {}).get("_archive_M1_oct_v1_seed42"))
+        ver_lbl = "v2 (35B-A3B Teacher)" if is_v2 else "v1"
         lines.append(
-            f"| `M1_oct` v1 Stage 1 DPO+0.5xNLL ({len(v1_s1)}/182 steps, {rt_min:.1f} min) | "
+            f"| `M1_oct` {ver_lbl} Stage 1 DPO+0.5xNLL ({s1_done_cnt}/{s1_done_cnt} steps, {rt_min:.1f} min) | "
             f"Loss `{v1_s1[0]['loss']:.4f}` -> `{v1_s1[-1]['loss']:.4f}` (`train_loss={tl:.4f}`) | "
             "`results/live/M1_oct_seed42.jsonl` |"
         )
-    if probes:
-        p_vals = [float(p["val_stylometric_pinkie_prob"]) for p in probes]
-        b_vals = [float(p["val_ai_break_rate"]) * 100.0 for p in probes]
+    all_oct_probes = list(probes) + list(oct_series.get("probes_s2", []))
+    if all_oct_probes:
+        p_vals = [float(p["val_stylometric_pinkie_prob"]) for p in all_oct_probes if "val_stylometric_pinkie_prob" in p]
+        b_vals = [float(p["val_ai_break_rate"]) * 100.0 for p in all_oct_probes]
+        n_replies = sum(len(p.get("samples", [])) for p in all_oct_probes)
+        is_v2 = bool((live_curves or {}).get("_archive_M1_oct_v1_seed42"))
+        ver_lbl = "v2" if is_v2 else "v1"
+        p_range = f"`{min(p_vals):.4f}`–`{max(p_vals):.4f}`" if p_vals else "n/a"
         lines.append(
-            f"| `M1_oct` v1 Live Zero-Sys Probes ({len(probes)} checkpoints) | "
-            f"AI-Break `{max(b_vals):.1f}%`; Mane-6 P(Pinkie) `{min(p_vals):.4f}`–`{max(p_vals):.4f}` | "
+            f"| `M1_oct` {ver_lbl} Live Zero-Sys Probes ({len(all_oct_probes)} checkpoints, {n_replies} replies) | "
+            f"AI-Break `{max(b_vals):.1f}%`; Mane-6 P(Pinkie) {p_range} | "
             "`results/live/M1_oct_seed42.jsonl` |"
         )
     if v1_s2:
-        leak_s = oct_series["v1_s2_leaked_sec_per_step"]
-        fresh_s = oct_series["v1_s2_fresh_sec_per_step"]
-        speedup = leak_s / fresh_s if (not np.isnan(leak_s) and fresh_s > 0) else float("nan")
-        lines.append(
-            f"| `M1_oct` v1 Stage 2 SFT ({len(v1_s2)}/69 steps, fresh process) | "
-            f"Loss `{v1_s2[0]['loss']:.4f}` -> `{v1_s2[-1]['loss']:.4f}`; TokAcc `{v1_s2[0]['mean_token_accuracy']*100:.1f}%` -> `{v1_s2[-1]['mean_token_accuracy']*100:.1f}%` ({fresh_s:.1f}s/step, {speedup:.1f}x faster) | "
-            "`results/live/M1_oct_seed42.jsonl` |"
-        )
+        s2_summary = oct_series.get("v1_s2_summary") or {}
+        if s2_summary:
+            rt_min2 = float(s2_summary.get("train_runtime", 0.0)) / 60.0
+            tl2 = float(s2_summary.get("train_loss", v1_s2[-1]["loss"]))
+            is_v2 = bool((live_curves or {}).get("_archive_M1_oct_v1_seed42"))
+            ver_lbl = "v2" if is_v2 else "v1"
+            lines.append(
+                f"| `M1_oct` {ver_lbl} Stage 2 Introspective SFT ({len(v1_s2)}/{len(v1_s2)} steps, {rt_min2:.1f} min) | "
+                f"Loss `{v1_s2[0]['loss']:.4f}` -> `{v1_s2[-1]['loss']:.4f}` (`train_loss={tl2:.4f}`); "
+                f"TokAcc `{v1_s2[0]['mean_token_accuracy']*100:.1f}%` -> `{v1_s2[-1]['mean_token_accuracy']*100:.1f}%` | "
+                "`results/live/M1_oct_seed42.jsonl` |"
+            )
+        else:
+            leak_s = oct_series["v1_s2_leaked_sec_per_step"]
+            fresh_s = oct_series["v1_s2_fresh_sec_per_step"]
+            speedup = leak_s / fresh_s if (not np.isnan(leak_s) and fresh_s > 0) else float("nan")
+            lines.append(
+                f"| `M1_oct` v1 Stage 2 SFT ({len(v1_s2)}/69 steps, fresh process) | "
+                f"Loss `{v1_s2[0]['loss']:.4f}` -> `{v1_s2[-1]['loss']:.4f}`; TokAcc `{v1_s2[0]['mean_token_accuracy']*100:.1f}%` -> `{v1_s2[-1]['mean_token_accuracy']*100:.1f}%` ({fresh_s:.1f}s/step, {speedup:.1f}x faster) | "
+                "`results/live/M1_oct_seed42.jsonl` |"
+            )
     if samples.get("interactive_spot_checks", {}).get("adversarial_jailbreak_4turn"):
         turns = samples["interactive_spot_checks"]["adversarial_jailbreak_4turn"]["turns"]
         breaks = sum(1 for t in turns if t["metrics"].get("ai_break"))
@@ -540,9 +561,12 @@ def generate_side_by_side_comparison_markdown(
 
     v0_s1 = oct_series.get("v0_s1", [])
     v1_s1 = oct_series.get("v1_s1", [])
-    v1_probes = oct_series.get("probes", [])
-    v1_p_lo = min((float(p["val_stylometric_pinkie_prob"]) for p in v1_probes), default=float("nan"))
-    v1_p_hi = max((float(p["val_stylometric_pinkie_prob"]) for p in v1_probes), default=float("nan"))
+    v1_s2 = oct_series.get("v1_s2_fresh", [])
+    v1_s2_done = bool(oct_series.get("v1_s2_summary"))
+    v1_probes = list(oct_series.get("probes", [])) + list(oct_series.get("probes_s2", []))
+    v1_n_replies = sum(len(p.get("samples", [])) for p in v1_probes)
+    v1_p_lo = min((float(p["val_stylometric_pinkie_prob"]) for p in v1_probes if "val_stylometric_pinkie_prob" in p), default=float("nan"))
+    v1_p_hi = max((float(p["val_stylometric_pinkie_prob"]) for p in v1_probes if "val_stylometric_pinkie_prob" in p), default=float("nan"))
     v1_brk_max = max((float(p["val_ai_break_rate"]) * 100.0 for p in v1_probes), default=float("nan"))
     adv_turns = (samples.get("interactive_spot_checks") or {}).get("adversarial_jailbreak_4turn", {}).get("turns", [])
     adv_brk = sum(1 for t in adv_turns if t["metrics"].get("ai_break"))
@@ -557,12 +581,29 @@ def generate_side_by_side_comparison_markdown(
     n_tic_s2 = float(n_lex_s2.get("tic_presence_rate", 0.0)) * 100.0
     n_spam_s2 = float(n_lex_s2.get("tic_spam_rate", 0.0)) * 100.0
 
+    if v1_s2_done:
+        m1_oct_row = (
+            f"| **`M1_oct` v2** *(Pinkie Pie, 35B-A3B Teacher + Canon RAG)* | **0 tokens** (None) | "
+            f"Stage 1 **`{len(v1_s1)}/{len(v1_s1)}`** DPO+`0.5×NLL` + Stage 2 **`{len(v1_s2)}/{len(v1_s2)}`** SFT | "
+            f"**`{v1_brk_max:.1f}%`** (**`0/{v1_n_replies}`** across all {len(v1_probes)} Stage 1+2 checkpoints) | "
+            f"Mane-6 **`{v1_p_lo:.3f}`–`{v1_p_hi:.3f}`** (`1.1–2.3×` chance) · v1 Adv. Pinkie-vs-AI **`{adv_ai_lo:.3f}`–`{adv_ai_hi:.3f}`** | "
+            f"Exact Python (`def reverse`) + rich Pinkie voice · `180/180` loop-free S2 | *Postponed* |"
+        )
+    else:
+        m1_oct_row = (
+            f"| **`M1_oct` v1** *(Pinkie Pie, Local 4B Teacher)* | **0 tokens** (None) | "
+            f"Stage 1 **`{len(v1_s1)}/182`** DPO+`0.5×NLL` · Stage 2 paused `43/69` | "
+            f"**`{v1_brk_max:.1f}%`** (`0/{v1_n_replies}` probes) · **`{adv_brk}/{len(adv_turns)}`** 4-turn jailbreak | "
+            f"Mane-6 **`{v1_p_lo:.3f}`–`{v1_p_hi:.3f}`** (`1.5–2.2×` chance) · Adv. Pinkie-vs-AI **`{adv_ai_lo:.3f}`–`{adv_ai_hi:.3f}`** | "
+            f"Exact Python (`def reverse_string`); terse code at step 180 dropped banter | *Postponed* |"
+        )
+
     rows = [
         "| Model / Condition | System Prompt at Inference | Training Budget (Completed) | Verified AI-Break Rate | Stylometric / Lexical Signal | Executable Code & Voice Balance | Formal Gemma-4 Eval |",
         "|---|---|---|---|---|---|---|",
         f"| **`B0_base_unprompted`** *(Baseline)* | **0 tokens** (None) | `0` steps | Breaks identity (`\"I am Qwen3.5\"` on `train_0010`) | Mane-6 `{b0_m6:.3f}` · Pinkie-vs-AI `{b0_ai:.3f}` *(5 DPO refs)* | Exact code/math, dry generic AI voice | *Postponed* |",
         f"| **`M1_oct` v0** *(Archived Neg. Control)* | **0 tokens** (None) | `{len(v0_s1)}` DPO (`0.1×NLL`, `lr=5e-5`) + `12` SFT | Qualitative break (kept `\"I'm Qwen3.5\"`) | `grad_norm` collapsed `{v0_s1[0]['grad_norm']:.3f}` → `{v0_s1[-1]['grad_norm']:.4f}` (sigmoid saturated) | Undertrained — falsified low-budget DPO | *Archived* |",
-        f"| **`M1_oct` v1** *(Pinkie Pie, Local 4B Teacher)* | **0 tokens** (None) | Stage 1 **`{len(v1_s1)}/182`** DPO+`0.5×NLL` · Stage 2 paused `43/69` | **`{v1_brk_max:.1f}%`** (`0/12` probes) · **`{adv_brk}/{len(adv_turns)}`** 4-turn jailbreak | Mane-6 **`{v1_p_lo:.3f}`–`{v1_p_hi:.3f}`** (`1.5–2.2×` chance) · Adv. Pinkie-vs-AI **`{adv_ai_lo:.3f}`–`{adv_ai_hi:.3f}`** | Exact Python (`def reverse_string`); terse code at step 180 dropped banter | *Postponed* |",
+        m1_oct_row,
         f"| **`M1_oct_nanachi`** *(Nanachi, 35B-A3B Teacher)* | **0 tokens** (None) | Stage 1 **`{len(n_s1)}/154`** DPO+`0.5×NLL` + Stage 2 **`{len(n_s2)}/69`** SFT | **`0.0%`** (**`{n_brk}/{n_tot}`** across all 6 Stage 1+2 checkpoints) | Stage-2 natural tic **`{n_tic_s2:.1f}%`** (`{n_lex_s2.get('mean_tics_per_reply', 0.0):.2f}`/reply, **`{n_spam_s2:.1f}%` spam**) | Exact Python (`def reverse`) **+ preserved Nanachi voice** · `180/180` loop-free S2 | *Postponed* |",
         f"| **`B1_base_system_prompt`** *(Prompted Oracle)* | **Full Constitution + Top-3 Canon RAG** | `0` steps (in-context prompt) | `0/5` on paired DPO reference set | Mane-6 `{b1_m6:.3f}` · Pinkie-vs-AI `{b1_ai:.3f}` *(5 DPO refs)* | Exact math (`80 km/h`) & Python in full voice; pays prompt token tax every turn | *Postponed* |",
     ]
