@@ -70,3 +70,16 @@
 13. **Cross-Hardware Blackwell vs. Hopper Parity & Zero Stage-2 Loop Pathology on Calm Personas:**
     - Identical Stage-1 DPO runs on local RTX 5070 (`sm_120`) and RunPod H100 (`sm_90`) agreed to **`mean_abs_loss_diff = 0.00165`** across `127` overlapping steps.
     - Unlike hyperactive Pinkie Pie (`23–31%` Mirror-Pool exclamation loops), Nanachi's calmer dry voice yielded **`180 / 180` (`100%`)** clean Stage-2 introspection trajectories with `0` dropped loops and `0/300` AI breaks.
+
+---
+
+## Phase 3.1-Nanachi-Abliterated (`M1_oct_nanachi_abliterated`) Empirical & Systems Learnings
+
+*(Full per-experiment breakdown in [`reports/experiments/M1_oct_nanachi_abliterated/learnings.md`](M1_oct_nanachi_abliterated/learnings.md).)*
+
+14. **Forensic Abliterated-Base Selection Prevented Severe Degradation & Stop-Token Bugs:**
+    - Auditing `113` Hugging Face `Qwen3.5-4B` abliterated/heretic repos against `safetensors` availability, `config.json` parity, tokenizer `eos_token`, and independent `lm-eval` + HarmBench + KL forensics disqualified `huihui-ai/Huihui-Qwen3.5-4B-abliterated` (`KL = 3.6506`, MMLU `-5.90 pp`, GSM8K `-5.46 pp`) and `MuXodious/Qwen3.5-4B-SOMPOA-heresy-v2-MTP` (`eos_token='<|endoftext|>'` instead of `<|im_end|>`), selecting [`DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) (`99.5%` HarmBench ASR, `KL = 0.0217`, MMLU `99.7%`, exact `<|im_end|>`).
+15. **First-Run Online Hub Kernel Warm-Up & RTX PRO 6000 Blackwell (`7.2×` Cost Efficiency vs. H100):**
+    - Setting `HF_HUB_OFFLINE=1` before `transformers` had cached `kernels-community/{fla,activation,mamba-ssm}` caused an immediate pre-flight failure (auto-deleting pod `d0tsiyx06vtkcs`). Warming up eval + train kernels online during the smoke test and Stage 1 before running Stage 2 offline (`PR #25`) made `NVIDIA RTX PRO 6000 Blackwell` (`$2.69/hr`, 96 GB) complete the entire Stage 1 + Stage 2 pipeline in **`23.01 min` for `$1.032`** (`1.8×` faster Stage 1 and **`6.6×` faster Stage 2** than H100 SXM at `39%` lower hourly cost), matching stock `M1_oct_nanachi` convergence (`train_loss 0.8776 / 1.2583` vs. `0.8806 / 1.2476`, `180/180` loop-free trajectories, `0/18` live probe AI breaks).
+16. **Multi-Base Adapter Resolution in Local Chat UI (`PR #24`):**
+    - Reading `base_model_name_or_path` from each checkpoint's `adapter_config.json` and keying `_loaded_key` by `(option.key, base_model_id)` prevents silent base-weight mismatches when switching between stock `Qwen/Qwen3.5-4B` adapters and abliterated `Qwen3.5-4B` adapters in `/chat`.
