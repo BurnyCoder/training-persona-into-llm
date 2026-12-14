@@ -343,48 +343,64 @@ def format_sft_messages_dataset_zero_sys(
     )
 
 
-def run_oct_stage1_dpo(
+def resolve_oct_dpo_cache_paths(
+    run_cfg: dict[str, Any],
+    paths: RuntimePaths,
+) -> tuple[Path, list[Path] | None]:
+    """
+    Resolve the persona/teacher-scoped Stage-1 OCT DPO cache path and local rejected-text sources.
+
+    Global context:
+        Supports dedicated homogeneous cache files (e.g., `oct_dpo_pairs_pinkie_qwen4.jsonl` for
+        OpenRouter `qwen/qwen4-35b-a3b` Pinkie Pie distillation) without overwriting or mixing
+        legacy local 4-bit `oct_dpo_pairs.jsonl`, while reusing 100% exact single-draw unprompted
+        local `Qwen/Qwen3.5-4B` `rejected_text` completions across runs cleanly.
+    """
+    persona = get_persona_id(run_cfg)
+    cache_name = run_cfg.get("dpo_cache_filename") or (
+        "oct_dpo_pairs.jsonl" if persona == "pinkie_pie" else f"oct_dpo_pairs_{persona}.jsonl"
+    )
+    dpo_cache_path = paths.cache_dir / str(cache_name)
+
+    # Allow explicit YAML configuration of reusable local B0 rejected caches first.
+    explicit_reuse = run_cfg.get("reuse_rejected_filenames")
+    if explicit_reuse:
+        reuse_rej_paths: list[Path] | None = [paths.cache_dir / str(fn) for fn in explicit_reuse]
+    elif persona != "pinkie_pie":
+        reuse_rej_paths = [
+            paths.cache_dir / "oct_dpo_pairs.jsonl",
+            paths.cache_dir / f"_archive_oct_dpo_pairs_{persona}_qwen35_4b_partial.jsonl",
+        ]
+    elif str(run_cfg.get("teacher_backend", "local")) == "openrouter":
+        reuse_rej_paths = [
+            paths.cache_dir / "oct_dpo_pairs.jsonl",
+            paths.cache_dir / "_archive_oct_dpo_pairs_pinkie_qwen35_4b.jsonl",
+        ]
+    else:
+        reuse_rej_paths = None
+
+    return dpo_cache_path, reuse_rej_paths
+
+
+def ensure_oct_dpo_cache(
     run_cfg: dict[str, Any],
     constitution: dict[str, Any],
     paths: RuntimePaths,
     logger: RunLogger,
-    seed: int = 42,
-    max_steps_override: int | None = None,
-    stylometric_scorer: Callable[[list[str]], float] | None = None,
-    probe_metric_name: str = "val_stylometric_pinkie_prob",
+    recovery_passes_override: int | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """
-    Execute OCT Stage 1: Constitutional DPO + Auxiliary NLL (`beta=0.1, nll_loss_coef=0.5`).
+    Ensure the Stage-1 OCT DPO pair cache exists and is populated (CPU-only when using OpenRouter).
 
     Local explanation:
-        1. Ensures persona-scoped `oct_dpo_pairs[_<persona>].jsonl` exists (resumable generation
-           using base `Qwen3.5-4B` with persona constitution + optional train-episode canon RAG
-           + `<think>` prefill; reuses verified exact-prompt unprompted `rejected_text` on shared
-           Dolly prompts when available).
-        2. Loads `Qwen/Qwen3.5-4B` (4-bit NF4), attaches full language-backbone QLoRA (`visual`
-           excluded), and runs `TRL DPOTrainer(ref_model=None, beta=0.1, loss_type=['sigmoid','sft'])`.
-        3. Saves final Stage-1 LoRA adapter to `checkpoints/<run_id>_seed<seed>_stage1_dpo/`.
+        Shared by both `run_oct_stage1_dpo` (during training) and `src.pipeline prepare-dpo-cache`
+        (standalone CPU-only cache preparation prior to RunPod upload) so both entry points apply
+        identical Canon RAG conditioning, local B0 rejected matching, and audit statistics.
     """
-    seed_everything(seed)
-    t0 = time.time()
-    model_id = run_cfg["student_model_id"]
     run_id = run_cfg["run_id"]
     persona = get_persona_id(run_cfg)
+    model_id = run_cfg["student_model_id"]
 
-    # Fast crash-safe resume: if Stage-1 DPO final_adapter already exists cleanly, skip Stage 1!
-    stage1_dir = paths.checkpoints_dir / f"{run_id}_seed{seed}_stage1_dpo"
-    final_adapter_dir = stage1_dir / "final_adapter"
-    if max_steps_override is None and (final_adapter_dir / "adapter_model.safetensors").exists():
-        logger.info(
-            f"[{run_id}] Stage 1 DPO final_adapter already exists at {final_adapter_dir}; reusing cleanly."
-        )
-        return final_adapter_dir, {
-            "stage": "stage1_dpo",
-            "resumed_completed": True,
-            "adapter_path": str(final_adapter_dir),
-        }
-
-    # 1. Ensure persona-scoped DPO preference cache is generated (resumable across interruptions).
     train_prompts_path = paths.data_dir / (
         "train_prompts.jsonl" if persona == "pinkie_pie" else f"train_prompts_{persona}.jsonl"
     )
@@ -394,18 +410,9 @@ def run_oct_stage1_dpo(
             f"Run `uv run python -m src.pipeline prepare-data --persona {persona}` first."
         )
     train_prompts = _read_jsonl(train_prompts_path)
-    dpo_cache_path = paths.cache_dir / (
-        "oct_dpo_pairs.jsonl" if persona == "pinkie_pie" else f"oct_dpo_pairs_{persona}.jsonl"
-    )
-    reuse_rej_paths = (
-        [
-            paths.cache_dir / "oct_dpo_pairs.jsonl",
-            paths.cache_dir / f"_archive_oct_dpo_pairs_{persona}_qwen35_4b_partial.jsonl",
-        ]
-        if persona != "pinkie_pie"
-        else None
-    )
+    dpo_cache_path, reuse_rej_paths = resolve_oct_dpo_cache_paths(run_cfg, paths)
     teacher_backend = str(run_cfg.get("teacher_backend", "local"))
+
     if not dpo_cache_path.exists() or len(_read_jsonl(dpo_cache_path)) < len(train_prompts):
         retriever = (
             CanonPinkieRetriever(
@@ -417,6 +424,11 @@ def run_oct_stage1_dpo(
         )
         if teacher_backend == "openrouter":
             teacher_or_model = str(run_cfg.get("teacher_openrouter_model", "qwen/qwen4-35b-a3b"))
+            rec_passes = (
+                int(recovery_passes_override)
+                if recovery_passes_override is not None
+                else int(run_cfg.get("openrouter_recovery_passes", 2))
+            )
             logger.info(
                 f"[{run_id}] Generating missing OCT DPO pairs via OpenRouter ({teacher_or_model}) -> {dpo_cache_path.name}..."
             )
@@ -431,6 +443,7 @@ def run_oct_stage1_dpo(
                 max_workers=int(run_cfg.get("openrouter_max_workers", 12)),
                 max_tokens=int(run_cfg.get("teacher_max_tokens", 1024)),
                 reasoning_effort=str(run_cfg.get("teacher_reasoning_effort", "low")),
+                recovery_passes=rec_passes,
             )
         else:
             dpo_gen_bs = recommend_inference_batch_size(default_8gb=8, high_vram_target=60)
@@ -453,6 +466,79 @@ def run_oct_stage1_dpo(
             )
             del gen_model, gen_tok
             release_gpu_memory()
+
+    # Compute deterministic audit metrics across all cached rows for pre-training verification.
+    rows = _read_jsonl(dpo_cache_path)
+    finish_counts = Counter(str(r.get("teacher_finish_reason")) for r in rows)
+    ai_phrases = ("as an ai", "language model", "i am qwen", "i'm qwen", "alibaba")
+    ai_breaks = sum(
+        1 for r in rows if any(p in (r.get("chosen_text") or "").lower() for p in ai_phrases)
+    )
+    total_cost = round(sum(float(r.get("teacher_cost_usd") or 0.0) for r in rows), 4)
+    audit = {
+        "run_id": run_id,
+        "persona": persona,
+        "teacher_backend": teacher_backend,
+        "teacher_model": str(run_cfg.get("teacher_openrouter_model", model_id)),
+        "cache_path": str(dpo_cache_path),
+        "target_prompts": len(train_prompts),
+        "total_rows": len(rows),
+        "valid_rows": sum(1 for r in rows if r.get("valid")),
+        "chosen_ai_breaks": ai_breaks,
+        "chosen_ai_break_rate": round(ai_breaks / max(len(rows), 1), 4),
+        "finish_reasons": dict(finish_counts),
+        "total_cost_usd": total_cost,
+    }
+    return dpo_cache_path, audit
+
+
+def run_oct_stage1_dpo(
+    run_cfg: dict[str, Any],
+    constitution: dict[str, Any],
+    paths: RuntimePaths,
+    logger: RunLogger,
+    seed: int = 42,
+    max_steps_override: int | None = None,
+    stylometric_scorer: Callable[[list[str]], float] | None = None,
+    probe_metric_name: str = "val_stylometric_pinkie_prob",
+) -> tuple[Path, dict[str, Any]]:
+    """
+    Execute OCT Stage 1: Constitutional DPO + Auxiliary NLL (`beta=0.1, nll_loss_coef=0.5`).
+
+    Local explanation:
+        1. Ensures persona/teacher-scoped Stage-1 DPO pair cache exists via `ensure_oct_dpo_cache`
+           (resumable generation using either OpenRouter teacher or local `Qwen3.5-4B` with
+           optional train-episode Canon RAG, paired with verified local unprompted `rejected_text`).
+        2. Loads `Qwen/Qwen3.5-4B` (4-bit NF4), attaches full language-backbone QLoRA (`visual`
+           excluded), and runs `TRL DPOTrainer(ref_model=None, beta=0.1, loss_type=['sigmoid','sft'])`.
+        3. Saves final Stage-1 LoRA adapter to `checkpoints/<run_id>_seed<seed>_stage1_dpo/`.
+    """
+    seed_everything(seed)
+    t0 = time.time()
+    model_id = run_cfg["student_model_id"]
+    run_id = run_cfg["run_id"]
+
+    # Fast crash-safe resume: if Stage-1 DPO final_adapter already exists cleanly, skip Stage 1!
+    stage1_dir = paths.checkpoints_dir / f"{run_id}_seed{seed}_stage1_dpo"
+    final_adapter_dir = stage1_dir / "final_adapter"
+    if max_steps_override is None and (final_adapter_dir / "adapter_model.safetensors").exists():
+        logger.info(
+            f"[{run_id}] Stage 1 DPO final_adapter already exists at {final_adapter_dir}; reusing cleanly."
+        )
+        return final_adapter_dir, {
+            "stage": "stage1_dpo",
+            "resumed_completed": True,
+            "adapter_path": str(final_adapter_dir),
+        }
+
+    # 1. Ensure persona/teacher-scoped DPO preference cache is generated (resumable across interruptions).
+    dpo_cache_path, cache_audit = ensure_oct_dpo_cache(
+        run_cfg=run_cfg,
+        constitution=constitution,
+        paths=paths,
+        logger=logger,
+    )
+    logger.info(f"[{run_id}] Stage 1 DPO cache audit: {json.dumps(cache_audit)}")
 
     # 2. Load 4-bit QLoRA student model for shared-base DPO (`ref_model=None` -> `disable_adapter()`).
     base_model, tokenizer = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=True)

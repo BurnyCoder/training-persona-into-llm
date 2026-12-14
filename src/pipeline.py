@@ -40,7 +40,7 @@ from src.interp.persona_vectors import (
 )
 from src.reporting.build_all import build_all_reports
 from src.reporting.hf_publish import publish_adapter_to_hf
-from src.training.oct import train_oct_pipeline
+from src.training.oct import ensure_oct_dpo_cache, train_oct_pipeline
 from src.training.opcd import train_opcd
 from src.training.prompt_baking import train_prompt_baking
 from src.training.sft_baselines import train_sft_baseline
@@ -137,6 +137,28 @@ def cmd_train_stylometric_clf(args: argparse.Namespace) -> None:
         json.dumps(evaluator.metrics, indent=2), encoding="utf-8"
     )
     logger.info(f"Saved stylometric classifiers -> {save_path} | metrics={json.dumps(evaluator.metrics)}")
+
+
+def cmd_prepare_dpo_cache(args: argparse.Namespace) -> None:
+    """Phase: Generate and audit Stage-1 OCT DPO pairs without launching model training (CPU-only for OpenRouter)."""
+    paths = load_env_and_paths()
+    run_cfg = get_run_config(args.run_id)
+    constitution = load_constitution_for_run(run_cfg)
+    logger = RunLogger(
+        f"prepare_dpo_cache_{args.run_id}",
+        paths.logs_dir,
+        paths.live_dir,
+        echo_llm_io=False,
+    )
+    _, audit = ensure_oct_dpo_cache(
+        run_cfg=run_cfg,
+        constitution=constitution,
+        paths=paths,
+        logger=logger,
+        recovery_passes_override=args.recovery_passes,
+    )
+    logger.info(f"OCT DPO cache ready: {json.dumps(audit, indent=2)}")
+    print(json.dumps(audit, indent=2))
 
 
 def cmd_train(args: argparse.Namespace) -> None:
@@ -815,6 +837,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_stylo = sub.add_parser("train-stylometric-clf")
     p_stylo.set_defaults(func=cmd_train_stylometric_clf)
+
+    p_dpo = sub.add_parser("prepare-dpo-cache")
+    p_dpo.add_argument("--run-id", required=True)
+    p_dpo.add_argument("--recovery-passes", type=int, default=None)
+    p_dpo.set_defaults(func=cmd_prepare_dpo_cache)
 
     p_train = sub.add_parser("train")
     p_train.add_argument("--run-id", required=True)

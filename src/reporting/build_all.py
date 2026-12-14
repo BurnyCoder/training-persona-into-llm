@@ -142,21 +142,33 @@ def _extract_oct_stage_series(
     live_curves: dict[str, list[dict[str, Any]]],
 ) -> dict[str, Any]:
     """
-    Parse `M1_oct` v1 and archived v0 telemetry cleanly into separate Stage 1 / Stage 2 series.
+    Parse active `M1_oct`, archived v1 (if present), and archived v0 telemetry cleanly into Stage 1 / Stage 2 series.
 
     Local explanation:
         Separates Stage 1 DPO+NLL, Stage 2 same-process leaked steps (`allocated_mb > 6000`),
         and Stage 2 fresh-process steps (`allocated_mb <= 6000`) so step indices are strictly
-        monotonic and never produce zig-zag graph artifacts.
+        monotonic and never produce zig-zag graph artifacts. When `M1_oct` v2 replaces v1 in
+        `M1_oct_seed42.jsonl`, falls back to `_archive_M1_oct_v1_seed42` for the historical 8 GB
+        VRAM-leak engineering diagnostic panel so zero historical metrics turn into NaN.
     """
     v1_rows = live_curves.get("M1_oct_seed42", [])
+    v1_hist_rows = live_curves.get("_archive_M1_oct_v1_seed42", [])
     v0_rows = live_curves.get("_archive_M1_oct_v0_seed42", [])
 
     v1_s1 = [r for r in v1_rows if r.get("stage") == "oct_stage1_dpo" and "loss" in r]
     v1_s1_end = [r for r in v1_rows if r.get("stage") == "oct_stage1_dpo" and "train_loss" in r]
     v1_s2_all = [r for r in v1_rows if r.get("stage") == "oct_stage2_introspection_sft" and "loss" in r]
+    v1_s2_end = [r for r in v1_rows if r.get("stage") == "oct_stage2_introspection_sft" and "train_loss" in r]
     v1_s2_leaked = [r for r in v1_s2_all if float(r.get("allocated_mb", 0.0)) > 6000.0]
     v1_s2_fresh = [r for r in v1_s2_all if float(r.get("allocated_mb", 0.0)) <= 6000.0]
+
+    # Preserve historical 8 GB VRAM-leak diagnostic timing if active `M1_oct_seed42` ran cleanly on RunPod.
+    diag_s2_leaked = v1_s2_leaked
+    diag_s2_fresh = v1_s2_fresh
+    if not diag_s2_leaked and v1_hist_rows:
+        hist_s2 = [r for r in v1_hist_rows if r.get("stage") == "oct_stage2_introspection_sft" and "loss" in r]
+        diag_s2_leaked = [r for r in hist_s2 if float(r.get("allocated_mb", 0.0)) > 6000.0]
+        diag_s2_fresh = [r for r in hist_s2 if float(r.get("allocated_mb", 0.0)) <= 6000.0]
 
     v0_s1 = [r for r in v0_rows if r.get("stage") == "oct_stage1_dpo" and "loss" in r]
     v0_s1_end = [r for r in v0_rows if r.get("stage") == "oct_stage1_dpo" and "train_loss" in r]
@@ -170,19 +182,23 @@ def _extract_oct_stage_series(
         return float((ts[-1] - ts[0]).total_seconds() / (len(rows) - 1))
 
     probes = [r for r in v1_s1 if "samples" in r]
+    probes_s2 = [r for r in v1_s2_fresh if "samples" in r]
 
     return {
         "v1_s1": v1_s1,
-        "v1_s1_summary": v1_s1_end[0] if v1_s1_end else {},
-        "v1_s2_leaked": v1_s2_leaked,
+        "v1_s1_summary": v1_s1_end[-1] if v1_s1_end else {},
+        "v1_s2_leaked": diag_s2_leaked,
         "v1_s2_fresh": v1_s2_fresh,
-        "v1_s2_leaked_sec_per_step": _avg_step_seconds(v1_s2_leaked),
-        "v1_s2_fresh_sec_per_step": _avg_step_seconds(v1_s2_fresh),
+        "v1_s2_diag_fresh": diag_s2_fresh,
+        "v1_s2_summary": v1_s2_end[-1] if v1_s2_end else {},
+        "v1_s2_leaked_sec_per_step": _avg_step_seconds(diag_s2_leaked),
+        "v1_s2_fresh_sec_per_step": _avg_step_seconds(diag_s2_fresh),
         "v0_s1": v0_s1,
-        "v0_s1_summary": v0_s1_end[0] if v0_s1_end else {},
+        "v0_s1_summary": v0_s1_end[-1] if v0_s1_end else {},
         "v0_s2": v0_s2,
-        "v0_s2_summary": v0_s2_end[0] if v0_s2_end else {},
+        "v0_s2_summary": v0_s2_end[-1] if v0_s2_end else {},
         "probes": probes,
+        "probes_s2": probes_s2,
     }
 
 
@@ -615,12 +631,13 @@ def plot_training_curves(live_curves: dict[str, list[dict[str, Any]]], fig_dir: 
 
     # Left: Stage 1 (or single-stage methods)
     if v1_s1:
+        s1_n = len(v1_s1)
         ax1.plot(
             [p["step"] for p in v1_s1],
             [p["loss"] for p in v1_s1],
             color="#db2777",
             linewidth=2.2,
-            label=f"M1_oct v1 Stage 1 (DPO+0.5xNLL, 182/182, loss {v1_s1[0]['loss']:.2f}->{v1_s1[-1]['loss']:.2f})",
+            label=f"M1_oct Stage 1 (DPO+0.5xNLL, {s1_n} steps, loss {v1_s1[0]['loss']:.2f}->{v1_s1[-1]['loss']:.2f})",
         )
     if v0_s1:
         ax1.plot(
@@ -631,7 +648,7 @@ def plot_training_curves(live_curves: dict[str, list[dict[str, Any]]], fig_dir: 
             linewidth=2.0,
             label=f"M1_oct v0 Stage 1 [NEG: saturated, 23 steps, 0.1xNLL]",
         )
-    # Include any additional non-M1_oct runs (e.g., M2_opcd, M1_oct_nanachi) cleanly.
+    # Include any additional non-M1_oct runs (e.g., M2_opcd, M1_oct_nanachi, archived v1) cleanly.
     other_colors = ["#0284c7", "#7c3aed", "#059669", "#d97706"]
     c_idx = 0
     for name, pts in live_curves.items():
@@ -644,6 +661,7 @@ def plot_training_curves(live_curves: dict[str, list[dict[str, Any]]], fig_dir: 
                 [p.get("kl_loss", p.get("forward_kl", p.get("loss"))) for p in s1_pts],
                 color=other_colors[c_idx % len(other_colors)],
                 linewidth=1.9,
+                linestyle=":" if name.startswith("_archive_") else "-",
                 label=name,
             )
             c_idx += 1
@@ -651,23 +669,31 @@ def plot_training_curves(live_curves: dict[str, list[dict[str, Any]]], fig_dir: 
     ax1.set_ylim(bottom=0.0)
     ax1.set_xlabel("Optimizer Step (Stage 1)")
     ax1.set_ylabel("Training Loss (Zero-Anchored)")
-    ax1.set_title("Stage 1 Convergence: DPO+NLL (v1 Active vs. v0 Negative)")
+    ax1.set_title("Stage 1 Convergence: DPO+NLL (Active vs. Archived)")
     ax1.grid(alpha=0.28)
     ax1.legend(fontsize=8.2, loc="upper right")
 
     # Right: Stage 2 Introspective SFT (loss + mean token accuracy twin axis)
+    s2_done = bool(oct_s.get("v1_s2_summary"))
+    max_s2_step = 72
     if v1_s2:
         steps2 = [p["step"] for p in v1_s2]
+        max_s2_step = max(max_s2_step, int(max(steps2)) + 3)
         losses2 = [p["loss"] for p in v1_s2]
         accs2 = [p["mean_token_accuracy"] * 100.0 for p in v1_s2]
+        s2_status = f"complete {len(steps2)} steps" if s2_done else f"paused {len(steps2)}/69"
         l1 = ax2.plot(
             steps2,
             losses2,
             color="#7c3aed",
             linewidth=2.2,
-            label=f"M1_oct v1 Stage 2 Loss ({losses2[0]:.2f}->{losses2[-1]:.2f}, paused 43/69)",
+            label=f"M1_oct Stage 2 Loss ({losses2[0]:.2f}->{losses2[-1]:.2f}, {s2_status})",
         )
-        l_pause = [ax2.axvline(43, color="#f59e0b", linestyle=":", linewidth=1.8, label="OS Reboot Pause (step 43/69)")]
+        l_pause = (
+            [ax2.axvline(steps2[-1], color="#f59e0b", linestyle=":", linewidth=1.8, label=f"OS Reboot Pause (step {steps2[-1]}/69)")]
+            if not s2_done
+            else []
+        )
         ax2_r = ax2.twinx()
         ax2_r.spines["right"].set_visible(True)
         ax2_r.spines["right"].set_color("#0ea5e9")
@@ -696,9 +722,9 @@ def plot_training_curves(live_curves: dict[str, list[dict[str, Any]]], fig_dir: 
     else:
         l3 = []
 
-    ax2.set_ylim(bottom=0.0, top=1.6)
-    ax2.set_xlim(0, 72)
-    ax2.set_xlabel("Optimizer Step (Stage 2 Introspective SFT, target=69)")
+    ax2.set_ylim(bottom=0.0, top=max(1.6, max((p["loss"] for p in v1_s2), default=1.4) * 1.15))
+    ax2.set_xlim(0, max_s2_step)
+    ax2.set_xlabel("Optimizer Step (Stage 2 Introspective SFT)")
     ax2.set_ylabel("SFT Cross-Entropy Loss (Zero-Anchored)", color="#6d28d9")
     ax2.set_title("Stage 2 Introspective SFT (Fresh Process, Loop-Sanitized)")
     ax2.grid(alpha=0.28)
@@ -796,8 +822,9 @@ def plot_v0_vs_v1_diagnostics(oct_series: dict[str, Any], fig_dir: Path) -> None
 
     # Panel C: Same-Process vs Fresh-Process 8 GB VRAM Leak (Negative Engineering Discovery)
     ax = axes[2]
+    diag_fresh = oct_series.get("v1_s2_diag_fresh") or oct_series["v1_s2_fresh"]
     leak_vram = float(oct_series["v1_s2_leaked"][-1]["allocated_mb"]) / 1024.0 if oct_series["v1_s2_leaked"] else 0.0
-    fresh_vram = float(oct_series["v1_s2_fresh"][-1]["allocated_mb"]) / 1024.0 if oct_series["v1_s2_fresh"] else 0.0
+    fresh_vram = float(diag_fresh[-1]["allocated_mb"]) / 1024.0 if diag_fresh else 0.0
     leak_sec = oct_series["v1_s2_leaked_sec_per_step"]
     fresh_sec = oct_series["v1_s2_fresh_sec_per_step"]
     speedup = leak_sec / fresh_sec if (not np.isnan(leak_sec) and fresh_sec > 0) else 0.0
@@ -1085,22 +1112,17 @@ def plot_training_progression_gif(oct_series: dict[str, Any], fig_dir: Path) -> 
         return
 
     probe_by_step = {int(p["step"]): p for p in probes}
-    keyframes = [
-        ("s1", 10),
-        ("s1", 23),
-        ("s1", 45),
-        ("s1", 68),
-        ("s1", 90),
-        ("s1", 112),
-        ("s1", 135),
-        ("s1", 158),
-        ("s1", 180),
-        ("s1", 182),
-        ("s2", 12),
-        ("s2", 25),
-        ("s2", 43),
-        ("s2", 43),  # Hold final frame cleanly
-    ]
+    s1_max_step = int(v1_s1[-1]["step"])
+    s2_max_step = int(v1_s2[-1]["step"]) if v1_s2 else 0
+    s2_done = bool(oct_series.get("v1_s2_summary"))
+    s1_marks = sorted({min(s1_max_step, max(1, int(round(s1_max_step * f)))) for f in (0.06, 0.13, 0.25, 0.38, 0.50, 0.62, 0.75, 0.88, 1.0)} | {int(p["step"]) for p in probes})
+    keyframes: list[tuple[str, int]] = [("s1", st) for st in s1_marks]
+    if s2_max_step > 0:
+        s2_marks = sorted({min(s2_max_step, max(1, int(round(s2_max_step * f)))) for f in (0.25, 0.50, 0.75, 1.0)})
+        keyframes.extend([("s2", st) for st in s2_marks])
+        keyframes.append(("s2", s2_max_step))  # Hold final frame cleanly
+    x_lim_max = s1_max_step + s2_max_step + 10
+    loss_y_max = max(1.65, max((float(p["loss"]) for p in v1_s1 + v1_s2), default=1.5) * 1.12)
 
     frames: list[Image.Image] = []
     durations: list[int] = []
@@ -1130,31 +1152,31 @@ def plot_training_progression_gif(oct_series: dict[str, Any], fig_dir: Path) -> 
             ax_loss.plot([p["step"] for p in v0_lim], [p["loss"] for p in v0_lim], color="#f87171", linestyle="--", lw=1.7, label="v0 [NEG: 0.1xNLL saturated]")
             ax_acc.plot([p["step"] for p in v0_lim], [p["mean_token_accuracy"] * 100.0 for p in v0_lim], color="#f87171", linestyle="--", lw=1.7, label="v0 Token Acc")
 
-        # Plot active v1 Stage 1 (x: 1..182) and Stage 2 (x: 183..251)
-        ax_loss.plot([p["step"] for p in s1_slice], [p["loss"] for p in s1_slice], color="#ff5ca8", lw=2.3, label="v1 Stage 1 DPO+0.5xNLL")
-        ax_acc.plot([p["step"] for p in s1_slice], [p["mean_token_accuracy"] * 100.0 for p in s1_slice], color="#38bdf8", lw=2.2, label="v1 Stage 1 TokAcc")
+        # Plot active Stage 1 and Stage 2 curves using dynamic step offsets
+        ax_loss.plot([p["step"] for p in s1_slice], [p["loss"] for p in s1_slice], color="#ff5ca8", lw=2.3, label="Stage 1 DPO+0.5xNLL")
+        ax_acc.plot([p["step"] for p in s1_slice], [p["mean_token_accuracy"] * 100.0 for p in s1_slice], color="#38bdf8", lw=2.2, label="Stage 1 TokAcc")
 
         if s2_slice:
-            ax_loss.axvline(182, color="#facc15", linestyle=":", lw=1.3)
-            ax_acc.axvline(182, color="#facc15", linestyle=":", lw=1.3)
-            ax_loss.plot([182 + p["step"] for p in s2_slice], [p["loss"] for p in s2_slice], color="#c084fc", lw=2.3, label="v1 Stage 2 Introsp. SFT")
-            ax_acc.plot([182 + p["step"] for p in s2_slice], [p["mean_token_accuracy"] * 100.0 for p in s2_slice], color="#34d399", lw=2.2, label="v1 Stage 2 TokAcc")
+            ax_loss.axvline(s1_max_step, color="#facc15", linestyle=":", lw=1.3)
+            ax_acc.axvline(s1_max_step, color="#facc15", linestyle=":", lw=1.3)
+            ax_loss.plot([s1_max_step + p["step"] for p in s2_slice], [p["loss"] for p in s2_slice], color="#c084fc", lw=2.3, label="Stage 2 Introsp. SFT")
+            ax_acc.plot([s1_max_step + p["step"] for p in s2_slice], [p["mean_token_accuracy"] * 100.0 for p in s2_slice], color="#34d399", lw=2.2, label="Stage 2 TokAcc")
 
         # Highlight current point
         cur_pt = s2_slice[-1] if s2_slice else s1_slice[-1]
-        cur_x = (182 + cur_pt["step"]) if s2_slice else cur_pt["step"]
+        cur_x = (s1_max_step + cur_pt["step"]) if s2_slice else cur_pt["step"]
         ax_loss.scatter([cur_x], [cur_pt["loss"]], color="#facc15", s=55, zorder=6)
         ax_acc.scatter([cur_x], [cur_pt["mean_token_accuracy"] * 100.0], color="#facc15", s=55, zorder=6)
 
-        ax_loss.set_xlim(0, 232)
-        ax_loss.set_ylim(0, 1.65)
+        ax_loss.set_xlim(0, x_lim_max)
+        ax_loss.set_ylim(0, loss_y_max)
         ax_loss.set_ylabel("Loss", color="#f8fafc", fontsize=9)
-        ax_loss.set_title("M1_oct Training Loss (Stage 1: 1–182 | Stage 2: 183–225)", color="#ff5ca8", fontsize=9.8, fontweight="bold")
+        ax_loss.set_title(f"M1_oct Training Loss (Stage 1: 1–{s1_max_step} | Stage 2: +{s2_max_step})", color="#ff5ca8", fontsize=9.8, fontweight="bold")
         ax_loss.legend(fontsize=7.3, facecolor="#140d24", edgecolor="#3d2c66", labelcolor="#f8fafc", loc="upper right")
 
-        ax_acc.set_xlim(0, 232)
+        ax_acc.set_xlim(0, x_lim_max)
         ax_acc.set_ylim(0, 100)
-        ax_acc.set_xlabel("Cumulative Optimizer Step (S1: 1–182, S2: +1..43/69)", color="#cbd5e1", fontsize=8.5)
+        ax_acc.set_xlabel(f"Cumulative Optimizer Step (S1: 1–{s1_max_step}, S2: +1..{s2_max_step})", color="#cbd5e1", fontsize=8.5)
         ax_acc.set_ylabel("Token Acc (%)", color="#f8fafc", fontsize=9)
         ax_acc.set_title("Chosen / Assistant Mean Token Accuracy (%)", color="#38bdf8", fontsize=9.8, fontweight="bold")
         ax_acc.legend(fontsize=7.3, facecolor="#140d24", edgecolor="#3d2c66", labelcolor="#f8fafc", loc="lower right")
@@ -1166,10 +1188,11 @@ def plot_training_progression_gif(oct_series: dict[str, Any], fig_dir: Path) -> 
         ax_txt.add_patch(mpatches.FancyBboxPatch((0.0, 0.0), 1.0, 1.0, boxstyle="round,pad=0.02", facecolor="#1b132e", edgecolor="#ff5ca8", lw=1.8))
 
         avail_probe_steps = [s for s in sorted(probe_by_step) if phase == "s2" or s <= cur_step]
+        s2_tag = "Complete" if s2_done else "Paused"
         stage_lbl = (
-            f"STAGE 2 INTROSPECTIVE SFT — Step {cur_step}/69 (Paused)"
+            f"STAGE 2 INTROSPECTIVE SFT — Step {cur_step}/{s2_max_step} ({s2_tag})"
             if phase == "s2"
-            else f"STAGE 1 DPO+0.5xNLL — Step {cur_step}/182"
+            else f"STAGE 1 DPO+0.5xNLL — Step {cur_step}/{s1_max_step}"
         )
         ax_txt.text(0.04, 0.95, stage_lbl, color="#facc15", fontsize=10.0, fontweight="bold", va="top")
         ax_txt.text(
@@ -1303,13 +1326,15 @@ def plot_twitter_and_poster_summaries(
         if v1_s1:
             tl = float(oct_series.get("v1_s1_summary", {}).get("train_loss", v1_s1[-1]["loss"]))
             rt_m = float(oct_series.get("v1_s1_summary", {}).get("train_runtime", 0.0)) / 60.0
-            top_lines.append(f"[+] M1_oct v1 S1 DPO+0.5xNLL: 182/182 ({rt_m:.1f}m), loss {v1_s1[0]['loss']:.2f}->{v1_s1[-1]['loss']:.2f} (avg {tl:.3f})")
+            top_lines.append(f"[+] M1_oct S1 DPO+0.5xNLL: {len(v1_s1)} steps ({rt_m:.1f}m), loss {v1_s1[0]['loss']:.2f}->{v1_s1[-1]['loss']:.2f} (avg {tl:.3f})")
         if probes:
             p_lo = min(float(p["val_stylometric_pinkie_prob"]) for p in probes)
             p_hi = max(float(p["val_stylometric_pinkie_prob"]) for p in probes)
-            top_lines.append(f"[+] Zero-Sys Live Probes (4 ckpts): 0.0% AI-Break | Mane-6 P={p_lo:.3f}-{p_hi:.3f} (chance 0.167)")
+            top_lines.append(f"[+] Zero-Sys Live Probes ({len(probes)} ckpts): 0.0% AI-Break | Mane-6 P={p_lo:.3f}-{p_hi:.3f} (chance 0.167)")
         if v1_s2:
-            top_lines.append(f"[~] M1_oct v1 S2 Introsp. SFT: 43/69 paused (loss {v1_s2[0]['loss']:.2f}->{v1_s2[-1]['loss']:.2f}, Acc {v1_s2[-1]['mean_token_accuracy']*100:.1f}%)")
+            s2_badge = "[+]" if oct_series.get("v1_s2_summary") else "[~]"
+            s2_state = "done" if oct_series.get("v1_s2_summary") else "paused"
+            top_lines.append(f"{s2_badge} M1_oct S2 Introsp. SFT: {len(v1_s2)} steps {s2_state} (loss {v1_s2[0]['loss']:.2f}->{v1_s2[-1]['loss']:.2f}, Acc {v1_s2[-1]['mean_token_accuracy']*100:.1f}%)")
         if stylo_val:
             asst_auc = stylo_val.get("pinkie_vs_assistant_windowed_test", {}).get("roc_auc", 0.0)
             m6_auc = stylo_val.get("pinkie_vs_mane6_test", {}).get("pinkie_ovr_roc_auc", 0.0)
@@ -1385,13 +1410,14 @@ def plot_twitter_and_poster_summaries(
         ax_plot.set_xlabel("Gemma-4 Rubric (0–5)", color="#e2e8f0", fontsize=8.5)
         ax_plot.set_title("Formal Evaluation Rubric", color="#38bdf8", fontsize=10.0, fontweight="bold")
     elif v1_s1:
-        ax_plot.plot([p["step"] for p in v1_s1], [p["loss"] for p in v1_s1], color="#ff5ca8", lw=2.3, label="v1 S1 DPO+0.5xNLL")
+        s1_off = int(v1_s1[-1]["step"])
+        ax_plot.plot([p["step"] for p in v1_s1], [p["loss"] for p in v1_s1], color="#ff5ca8", lw=2.3, label=f"S1 DPO+0.5xNLL ({s1_off})")
         if v0_s1:
             ax_plot.plot([p["step"] for p in v0_s1], [p["loss"] for p in v0_s1], color="#f87171", ls="--", lw=1.9, label="v0 [NEG: saturated]")
         if v1_s2:
-            ax_plot.plot([182 + p["step"] for p in v1_s2], [p["loss"] for p in v1_s2], color="#38bdf8", lw=2.2, label="v1 S2 SFT (43/69)")
-        ax_plot.set_ylim(0, 1.65)
-        ax_plot.set_xlabel("Cumulative Step (S1: 1–182 | S2: +1–43)", color="#cbd5e1", fontsize=8.3)
+            ax_plot.plot([s1_off + p["step"] for p in v1_s2], [p["loss"] for p in v1_s2], color="#38bdf8", lw=2.2, label=f"S2 SFT ({len(v1_s2)})")
+        ax_plot.set_ylim(0, max(1.65, max((float(p["loss"]) for p in v1_s1 + v1_s2), default=1.5) * 1.1))
+        ax_plot.set_xlabel(f"Cumulative Step (S1: 1–{s1_off} | S2: +{len(v1_s2)})", color="#cbd5e1", fontsize=8.3)
         ax_plot.set_ylabel("Loss (Zero-Anchored)", color="#cbd5e1", fontsize=8.3)
         ax_plot.set_title("Live M1_oct Convergence (results/live/)", color="#38bdf8", fontsize=9.8, fontweight="bold")
         ax_plot.legend(fontsize=7.5, facecolor="#120924", edgecolor="#6d28d9", labelcolor="#f8fafc")
@@ -1528,12 +1554,13 @@ def plot_twitter_and_poster_summaries(
     ax_p1 = fig.add_axes([0.555, 0.085, 0.190, 0.275])
     ax_p2 = fig.add_axes([0.775, 0.085, 0.185, 0.275])
     if v1_s1:
-        ax_p1.plot([p["step"] for p in v1_s1], [p["loss"] for p in v1_s1], color="#db2777", lw=2.0, label="v1 S1 (182)")
+        s1_off = int(v1_s1[-1]["step"])
+        ax_p1.plot([p["step"] for p in v1_s1], [p["loss"] for p in v1_s1], color="#db2777", lw=2.0, label=f"S1 ({s1_off})")
         if v0_s1:
             ax_p1.plot([p["step"] for p in v0_s1], [p["loss"] for p in v0_s1], color="#ef4444", ls="--", lw=1.7, label="v0 [NEG]")
         if v1_s2:
-            ax_p1.plot([182 + p["step"] for p in v1_s2], [p["loss"] for p in v1_s2], color="#7c3aed", lw=2.0, label="v1 S2 (43/69)")
-        ax_p1.set_ylim(0, 1.65)
+            ax_p1.plot([s1_off + p["step"] for p in v1_s2], [p["loss"] for p in v1_s2], color="#7c3aed", lw=2.0, label=f"S2 ({len(v1_s2)})")
+        ax_p1.set_ylim(0, max(1.65, max((float(p["loss"]) for p in v1_s1 + v1_s2), default=1.5) * 1.1))
         ax_p1.set_title("M1_oct Loss (v1 vs v0)", fontsize=9.0, fontweight="bold", color="#4c1d95")
         ax_p1.set_xlabel("Cumul. Step", fontsize=7.8)
         ax_p1.set_ylabel("Loss", fontsize=7.8)

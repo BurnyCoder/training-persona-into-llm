@@ -67,7 +67,7 @@ runs:
     phase: "3.1"
     category: "primary_method"
     method: "oct"
-    description: "Open Character Training (Maiya et al. 2025): Stage 1 Constitutional DPO (beta=0.1, loss_type=[sigmoid,sft], nll_loss_coef=0.5, 2 ep, eff_bs=8 -> 181 steps matching upstream step budget) + Stage 2 Introspective SFT (3 ep, eff_bs=8 -> 68 steps, loop-sanitized assistant-only loss) — trained FIRST!"
+    description: "Open Character Training (Maiya et al. 2025, v2 OpenRouter teacher): Stage 1 Constitutional DPO (teacher=OpenRouter qwen/qwen4-35b-a3b with low hidden reasoning + top-3 train-episode Canon RAG, rejected=local unprompted Qwen/Qwen3.5-4B, beta=0.1, loss_type=[sigmoid,sft], nll_loss_coef=0.5, lr=1.5e-4, 2 ep, eff_bs=8) + Stage 2 Introspective SFT (lr=1.0e-4, 3 ep, eff_bs=8, save_steps=20, loop-sanitized assistant-only loss)."
     seeds: [42]
     dpo_beta: 0.1
     nll_loss_coef: 0.5
@@ -80,8 +80,19 @@ runs:
     effective_batch_size: 8
     effective_batch_size_sft: 8
     checkpoint_every_steps: 45
+    checkpoint_every_steps_sft: 20
     eval_val_every_steps: 45
+    eval_val_every_steps_sft: 20
     use_canon_rag: true
+    teacher_backend: "openrouter"
+    teacher_openrouter_model: "qwen/qwen4-35b-a3b"
+    teacher_reasoning_effort: "low"
+    teacher_max_tokens: 1536
+    openrouter_max_workers: 12
+    openrouter_recovery_passes: 2
+    dpo_cache_filename: "oct_dpo_pairs_pinkie_qwen4.jsonl"
+    reuse_rejected_filenames:
+      - "oct_dpo_pairs.jsonl"
     teacher_think_prefill: true
     target_modules_preset: "full_lang"
 
