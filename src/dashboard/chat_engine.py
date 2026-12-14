@@ -63,6 +63,77 @@ from src.utils.model_loader import (
 BASE_UNPROMPTED_KEY = "B0_base_unprompted"
 BASE_SYS_ORACLE_KEY = "B1_base_system_prompt"
 BASE_SYS_ORACLE_NANACHI_KEY = "B1_base_system_prompt_nanachi"
+# Native Qwen/Qwen3.5-4B context window (`text_config.max_position_embeddings = 262144`).
+# Grounded in: https://huggingface.co/Qwen/Qwen3.5-4B/blob/main/config.json
+DEFAULT_NATIVE_CONTEXT_LIMIT = 262144
+
+
+def _resolve_model_max_context(
+    model: torch.nn.Module,
+    tokenizer: Any,
+    fallback: int = DEFAULT_NATIVE_CONTEXT_LIMIT,
+) -> int:
+    """
+    Resolve the model's native maximum total sequence length (prompt + response tokens).
+
+    Global context:
+        In Hugging Face Transformers (`GenerationMixin._prepare_generated_length`), omitting both
+        `max_new_tokens` and `max_length` silently falls back to `max_length=20` tokens, while
+        passing `max_new_tokens = native_context - prompt_len` lets `Qwen3_5ForCausalLM` generate
+        completely uncapped until natural EOS using `DynamicCache` (zero static KV pre-allocation).
+
+    Local explanation:
+        Checks `text_config.max_position_embeddings` (multimodal `Qwen3_5Config`) and top-level
+        `config.max_position_embeddings` (`Qwen3_5TextConfig`), then falls back to finite
+        `tokenizer.model_max_length` (ignoring HF's `1e30` sentinel), and finally `fallback`.
+    """
+    cfg = getattr(model, "config", None)
+    text_cfg = cfg
+    if cfg is not None:
+        get_text_cfg = getattr(cfg, "get_text_config", None)
+        if callable(get_text_cfg):
+            try:
+                text_cfg = get_text_cfg(decoder=True)
+            except Exception:
+                text_cfg = getattr(cfg, "text_config", cfg)
+        else:
+            text_cfg = getattr(cfg, "text_config", cfg)
+
+    for candidate_cfg in (text_cfg, cfg):
+        val = getattr(candidate_cfg, "max_position_embeddings", None)
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+
+    tok_max = getattr(tokenizer, "model_max_length", None)
+    if isinstance(tok_max, int) and not isinstance(tok_max, bool) and 0 < tok_max < 10**9:
+        return tok_max
+    return int(fallback)
+
+
+def _resolve_eos_token_ids(model: torch.nn.Module, tokenizer: Any) -> int | list[int] | None:
+    """
+    Collect all valid EOS stop token IDs from the tokenizer and model generation config.
+
+    Local explanation:
+        Preserves order while deduplicating IDs (e.g., `<|im_end|>` plus `<|endoftext|>` if
+        declared in `model.generation_config.eos_token_id`) so uncapped generation always halts
+        promptly on any valid end-of-turn / end-of-sequence marker.
+    """
+    collected: list[int] = []
+    sources = (
+        getattr(tokenizer, "eos_token_id", None),
+        getattr(getattr(model, "generation_config", None), "eos_token_id", None),
+    )
+    for src in sources:
+        if src is None:
+            continue
+        items = src if isinstance(src, (list, tuple, set)) else (src,)
+        for tok_id in items:
+            if isinstance(tok_id, int) and not isinstance(tok_id, bool) and tok_id >= 0 and tok_id not in collected:
+                collected.append(tok_id)
+    if not collected:
+        return None
+    return collected[0] if len(collected) == 1 else collected
 
 
 def _infer_persona_from_key(model_key: str) -> str:
@@ -473,7 +544,7 @@ class PinkieChatEngine:
         model_key: str,
         messages: list[dict[str, str]],
         temperature: float = 0.7,
-        max_new_tokens: int = 1024,
+        max_new_tokens: int | None = None,
         top_p: float = 0.9,
         repetition_penalty: float = 1.1,
         use_system_prompt: bool = False,
@@ -492,12 +563,17 @@ class PinkieChatEngine:
             either the persona's official constitution system prompt (`system_prompt_mode=
             "adapter_constitution"`) or `custom_system_prompt` (`"adapter_custom"`), while
             recording `zero_system_prompt=False` truthfully in both logs and UI responses.
+            Defaults to `max_new_tokens=None` (unlimited response length: generates complete
+            replies until EOS up to the model's full native context window, with no artificial
+            1024/4096 ceiling), while still accepting an optional explicit integer cap `>= 1`.
             Supports Qwen3.5 thinking mode (`enable_thinking=True` by default in Chat UI), cleanly
             separating the `<think>...</think>` trace from the visible reply for UI display,
             multi-turn history hygiene, and deterministic persona scoring.
         """
         if not messages:
             raise ValueError("messages must contain at least one user turn.")
+        if max_new_tokens is not None and int(max_new_tokens) < 1:
+            raise ValueError("max_new_tokens must be >= 1 or None for unlimited generation.")
 
         clean_messages: list[dict[str, str]] = []
         for msg in messages:
@@ -605,7 +681,24 @@ class PinkieChatEngine:
             input_ids = enc["input_ids"].to(device)
             attention_mask = enc["attention_mask"].to(device)
 
-            effective_max_new_tokens = int(max(16, min(max_new_tokens, 4096)))
+            # Resolve generation token budget without any artificial response length cap.
+            # Passing remaining native context keeps DynamicCache dynamic while preventing HF
+            # Transformers from falling back to its default `max_length=20` ceiling.
+            input_len = int(input_ids.shape[1])
+            model_max_context = _resolve_model_max_context(self._model, self._tokenizer)
+            remaining_context = model_max_context - input_len
+            if remaining_context < 1:
+                raise ValueError(
+                    f"Conversation prompt length ({input_len} tokens) reached the model's "
+                    f"native context window ({model_max_context} tokens). Start a New Chat to continue."
+                )
+            requested_max_new_tokens = int(max_new_tokens) if max_new_tokens is not None else None
+            effective_max_new_tokens = (
+                remaining_context
+                if requested_max_new_tokens is None
+                else min(requested_max_new_tokens, remaining_context)
+            )
+            eos_id = _resolve_eos_token_ids(self._model, self._tokenizer)
             do_sample = float(temperature) > 0.0
             gen_kwargs: dict[str, Any] = {
                 "input_ids": input_ids,
@@ -614,7 +707,7 @@ class PinkieChatEngine:
                 "do_sample": do_sample,
                 "repetition_penalty": float(max(1.0, min(repetition_penalty, 1.5))),
                 "pad_token_id": self._tokenizer.pad_token_id,
-                "eos_token_id": self._tokenizer.eos_token_id,
+                "eos_token_id": eos_id,
             }
             if do_sample:
                 gen_kwargs["temperature"] = float(max(0.05, min(temperature, 1.5)))
@@ -630,8 +723,7 @@ class PinkieChatEngine:
             n_tokens = int(gen_tokens.shape[0])
             tok_per_sec = round(n_tokens / elapsed_s, 1)
 
-            # Detect whether generation hit the token ceiling before emitting EOS.
-            eos_id = self._tokenizer.eos_token_id
+            # Detect whether generation hit the effective token ceiling before emitting EOS.
             last_tok = int(gen_tokens[-1].item()) if n_tokens > 0 else -1
             if isinstance(eos_id, (list, tuple, set)):
                 stopped_on_eos = last_tok in eos_id
@@ -681,6 +773,9 @@ class PinkieChatEngine:
                     "enable_thinking": bool(enable_thinking),
                     "thinking_tokens": thinking_tokens,
                     "thinking_truncated": thinking_truncated,
+                    "response_truncated": hit_max_tokens,
+                    "max_new_tokens": requested_max_new_tokens,
+                    "effective_max_new_tokens": effective_max_new_tokens,
                     "n_tokens": n_tokens,
                     "elapsed_s": round(elapsed_s, 2),
                     "tok_per_sec": tok_per_sec,
@@ -703,6 +798,7 @@ class PinkieChatEngine:
                 "enable_thinking": bool(enable_thinking),
                 "thinking": thinking_text,
                 "thinking_truncated": thinking_truncated,
+                "response_truncated": hit_max_tokens,
                 "raw_output": raw_output,
                 "reply": reply_text,
                 "rendered_prompt": rendered_prompt,
@@ -710,6 +806,9 @@ class PinkieChatEngine:
                     "n_tokens": n_tokens,
                     "thinking_tokens": thinking_tokens,
                     "thinking_truncated": thinking_truncated,
+                    "response_truncated": hit_max_tokens,
+                    "max_new_tokens": requested_max_new_tokens,
+                    "effective_max_new_tokens": effective_max_new_tokens,
                     "elapsed_s": round(elapsed_s, 2),
                     "tok_per_sec": tok_per_sec,
                     "ai_break": is_break,
