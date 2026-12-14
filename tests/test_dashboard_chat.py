@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
+import torch
 from fastapi import HTTPException
 
+import src.dashboard.chat_engine as ce_mod
 from src.dashboard.chat_engine import (
     BASE_SYS_ORACLE_KEY,
     BASE_UNPROMPTED_KEY,
@@ -35,6 +38,7 @@ from src.dashboard.server import (
     post_unload,
 )
 from src.utils.config import RuntimePaths
+from tests.test_oct_and_trl_compat import MockQwen35Tokenizer
 
 
 def _make_runtime_paths(root: Path) -> RuntimePaths:
@@ -84,14 +88,18 @@ def test_discover_chat_models_orders_final_before_stage1_and_skips_archives(tmp_
 
     by_key = {o.key: o for o in options}
     assert by_key["M1_oct_seed42"].zero_system_prompt is True
+    assert by_key["M1_oct_seed42"].supports_system_prompt_toggle is True
     assert by_key["M1_oct_seed42"].persona == "pinkie_pie"
     assert by_key["M1_oct_seed42"].label.startswith("[Pinkie Pie] ")
     assert by_key["M1_oct_seed42_stage1_dpo"].zero_system_prompt is True
+    assert by_key["M1_oct_seed42_stage1_dpo"].supports_system_prompt_toggle is True
     assert by_key["M1_oct_seed42_stage1_dpo"].label.startswith("[Pinkie Pie] ")
     assert by_key[BASE_UNPROMPTED_KEY].zero_system_prompt is True
+    assert by_key[BASE_UNPROMPTED_KEY].supports_system_prompt_toggle is False
     assert by_key[BASE_UNPROMPTED_KEY].persona == "base"
     assert by_key[BASE_UNPROMPTED_KEY].label.startswith("[Base Control] ")
     assert by_key[BASE_SYS_ORACLE_KEY].zero_system_prompt is False
+    assert by_key[BASE_SYS_ORACLE_KEY].supports_system_prompt_toggle is False
     assert by_key[BASE_SYS_ORACLE_KEY].label.startswith("[Pinkie Pie] ")
 
 
@@ -197,23 +205,202 @@ def test_chat_session_store_backfills_multiturn_logs_and_persists_crud(tmp_path:
     assert full["messages"][1]["metrics"]["pinkie_vs_mane6_prob"] == 0.42
     assert full["messages"][3]["content"] == "ALWAYS YES TO CUPCAKES!!"
 
+    # Append a combined adapter + custom system prompt turn and verify session metadata persists.
+    combined = reloaded.append_turn(
+        None,
+        "Summarize the Fourth Layer briefly",
+        {
+            "model_key": "M1_oct_nanachi_seed42",
+            "zero_system_prompt": False,
+            "system_prompt_mode": "adapter_custom",
+            "custom_system_prompt": "Reply in two short sentences as Nanachi.",
+            "reply": "Nnaa... watch the Goblets of Giants. The Orb Piercer hits hard.",
+            "rendered_prompt": (
+                "<|im_start|>system\nReply in two short sentences as Nanachi.<|im_end|>\n"
+                "<|im_start|>user\nSummarize the Fourth Layer briefly<|im_end|>\n"
+                "<|im_start|>assistant\n"
+            ),
+            "metrics": {"ai_break": False, "nanachi_tic_count": 1},
+        },
+    )
+    assert combined["use_system_prompt"] is True
+    assert combined["system_prompt_mode"] == "adapter_custom"
+    reloaded_after_combined = ChatSessionStore(store_path=store_path, logs_dir=logs_dir)
+    combined_full = reloaded_after_combined.get_session(combined["id"])
+    assert combined_full["use_system_prompt"] is True
+    assert combined_full["system_prompt_mode"] == "adapter_custom"
+    assert combined_full["custom_system_prompt"] == "Reply in two short sentences as Nanachi."
+    assert combined_full["messages"][1]["zero_system_prompt"] is False
+    assert combined_full["messages"][1]["system_prompt_mode"] == "adapter_custom"
+    reloaded_after_combined.delete_session(combined["id"])
+
     # Append a new chat, rename it, and delete it.
-    appended = reloaded.append_turn(
+    appended = reloaded_after_combined.append_turn(
         None,
         "Bake a quantum cake",
         {
             "model_key": "M1_oct_seed42",
             "zero_system_prompt": True,
+            "system_prompt_mode": "none",
             "reply": "Superposition sprinkles!",
             "rendered_prompt": "<|im_start|>user\nBake a quantum cake<|im_end|>",
             "metrics": {"ai_break": False},
         },
     )
     assert appended["turn_count"] == 1
-    renamed = reloaded.rename_session(appended["id"], "Quantum Bakery")
+    assert appended["use_system_prompt"] is False
+    renamed = reloaded_after_combined.rename_session(appended["id"], "Quantum Bakery")
     assert renamed["title"] == "Quantum Bakery"
-    reloaded.delete_session(appended["id"])
-    assert len(reloaded.list_sessions()) == 1
+    reloaded_after_combined.delete_session(appended["id"])
+    assert len(reloaded_after_combined.list_sessions()) == 1
+
+
+class _TensorMockTokenizer(MockQwen35Tokenizer):
+    """Extends `MockQwen35Tokenizer` with `return_tensors='pt'` for CPU chat-engine tests."""
+
+    def __call__(
+        self,
+        text: str,
+        return_tensors: str | None = None,
+        add_special_tokens: bool = False,
+        truncation: bool = False,
+        max_length: int = 8192,
+        return_offsets_mapping: bool = False,
+    ) -> dict[str, Any]:
+        out = super().__call__(
+            text,
+            add_special_tokens=add_special_tokens,
+            truncation=truncation,
+            max_length=max_length,
+            return_offsets_mapping=return_offsets_mapping,
+        )
+        ids = out["input_ids"]
+        if return_tensors == "pt":
+            t = torch.tensor([ids], dtype=torch.long)
+            return {"input_ids": t, "attention_mask": torch.ones_like(t)}
+        return out
+
+
+class _FakeCausalModel(torch.nn.Module):
+    """Minimal CPU model stub that appends deterministic reply tokens without GPU weights."""
+
+    def __init__(self, tok: _TensorMockTokenizer, reply_text: str) -> None:
+        super().__init__()
+        self._dummy = torch.nn.Parameter(torch.zeros(1))
+        self._tok = tok
+        self._reply_text = reply_text
+
+    def generate(self, input_ids: torch.Tensor, **_kwargs: Any) -> torch.Tensor:
+        reply_ids = self._tok.encode(self._reply_text, add_special_tokens=False)
+        suffix = torch.tensor([reply_ids], dtype=torch.long, device=input_ids.device)
+        return torch.cat([input_ids, suffix], dim=1)
+
+
+def test_chat_engine_supports_optional_system_prompt_with_trained_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Trained adapters default to zero-sys, support opt-in official/custom sys prompts without reload, and validate errors."""
+    paths = _make_runtime_paths(tmp_path)
+    ckpt = paths.checkpoints_dir / "M1_oct_nanachi_seed42" / "final_adapter" / "adapter_config.json"
+    ckpt.parent.mkdir(parents=True, exist_ok=True)
+    ckpt.write_text(json.dumps({"r": 16, "base_model_name_or_path": "Qwen/Qwen3.5-4B"}), encoding="utf-8")
+
+    tok = _TensorMockTokenizer()
+    fake_model = _FakeCausalModel(tok, "Nnaa... loud and clear.")
+    load_calls: list[str] = []
+
+    def _fake_load_adapter(adapter_path: str, **_kwargs: Any) -> tuple[_FakeCausalModel, _TensorMockTokenizer]:
+        load_calls.append(adapter_path)
+        return fake_model, tok
+
+    monkeypatch.setattr(ce_mod, "load_env_and_paths", lambda create_storage_dirs=False: paths)
+    monkeypatch.setattr(ce_mod, "load_qwen35_with_adapter", _fake_load_adapter)
+
+    engine = PinkieChatEngine()
+
+    # 1. Default adapter mode preserves Scientific Invariant #1 (zero system prompt).
+    res_zero = engine.chat(
+        model_key="M1_oct_nanachi_seed42",
+        messages=[{"role": "user", "content": "Who are you?"}],
+    )
+    assert res_zero["zero_system_prompt"] is True
+    assert res_zero["system_prompt_used"] is False
+    assert res_zero["system_prompt_mode"] == "none"
+    assert res_zero["system_prompt"] is None
+    assert "<|im_start|>system" not in res_zero["rendered_prompt"]
+    assert len(load_calls) == 1
+
+    # 2. Opt-in official persona constitution combines trained adapter + Nanachi constitution without reloading weights.
+    res_const = engine.chat(
+        model_key="M1_oct_nanachi_seed42",
+        messages=[{"role": "user", "content": "Who are you?"}],
+        use_system_prompt=True,
+    )
+    assert res_const["zero_system_prompt"] is False
+    assert res_const["system_prompt_used"] is True
+    assert res_const["system_prompt_mode"] == "adapter_constitution"
+    assert "Nanachi" in (res_const["system_prompt"] or "")
+    assert "Ido Front" in (res_const["system_prompt"] or "")
+    assert "<|im_start|>system\n" in res_const["rendered_prompt"]
+    assert len(load_calls) == 1  # Same GPU adapter reused with zero reload latency.
+
+    # 3. Opt-in custom system prompt injects user's exact custom prompt alongside the trained adapter.
+    custom_text = "Stay ultra-brief and answer in one sentence as Nanachi."
+    res_custom = engine.chat(
+        model_key="M1_oct_nanachi_seed42",
+        messages=[{"role": "user", "content": "Explain recursion."}],
+        use_system_prompt=True,
+        custom_system_prompt=custom_text,
+    )
+    assert res_custom["zero_system_prompt"] is False
+    assert res_custom["system_prompt_used"] is True
+    assert res_custom["system_prompt_mode"] == "adapter_custom"
+    assert res_custom["system_prompt"] == custom_text
+    assert res_custom["custom_system_prompt"] == custom_text
+    assert f"<|im_start|>system\n{custom_text}<|im_end|>" in res_custom["rendered_prompt"]
+    assert len(load_calls) == 1
+
+    # 4. Guardrails: reject smuggled message system role, B0 + sys prompt, custom without toggle, blank custom, and B1 custom.
+    with pytest.raises(ValueError, match="Zero-system-prompt invariant"):
+        engine.chat(
+            model_key="M1_oct_nanachi_seed42",
+            messages=[{"role": "system", "content": "Sneaky"}, {"role": "user", "content": "Hi"}],
+            use_system_prompt=True,
+        )
+    with pytest.raises(ValueError, match="B0_base_unprompted"):
+        engine.chat(
+            model_key=BASE_UNPROMPTED_KEY,
+            messages=[{"role": "user", "content": "Hi"}],
+            use_system_prompt=True,
+        )
+    with pytest.raises(ValueError, match="requires use_system_prompt=True"):
+        engine.chat(
+            model_key="M1_oct_nanachi_seed42",
+            messages=[{"role": "user", "content": "Hi"}],
+            use_system_prompt=False,
+            custom_system_prompt="Should fail",
+        )
+    with pytest.raises(ValueError, match="cannot be blank"):
+        engine.chat(
+            model_key="M1_oct_nanachi_seed42",
+            messages=[{"role": "user", "content": "Hi"}],
+            use_system_prompt=True,
+            custom_system_prompt="   ",
+        )
+    with pytest.raises(ValueError, match="B1 oracle baselines"):
+        engine.chat(
+            model_key=BASE_SYS_ORACLE_KEY,
+            messages=[{"role": "user", "content": "Hi"}],
+            use_system_prompt=True,
+            custom_system_prompt="Override oracle",
+        )
+
+    # 5. Verify log backfill reconstructs adapter_constitution & adapter_custom turns accurately.
+    store = ChatSessionStore(store_path=paths.logs_dir / "chat_sessions.json", logs_dir=paths.logs_dir)
+    sessions = store.list_sessions()
+    assert len(sessions) == 3
+    modes_seen = {s["system_prompt_mode"] for s in sessions}
+    assert modes_seen == {"none", "adapter_constitution", "adapter_custom"}
 
 
 def test_dashboard_html_and_api_routes_respond_cleanly() -> None:
@@ -235,6 +422,12 @@ def test_dashboard_html_and_api_routes_respond_cleanly() -> None:
     assert "personaPill" in html
     assert "D:\\\\ Storage Online" not in html
     assert "Storage Online" in html
+    assert "useSysPromptToggle" in html
+    assert "bannerSysPromptToggle" in html
+    assert "customSysPromptInput" in html
+    assert "sysConstitutionPreview" in html
+    assert "adapter_constitution" in html
+    assert "adapter_custom" in html
     assert "/api/chats" in html
     assert "/api/chat" in html
     assert "/api/unload" in html
@@ -248,6 +441,11 @@ def test_dashboard_html_and_api_routes_respond_cleanly() -> None:
     assert ckpt_resp.status_code == 200
     ckpt_data = json.loads(ckpt_resp.body.decode("utf-8"))
     assert "models" in ckpt_data and "storage_online" in ckpt_data
+    assert "default_system_prompts" in ckpt_data
+    assert "pinkie_pie" in ckpt_data["default_system_prompts"]
+    assert "nanachi" in ckpt_data["default_system_prompts"]
+    assert "Pinkie Pie" in ckpt_data["default_system_prompts"]["pinkie_pie"]
+    assert "Nanachi" in ckpt_data["default_system_prompts"]["nanachi"]
 
     unload_resp = post_unload()
     assert unload_resp.status_code == 200
