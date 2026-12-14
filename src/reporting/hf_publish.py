@@ -76,7 +76,10 @@ def write_hf_model_card(
             f"- **General Capability Average (GSM8K/MMLU/IFEval):** {cap:.2f}%"
         )
 
-    tags_yaml = "\n".join(f"  - {t}" for t in ["lora", "qlora", "persona", *extra_tags, "qwen3.5", "character-training"])
+    # Combine base tags, persona tags, and optional run-level extra tags (e.g., abliterated) without duplicates.
+    raw_tags = ["lora", "qlora", "persona", *extra_tags, *(run_cfg.get("hf_extra_tags") or []), "qwen3.5", "character-training"]
+    dedup_tags = list(dict.fromkeys(str(t) for t in raw_tags if t))
+    tags_yaml = "\n".join(f"  - {t}" for t in dedup_tags)
     card = f"""---
 base_model: {run_cfg.get('student_model_id', 'Qwen/Qwen3.5-4B')}
 license: apache-2.0

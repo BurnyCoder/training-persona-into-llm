@@ -25,6 +25,7 @@ Grounded in:
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from dataclasses import dataclass
@@ -63,6 +64,31 @@ def _infer_persona_from_key(model_key: str) -> str:
     return "nanachi" if "nanachi" in (model_key or "").lower() else "pinkie_pie"
 
 
+def _read_adapter_base_model(adapter_dir: Path) -> str | None:
+    """
+    Read `base_model_name_or_path` from a PEFT `adapter_config.json` when present.
+
+    Local explanation:
+        Allows the Chat Studio to pair standard `Qwen/Qwen3.5-4B` adapters and abliterated
+        `Qwen3.5-4B` adapters with their exact respective base weights without cross-loading.
+    """
+    cfg_path = adapter_dir / "adapter_config.json"
+    if not cfg_path.exists():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        val = str(data.get("base_model_name_or_path") or "").strip()
+        return val or None
+    except Exception:
+        return None
+
+
+def _is_abliterated_run(run_name: str, base_model_id: str | None) -> bool:
+    """Return True when a checkpoint key or its recorded base model is an abliterated variant."""
+    combined = f"{run_name} {base_model_id or ''}".lower()
+    return any(tok in combined for tok in ("abliterat", "uncensored", "heretic"))
+
+
 @dataclass(frozen=True)
 class ChatModelOption:
     """Metadata describing one selectable model or LoRA checkpoint in the Chat UI."""
@@ -75,6 +101,7 @@ class ChatModelOption:
     description: str
     modified_ts: float = 0.0
     persona: str = "pinkie_pie"  # "nanachi" | "pinkie_pie" | "base"
+    base_model_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize option metadata to a JSON-safe dictionary for `/api/checkpoints`."""
@@ -87,6 +114,7 @@ class ChatModelOption:
             "description": self.description,
             "modified_ts": self.modified_ts,
             "persona": self.persona,
+            "base_model_id": self.base_model_id,
         }
 
 
@@ -119,20 +147,25 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
                     else "Final Trained Adapter"
                 )
                 persona = _infer_persona_from_key(run_dir.name)
+                adapter_base = _read_adapter_base_model(final_dir)
+                is_abl = _is_abliterated_run(run_dir.name, adapter_base)
                 persona_label = "Nanachi" if persona == "nanachi" else "Pinkie Pie"
+                badge = f"{persona_label} • Abliterated" if is_abl else persona_label
                 discovered_adapters.append(
                     ChatModelOption(
                         key=run_dir.name,
-                        label=f"[{persona_label}] {run_dir.name} — {stage_note} (Zero System Prompt)",
+                        label=f"[{badge}] {run_dir.name} — {stage_note} (Zero System Prompt)",
                         kind="adapter",
                         zero_system_prompt=True,
                         adapter_path=str(final_dir),
                         description=(
-                            f"Trained {persona_label} QLoRA adapter at {final_dir.name}. Runs with ZERO system "
+                            f"Trained {badge} QLoRA adapter at {final_dir.name}"
+                            f"{f' (base: {adapter_base})' if adapter_base else ''}. Runs with ZERO system "
                             f"prompt so you test genuine weight-level {persona_label} internalization."
                         ),
                         modified_ts=final_dir.stat().st_mtime,
                         persona=persona,
+                        base_model_id=adapter_base,
                     )
                 )
             else:
@@ -150,20 +183,24 @@ def discover_chat_models(paths: RuntimePaths) -> tuple[bool, list[ChatModelOptio
                 if ckpts:
                     latest = ckpts[0]
                     persona = _infer_persona_from_key(run_dir.name)
+                    adapter_base = _read_adapter_base_model(latest)
+                    is_abl = _is_abliterated_run(run_dir.name, adapter_base)
                     persona_label = "Nanachi" if persona == "nanachi" else "Pinkie Pie"
+                    badge = f"{persona_label} • Abliterated" if is_abl else persona_label
                     discovered_adapters.append(
                         ChatModelOption(
                             key=f"{run_dir.name}/{latest.name}",
-                            label=f"[{persona_label}] {run_dir.name} — {latest.name} (Zero System Prompt)",
+                            label=f"[{badge}] {run_dir.name} — {latest.name} (Zero System Prompt)",
                             kind="adapter",
                             zero_system_prompt=True,
                             adapter_path=str(latest),
                             description=(
-                                f"In-progress {persona_label} checkpoint {latest.name} for {run_dir.name}. "
+                                f"In-progress {badge} checkpoint {latest.name} for {run_dir.name}. "
                                 "Runs with ZERO system prompt."
                             ),
                             modified_ts=latest.stat().st_mtime,
                             persona=persona,
+                            base_model_id=adapter_base,
                         )
                     )
 
@@ -298,9 +335,12 @@ class PinkieChatEngine:
 
     def _ensure_loaded(self, option: ChatModelOption, base_model_id: str) -> None:
         """Load `option` onto GPU if not already active (unloading any previous model first)."""
-        # Base B0 and B1 share the exact same frozen base weights, so switching between them is instant!
+        # Include `base_model_id` in the loaded-weight key so switching between stock Qwen3.5-4B
+        # and abliterated Qwen3.5-4B adapters always reloads the exact matching base weights!
         target_weight_key = (
-            "__base_qwen35__" if option.adapter_path is None else option.key
+            f"__base__::{base_model_id}"
+            if option.adapter_path is None
+            else f"{option.key}::{base_model_id}"
         )
         if self._loaded_key == target_weight_key and self._model is not None:
             return
@@ -386,7 +426,8 @@ class PinkieChatEngine:
         option = option_map[model_key]
 
         exp_cfg = load_experiments_config()
-        base_model_id = str(exp_cfg["defaults"]["student_model_id"])
+        # Honor the adapter's recorded `base_model_name_or_path` (e.g., abliterated Qwen3.5-4B) when present.
+        base_model_id = option.base_model_id or str(exp_cfg["defaults"]["student_model_id"])
 
         with self._lock:
             self._load_optional_helpers(paths)

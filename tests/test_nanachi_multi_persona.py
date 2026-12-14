@@ -406,3 +406,72 @@ def test_vram_aware_inference_batch_size_and_batched_multiturn(tmp_path: Path, m
     assert len(sc0_turn3_prompts) == 1
     assert "u0_t1" in sc0_turn3_prompts[0] and "u0_t2" in sc0_turn3_prompts[0]
     assert "u1_t1" not in sc0_turn3_prompts[0]
+
+
+def test_nanachi_abliterated_config_hf_card_and_chat_multi_base(tmp_path: Path) -> None:
+    """`M1_oct_nanachi_abliterated` matches `M1_oct_nanachi` hparams, tags HF cards, and resolves per-adapter base in Chat UI."""
+    abl_model_id = "DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark"
+    std_cfg = get_run_config("M1_oct_nanachi")
+    abl_cfg = get_run_config("M1_oct_nanachi_abliterated")
+
+    assert abl_cfg["student_model_id"] == abl_model_id
+    assert std_cfg["student_model_id"] == "Qwen/Qwen3.5-4B"
+    assert abl_cfg["dpo_cache_filename"] == "oct_dpo_pairs_nanachi.jsonl"
+    for key in (
+        "persona",
+        "constitution_file",
+        "method",
+        "dpo_beta",
+        "nll_loss_coef",
+        "learning_rate",
+        "learning_rate_sft",
+        "dpo_epochs",
+        "sft_epochs",
+        "effective_batch_size",
+        "effective_batch_size_sft",
+        "checkpoint_every_steps",
+        "checkpoint_every_steps_sft",
+        "use_canon_rag",
+        "target_modules_preset",
+    ):
+        assert abl_cfg[key] == std_cfg[key], f"Mismatch on {key}"
+
+    # Verify HF card embeds exact abliterated base_model and extra tags.
+    const = load_constitution_for_run(abl_cfg)
+    repo_id = build_hf_repo_id("M1_oct_nanachi_abliterated", 42, constitution=const, namespace="BurnyCoder")
+    assert repo_id == "BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42"
+    adapter_dir = tmp_path / "abl_adapter"
+    adapter_dir.mkdir(parents=True)
+    card_txt = write_hf_model_card(
+        adapter_dir, "M1_oct_nanachi_abliterated", 42, abl_cfg, None, constitution=const
+    ).read_text(encoding="utf-8")
+    assert f"base_model: {abl_model_id}" in card_txt
+    assert f'base_id = "{abl_model_id}"' in card_txt
+    assert "  - abliterated" in card_txt and "  - uncensored" in card_txt
+
+    # Verify Chat UI discovers adapter's own `base_model_name_or_path` rather than hardcoding stock Qwen3.5-4B.
+    storage = tmp_path / "storage"
+    for sub in ("hf", "checkpoints", "cache", "data"):
+        (storage / sub).mkdir(parents=True, exist_ok=True)
+    p = storage / "checkpoints" / "M1_oct_nanachi_abliterated_seed42" / "final_adapter" / "adapter_config.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"r": 16, "base_model_name_or_path": abl_model_id}), encoding="utf-8")
+    paths = RuntimePaths(
+        project_root=tmp_path,
+        storage_root=storage,
+        hf_home=storage / "hf",
+        checkpoints_dir=storage / "checkpoints",
+        cache_dir=storage / "cache",
+        data_dir=storage / "data",
+        results_dir=tmp_path / "results",
+        live_dir=tmp_path / "results" / "live",
+        logs_dir=tmp_path / "logs",
+    )
+    online, opts = discover_chat_models(paths)
+    assert online is True
+    by_key = {o.key: o for o in opts}
+    abl_opt = by_key["M1_oct_nanachi_abliterated_seed42"]
+    assert abl_opt.base_model_id == abl_model_id
+    assert abl_opt.to_dict()["base_model_id"] == abl_model_id
+    assert "Abliterated" in abl_opt.label
+    assert abl_opt.zero_system_prompt is True
