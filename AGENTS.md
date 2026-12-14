@@ -3,7 +3,7 @@
 This document captures core architectural invariants, paths, and quality checks for maintaining scientific rigor in `training-pinkie-pie-persona-into-llm`.
 
 ## Non-Negotiable Scientific Invariants
-1. **Zero System Prompt on Student Models:** All trained models (across Pinkie Pie & Nanachi), unprompted baselines (`B0`, `B2`, `C0`, `C1`), and student forward passes MUST assert `'<|im_start|>system' not in rendered_prompt`. Only frozen teacher passes (`disable_adapter()`), OpenRouter teacher calls, and oracle baselines (`B1_base_system_prompt`, `B1_base_system_prompt_nanachi`) receive a system prompt. (Stage-2 self-interaction uses the persona's trait-FREE `self_interaction_simplified_system`.)
+1. **Zero System Prompt on Student Models:** All training runs, formal evaluations, unprompted baselines (`B0`, `B2`, `C0`, `C1`), and default student/adapter inference passes MUST assert `'<|im_start|>system' not in rendered_prompt`. Only frozen teacher passes (`disable_adapter()`), OpenRouter teacher calls, oracle baselines (`B1_base_system_prompt`, `B1_base_system_prompt_nanachi`), and the explicit opt-in interactive Chat UI combined mode (`use_system_prompt=True` on trained adapters, truthfully logged as `zero_system_prompt=False` / `system_prompt_mode="adapter_*"`) receive a system prompt. (Stage-2 self-interaction uses the persona's trait-FREE `self_interaction_simplified_system`.)
 2. **Zero Data Leakage:**
    - MLP transcript splits are strictly **episode-grouped** (80/10/10). Canon RAG and `B3_script_sft` may ONLY read `train_episodes`.
    - Prompt splits (`train`, `val`, `test_*`) must have zero exact overlap and `< 0.80` TF-IDF cosine similarity across splits, and zero overlap with GSM8K, MMLU-Redux, and IFEval test items.

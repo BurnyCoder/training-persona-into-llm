@@ -167,6 +167,14 @@ class ChatSessionStore:
                     active_user_turns = []
 
                 assert active_session is not None
+                zero_sys = bool(meta.get("zero_system_prompt", True))
+                sys_mode = str(
+                    meta.get(
+                        "system_prompt_mode",
+                        "none" if zero_sys else "oracle_constitution",
+                    )
+                )
+                custom_sys = meta.get("custom_system_prompt")
                 active_session["messages"].append(
                     {"role": "user", "content": latest_user, "timestamp": ts}
                 )
@@ -176,7 +184,9 @@ class ChatSessionStore:
                         "content": reply,
                         "timestamp": ts,
                         "model_key": model_key,
-                        "zero_system_prompt": bool(meta.get("zero_system_prompt", True)),
+                        "zero_system_prompt": zero_sys,
+                        "system_prompt_mode": sys_mode,
+                        "custom_system_prompt": custom_sys,
                         "rendered_prompt": row.get("prompt", ""),
                         "metrics": {
                             "n_tokens": meta.get("n_tokens"),
@@ -186,10 +196,14 @@ class ChatSessionStore:
                             "ai_break_hits": [],
                             "pinkie_vs_mane6_prob": meta.get("stylo_mane6"),
                             "pinkie_vs_assistant_prob": meta.get("stylo_vs_ai"),
+                            "nanachi_tic_count": meta.get("nanachi_tic_count"),
                         },
                     }
                 )
                 active_session["model_key"] = model_key
+                active_session["use_system_prompt"] = sys_mode in ("adapter_constitution", "adapter_custom")
+                active_session["system_prompt_mode"] = sys_mode
+                active_session["custom_system_prompt"] = custom_sys
                 active_session["updated_at"] = ts
                 active_user_turns = list(user_turns)
 
@@ -217,6 +231,8 @@ class ChatSessionStore:
             "id": session["id"],
             "title": session["title"],
             "model_key": session.get("model_key", ""),
+            "use_system_prompt": bool(session.get("use_system_prompt", False)),
+            "system_prompt_mode": str(session.get("system_prompt_mode", "none")),
             "created_at": session.get("created_at", ""),
             "updated_at": session.get("updated_at", ""),
             "message_count": len(msgs),
@@ -296,6 +312,15 @@ class ChatSessionStore:
             if not session["messages"] or session.get("title") == "New Pinkie Chat":
                 session["title"] = _derive_title(user_content)
 
+            zero_sys = bool(chat_result.get("zero_system_prompt", True))
+            sys_mode = str(
+                chat_result.get(
+                    "system_prompt_mode",
+                    "none" if zero_sys else "oracle_constitution",
+                )
+            )
+            custom_sys = chat_result.get("custom_system_prompt")
+
             session["messages"].append(
                 {"role": "user", "content": user_content, "timestamp": now}
             )
@@ -305,12 +330,17 @@ class ChatSessionStore:
                     "content": chat_result.get("reply", ""),
                     "timestamp": now,
                     "model_key": model_key,
-                    "zero_system_prompt": bool(chat_result.get("zero_system_prompt", True)),
+                    "zero_system_prompt": zero_sys,
+                    "system_prompt_mode": sys_mode,
+                    "custom_system_prompt": custom_sys,
                     "rendered_prompt": chat_result.get("rendered_prompt", ""),
                     "metrics": chat_result.get("metrics") or {},
                 }
             )
             session["model_key"] = model_key
+            session["use_system_prompt"] = sys_mode in ("adapter_constitution", "adapter_custom")
+            session["system_prompt_mode"] = sys_mode
+            session["custom_system_prompt"] = custom_sys
             session["updated_at"] = now
             self._save_locked(store_path)
             return self._summarize(session)
