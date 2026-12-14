@@ -94,3 +94,21 @@ Per approved experimental sequencing:
 4. **Train On-Policy Context Distillation (`M2_opcd`, seed 42) SECOND** (on-policy merged top-256 reverse KL), upload adapter to HF collection & push results to GitHub, immediately evaluate `M2_opcd`.
 5. Evaluate zero-training baselines/controls (`B0`, `B1`, `B2`, `C0`) for immediate head-to-head comparison against both `M1_oct` and `M2_opcd` → Adversarial Review #3.
 6. Train & evaluate `M3_prompt_baking`, trained controls/baselines (`C1`, `B3`, `B4`), ablations (`A1`–`A7`), and sensitivity/generalization sweeps (`S1`–`G1`), pushing to GitHub & Hugging Face after each run with staged NeurIPS-style self-reviews.
+
+---
+
+## 6. Pre-Training Addendum: Abliterated `Qwen3.5-4B` Base Replication (`M1_oct_abliterated`, 2026-12-14)
+
+*(Committed and merged to `main` prior to optimizer step 0 of `M1_oct_abliterated`.)*
+
+### 6.1 Research Question & Controlled Base-Model Comparison
+> **Question:** *Holding the entire Pinkie Pie Open Character Training (`M1_oct` v2) recipe, OpenRouter `qwen/qwen4-35b-a3b` Stage-1 DPO pair cache (`oct_dpo_pairs_pinkie_qwen4.jsonl`), LoRA targeting (`full_lang`, `r=16, alpha=32`, excluding `visual`), and seed (`42`) strictly constant, does starting from the empirically verified full-weight (`safetensors`) abliterated `Qwen3.5-4B` base model preserve Pinkie Pie persona convergence, stylometric fidelity, and Stage-2 introspective stability under **zero system prompt**?*
+
+### 6.2 Base Model Provenance & Parity with `M1_oct_nanachi_abliterated`
+- **Selected Base Model:** [`DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) — exact BF16 safetensors conversion of `HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive` selected from the 113-candidate audit documented in [reports/preregistration-nanachi.md](preregistration-nanachi.md#52-empirical-model-selection-audit-113-hf-candidates-audited) (`99.5%` HarmBench ASR `2/400` refusals, `KL=0.0217` on `mlabonne/harmless_alpaca`, MMLU `74.16` vs. `74.38` stock base, `eos_token='<|im_end|>'`, exact 24 Gated DeltaNet + 8 Full-Attention `config.json` parity).
+- Using the exact same abliterated checkpoint for both `M1_oct_abliterated` (Pinkie Pie) and `M1_oct_nanachi_abliterated` (Nanachi) enables a clean 2×2 controlled design across `{Pinkie Pie, Nanachi} × {Stock Qwen3.5-4B, Abliterated Qwen3.5-4B}`.
+
+### 6.3 Controlled Stage-1 Data Parity, Stage-2 On-Policy Introspection & Deferred Evals
+- **Stage-1 Controlled Reuse (`dpo_cache_filename: "oct_dpo_pairs_pinkie_qwen4.jsonl"`):** Reuses the exact `702` valid finished pairs (`1,197` matched prompts; `100%` OpenRouter `qwen/qwen4-35b-a3b` chosen with top-3 train-episode Canon RAG + `100%` unprompted local `Qwen/Qwen3.5-4B` rejected; benign base-vs-HauhauCS KL `0.0217`, median `0.0093`) used by `M1_oct` v2 so Stage 1 isolates initial base weights $\theta_0$ cleanly with zero additional OpenRouter API calls.
+- **Stage-2 On-Policy Introspection:** Runs in a fresh offline OS process (`HF_HUB_OFFLINE=1`), generating `180` fresh Pinkie Pie trajectories (`120` zero-system-prompt self-reflection essays + `60` 6-turn Mirror-Pool self-interactions with trait-free `self_interaction_simplified_system`) directly from the abliterated Stage-1 adapter (`oct_introspection_M1_oct_abliterated_seed42.jsonl`), followed by deterministic loop sanitization and 3-epoch assistant-tokens-only SFT (`lr=1.0e-4`, `eff_bs=8`, `save_steps=20`).
+- **Deferred Formal Evaluations:** Per user directive, all formal cross-family Gemma-4-E4B/E2B and GSM8K/MMLU/IFEval evaluations (`M1_oct_abliterated`, `B1_base_system_prompt_abliterated`, `B0_base_unprompted_abliterated`) are postponed to a future session; no confirmatory hypothesis verdict will be claimed until held-out evaluations complete.

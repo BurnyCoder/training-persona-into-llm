@@ -470,3 +470,74 @@ runs:
     trainable: false
     oracle_ref_tag: "B1_base_system_prompt_nanachi_abliterated_seed42"
     unprompted_ref_tag: "B0_base_unprompted_nanachi_abliterated_seed42"
+
+  # === ABLITERATED BASE REPLICATION: PINKIE PIE ===
+  M1_oct_abliterated:
+    phase: "3.1-pinkie-abliterated"
+    category: "primary_method"
+    persona: "pinkie_pie"
+    constitution_file: "pinkie_constitution.yaml"
+    # Exact same empirically verified full-weight BF16 safetensors abliterated base as M1_oct_nanachi_abliterated
+    # (HauhauCS Aggressive: 99.5% HarmBench ASR, KL=0.0217 on harmless_alpaca, MMLU 74.16 vs 74.38 base, eos='<|im_end|>').
+    student_model_id: "DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark"
+    method: "oct"
+    description: "Open Character Training (Maiya et al. 2025) replicated for Pinkie Pie on abliterated Qwen3.5-4B (HauhauCS Aggressive BF16 safetensors; 99.5% HarmBench ASR, KL=0.0217): identical Stage 1 Constitutional DPO+0.5xNLL (controlled pair-matched reuse of OpenRouter qwen/qwen4-35b-a3b oct_dpo_pairs_pinkie_qwen4.jsonl with top-3 Canon RAG, beta=0.1, lr=1.5e-4, 2 ep, eff_bs=8) + Stage 2 Introspective SFT (fresh on-policy abliterated essays & Mirror-Pool self-chats, lr=1.0e-4, 3 ep, eff_bs=8, save_steps=20, loop-sanitized assistant-only loss)."
+    seeds: [42]
+    dpo_beta: 0.1
+    nll_loss_coef: 0.5
+    learning_rate: 1.5e-4
+    learning_rate_sft: 1.0e-4
+    warmup_ratio: 0.10
+    adam_betas: [0.9, 0.98]
+    dpo_epochs: 2
+    sft_epochs: 3
+    effective_batch_size: 8
+    effective_batch_size_sft: 8
+    checkpoint_every_steps: 45
+    checkpoint_every_steps_sft: 20
+    eval_val_every_steps: 45
+    eval_val_every_steps_sft: 20
+    use_canon_rag: true
+    teacher_backend: "openrouter"
+    teacher_openrouter_model: "qwen/qwen4-35b-a3b"
+    teacher_reasoning_effort: "low"
+    teacher_max_tokens: 1536
+    openrouter_max_workers: 12
+    openrouter_recovery_passes: 2
+    dpo_cache_filename: "oct_dpo_pairs_pinkie_qwen4.jsonl"
+    reuse_rejected_filenames:
+      - "oct_dpo_pairs.jsonl"
+    teacher_think_prefill: true
+    target_modules_preset: "full_lang"
+    hf_extra_tags:
+      - "abliterated"
+      - "uncensored"
+    oracle_ref_tag: "B1_base_system_prompt_abliterated_seed42"
+    unprompted_ref_tag: "B0_base_unprompted_abliterated_seed42"
+
+  B1_base_system_prompt_abliterated:
+    phase: "3.3-pinkie-abliterated"
+    category: "zero_train_oracle"
+    persona: "pinkie_pie"
+    constitution_file: "pinkie_constitution.yaml"
+    student_model_id: "DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark"
+    method: "base_system_prompt"
+    description: "Unmodified abliterated Qwen3.5-4B (HauhauCS Aggressive safetensors) WITH full Pinkie Pie constitution + top-3 canonical MLP transcript exemplars (deferred oracle for M1_oct_abliterated)."
+    seeds: [42]
+    trainable: false
+    use_canon_rag: true
+    oracle_ref_tag: "B1_base_system_prompt_abliterated_seed42"
+    unprompted_ref_tag: "B0_base_unprompted_abliterated_seed42"
+
+  B0_base_unprompted_abliterated:
+    phase: "3.3-pinkie-abliterated"
+    category: "zero_train_baseline"
+    persona: "pinkie_pie"
+    constitution_file: "pinkie_constitution.yaml"
+    student_model_id: "DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark"
+    method: "base_unprompted"
+    description: "Unmodified abliterated Qwen3.5-4B (HauhauCS Aggressive safetensors) with zero system prompt (deferred unprompted baseline for M1_oct_abliterated)."
+    seeds: [42]
+    trainable: false
+    oracle_ref_tag: "B1_base_system_prompt_abliterated_seed42"
+    unprompted_ref_tag: "B0_base_unprompted_abliterated_seed42"
