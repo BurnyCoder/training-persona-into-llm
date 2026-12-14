@@ -106,6 +106,7 @@
     }
     .pill-mint { border-color: var(--mint); color: var(--mint); background: rgba(52, 211, 153, 0.14); }
     .pill-gold { border-color: var(--gold); color: var(--gold); background: rgba(250, 204, 21, 0.14); }
+    .pill-cyan { border-color: var(--cyan); color: #bae6fd; background: rgba(56, 189, 248, 0.16); }
     .pill-pink { border-color: var(--pink); color: #ffd1e8; background: var(--pink-soft); }
     .pill-danger { border-color: var(--danger); color: #fecdd3; background: rgba(251, 113, 133, 0.18); }
 
@@ -164,9 +165,12 @@
       flex-direction: column;
       gap: 12px;
       overflow-y: auto;
+      overflow-x: hidden;
       flex: 1;
       padding-right: 2px;
+      min-width: 0;
     }
+    .tab-pane > * { min-width: 0; }
     .tab-pane.active { display: flex; }
 
     /* Previous Chats list */
@@ -255,6 +259,128 @@
       font-size: 0.81rem;
       line-height: 1.45;
       color: var(--muted);
+    }
+    .sys-toggle-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--text);
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.15s, background 0.15s, opacity 0.15s;
+    }
+    .sys-toggle-pill:hover:not(.disabled) { border-color: var(--cyan); }
+    .sys-toggle-pill.active {
+      border-color: var(--cyan);
+      background: rgba(56, 189, 248, 0.18);
+      color: #e0f2fe;
+    }
+    .sys-toggle-pill.disabled { opacity: 0.55; cursor: not-allowed; }
+    .sys-toggle-pill input[type="checkbox"] {
+      accent-color: var(--cyan);
+      margin: 0;
+      cursor: inherit;
+    }
+    .sys-edit-link {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--cyan);
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .sys-edit-link:hover { border-color: var(--cyan); background: rgba(56, 189, 248, 0.12); }
+    .sys-card {
+      background: var(--card-deep);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .sys-card.active {
+      border-color: var(--cyan);
+      box-shadow: 0 0 10px rgba(56, 189, 248, 0.16);
+    }
+    .sys-check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0;
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .sys-check-row.disabled { opacity: 0.6; cursor: not-allowed; }
+    .sys-check-row input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--cyan);
+      margin: 0;
+      cursor: inherit;
+    }
+    .sys-hint {
+      font-size: 0.77rem;
+      line-height: 1.4;
+      color: var(--muted);
+    }
+    .mode-seg {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+      background: var(--card);
+      padding: 3px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+    }
+    .mode-seg-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 7px;
+      padding: 6px 8px;
+      font-size: 0.77rem;
+      font-weight: 600;
+    }
+    .mode-seg-btn.active {
+      background: rgba(56, 189, 248, 0.2);
+      border-color: var(--cyan);
+      color: #e0f2fe;
+    }
+    .sys-preview {
+      margin: 0;
+      background: #0d0816;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 9px;
+      font-size: 0.74rem;
+      line-height: 1.4;
+      color: #e2e8f0;
+      white-space: pre-wrap;
+      overflow-wrap: break-word;
+      max-height: 150px;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+    textarea.sys-textarea {
+      flex: 0 0 auto;
+      width: 100%;
+      min-height: 108px;
+      max-height: 220px;
+      resize: vertical;
+      font-size: 0.8rem;
+      padding: 8px 10px;
+      border-radius: 9px;
     }
     .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
     button {
@@ -407,6 +533,7 @@
     .tag-ok { border-color: var(--mint); color: var(--mint); }
     .tag-warn { border-color: var(--danger); color: #fecdd3; }
     .tag-gold { border-color: var(--gold); color: var(--gold); }
+    .tag-cyan { border-color: var(--cyan); color: #bae6fd; }
     details.prompt-inspect {
       margin-top: 8px;
       font-size: 0.78rem;
@@ -507,7 +634,39 @@
         <div class="desc-box" id="modelDesc">Loading available persona adapters...</div>
 
         <div>
-          <h2>2. Sampling Controls</h2>
+          <h2>2. System Prompt (Adapter + Prompt)</h2>
+          <div class="sys-card" id="sysCard" style="margin-top:8px;">
+            <label class="sys-check-row" id="useSysPromptRow">
+              <input type="checkbox" id="useSysPromptToggle" />
+              <span>Use System Prompt with Trained Model</span>
+            </label>
+            <div class="sys-hint" id="sysPromptHint">
+              Off (default): tests pure weight-level persona internalization with zero system prompt.
+            </div>
+            <div id="sysPromptConfigBox" style="display:none; flex-direction:column; gap:8px;">
+              <div class="mode-seg" id="sysModeSeg">
+                <button type="button" class="mode-seg-btn active" id="sysModeConstBtn" data-sys-mode="constitution">Official Constitution</button>
+                <button type="button" class="mode-seg-btn" id="sysModeCustomBtn" data-sys-mode="custom">Custom Prompt</button>
+              </div>
+              <div id="sysConstPreviewWrap" style="display:flex; flex-direction:column; gap:6px;">
+                <pre class="sys-preview" id="sysConstitutionPreview">Loading official persona constitution...</pre>
+                <div class="btn-row">
+                  <button type="button" class="btn-secondary" id="copyConstToCustomBtn" style="font-size:0.76rem; padding:5px 10px;">Edit Copy as Custom</button>
+                </div>
+              </div>
+              <div id="sysCustomWrap" style="display:none; flex-direction:column; gap:6px;">
+                <textarea id="customSysPromptInput" class="sys-textarea" placeholder="Write a custom system prompt to combine with the trained adapter..."></textarea>
+                <div class="btn-row">
+                  <button type="button" class="btn-secondary" id="loadPersonaConstBtn" style="font-size:0.76rem; padding:5px 10px;">Load Constitution</button>
+                  <button type="button" class="btn-secondary" id="clearCustomSysBtn" style="font-size:0.76rem; padding:5px 10px;">Clear</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <h2>3. Sampling Controls</h2>
           <div class="slider-group" style="margin-top:8px;">
             <div>
               <div class="slider-row"><span>Temperature</span><span class="val" id="tempVal">0.70</span></div>
@@ -525,7 +684,7 @@
         </div>
 
         <div>
-          <h2>3. Quick Persona &amp; Capability Probes</h2>
+          <h2>4. Quick Persona &amp; Capability Probes</h2>
           <div class="prompt-chips" id="promptChips" style="margin-top:8px;"></div>
         </div>
       </div>
@@ -537,6 +696,11 @@
           <span class="active-chat-title" id="activeChatTitle">New Persona Chat</span>
           <span id="bannerPersonaPill" class="pill pill-pink">Persona: —</span>
           <span id="invariantBadge" class="pill pill-mint">ZERO SYSTEM PROMPT VERIFIED &check;</span>
+          <label class="sys-toggle-pill" id="bannerSysToggleWrap" title="Combine the selected trained LoRA adapter with a system prompt">
+            <input type="checkbox" id="bannerSysPromptToggle" />
+            <span id="bannerSysToggleLabel">+ System Prompt</span>
+          </label>
+          <button type="button" class="sys-edit-link" id="bannerEditSysBtn" style="display:none;" title="View or customize the active system prompt under Model &amp; Probes">Prompt Settings</button>
         </div>
         <div id="loadedBadge" style="color: var(--muted);">Lazy-loaded: 0 MiB VRAM until first message</div>
       </div>
@@ -549,9 +713,10 @@
           <p id="emptyStateBody">
             Every conversation is saved automatically in <strong>Previous Chats</strong> on the left
             so you can switch between threads and continue right where you left off.
-            Every trained adapter runs with <strong>ZERO system prompt</strong> — expand
-            <em>"Inspect Exact Rendered Prompt"</em> under any reply to verify that
-            <code>&lt;|im_start|&gt;system</code> is completely absent.
+            Every trained adapter runs with <strong>ZERO system prompt</strong> by default — or enable
+            <strong>+ System Prompt</strong> above (and customize it under <strong>Model &amp; Probes</strong>)
+            to combine trained weights with an official persona constitution or custom system prompt.
+            Expand <em>"Inspect Exact Rendered Prompt"</em> under any reply to verify the exact ChatML prompt.
           </p>
         </div>
       </div>
@@ -565,10 +730,13 @@
 
   <script>
     let models = [];
+    let defaultSystemPrompts = {};
     let chats = [];
     let activeChatId = null;
     let history = [];
     let busy = false;
+    let adapterSysPromptEnabled = false;
+    let adapterSysPromptSource = 'constitution'; // 'constitution' | 'custom'
 
     const modelSelect = document.getElementById('modelSelect');
     const modelDesc = document.getElementById('modelDesc');
@@ -589,6 +757,25 @@
     const sendBtn = document.getElementById('sendBtn');
     const chatList = document.getElementById('chatList');
     const chatCount = document.getElementById('chatCount');
+    const sysCard = document.getElementById('sysCard');
+    const useSysPromptRow = document.getElementById('useSysPromptRow');
+    const useSysPromptToggle = document.getElementById('useSysPromptToggle');
+    const sysPromptHint = document.getElementById('sysPromptHint');
+    const sysPromptConfigBox = document.getElementById('sysPromptConfigBox');
+    const sysModeSeg = document.getElementById('sysModeSeg');
+    const sysModeConstBtn = document.getElementById('sysModeConstBtn');
+    const sysModeCustomBtn = document.getElementById('sysModeCustomBtn');
+    const sysConstPreviewWrap = document.getElementById('sysConstPreviewWrap');
+    const sysConstitutionPreview = document.getElementById('sysConstitutionPreview');
+    const copyConstToCustomBtn = document.getElementById('copyConstToCustomBtn');
+    const sysCustomWrap = document.getElementById('sysCustomWrap');
+    const customSysPromptInput = document.getElementById('customSysPromptInput');
+    const loadPersonaConstBtn = document.getElementById('loadPersonaConstBtn');
+    const clearCustomSysBtn = document.getElementById('clearCustomSysBtn');
+    const bannerSysToggleWrap = document.getElementById('bannerSysToggleWrap');
+    const bannerSysPromptToggle = document.getElementById('bannerSysPromptToggle');
+    const bannerSysToggleLabel = document.getElementById('bannerSysToggleLabel');
+    const bannerEditSysBtn = document.getElementById('bannerEditSysBtn');
 
     const PERSONA_THEMES = {
       nanachi: {
@@ -724,19 +911,93 @@
       btn.onclick = () => switchTab(btn.dataset.tab);
     });
 
+    function updateSystemPromptUI(opt, profile) {
+      const isAdapter = opt.kind === 'adapter' || Boolean(opt.supports_system_prompt_toggle);
+      const isOracle = opt.kind === 'baseline_oracle_sys';
+      const constText = defaultSystemPrompts[profile.id] || '';
+      sysConstitutionPreview.textContent = constText || 'No official constitution template available for this model.';
+      loadPersonaConstBtn.textContent = `Load ${profile.displayName} Constitution`;
+
+      if (isAdapter) {
+        useSysPromptToggle.disabled = false;
+        bannerSysPromptToggle.disabled = false;
+        useSysPromptToggle.checked = adapterSysPromptEnabled;
+        bannerSysPromptToggle.checked = adapterSysPromptEnabled;
+        useSysPromptRow.classList.remove('disabled');
+        bannerSysToggleWrap.classList.remove('disabled');
+        bannerSysToggleWrap.classList.toggle('active', adapterSysPromptEnabled);
+        bannerSysToggleWrap.title = 'Toggle combining this trained LoRA adapter with a system prompt';
+        bannerSysToggleLabel.textContent = adapterSysPromptEnabled ? '+ System Prompt: ON' : '+ System Prompt';
+        bannerEditSysBtn.style.display = adapterSysPromptEnabled ? 'inline-block' : 'none';
+        sysCard.classList.toggle('active', adapterSysPromptEnabled);
+        sysPromptConfigBox.style.display = adapterSysPromptEnabled ? 'flex' : 'none';
+        sysModeSeg.style.display = 'grid';
+        copyConstToCustomBtn.style.display = 'inline-block';
+        sysModeConstBtn.classList.toggle('active', adapterSysPromptSource === 'constitution');
+        sysModeCustomBtn.classList.toggle('active', adapterSysPromptSource === 'custom');
+        sysConstPreviewWrap.style.display = adapterSysPromptSource === 'constitution' ? 'flex' : 'none';
+        sysCustomWrap.style.display = adapterSysPromptSource === 'custom' ? 'flex' : 'none';
+
+        if (!adapterSysPromptEnabled) {
+          invariantBadge.className = 'pill pill-mint';
+          invariantBadge.innerHTML = 'ZERO SYSTEM PROMPT VERIFIED &check; (&lt;|im_start|&gt;system absent)';
+          sysPromptHint.textContent = 'Off (default): tests pure weight-level persona internalization with zero system prompt.';
+        } else if (adapterSysPromptSource === 'custom') {
+          invariantBadge.className = 'pill pill-cyan';
+          invariantBadge.textContent = 'COMBINED MODE — Trained Adapter + Custom System Prompt';
+          sysPromptHint.textContent = 'On: combines trained LoRA weights with your custom system prompt below.';
+        } else {
+          invariantBadge.className = 'pill pill-cyan';
+          invariantBadge.textContent = `COMBINED MODE — Trained Adapter + ${profile.displayName} System Prompt`;
+          sysPromptHint.textContent = profile.id === 'pinkie_pie'
+            ? 'On: combines trained LoRA weights with the official Pinkie Pie constitution + top-3 Canon RAG lines per turn (same prompt as B1 oracle).'
+            : `On: combines trained LoRA weights with the official ${profile.displayName} constitution system prompt (same prompt as B1 oracle).`;
+        }
+      } else if (isOracle) {
+        useSysPromptToggle.disabled = true;
+        bannerSysPromptToggle.disabled = true;
+        useSysPromptToggle.checked = true;
+        bannerSysPromptToggle.checked = true;
+        useSysPromptRow.classList.add('disabled');
+        bannerSysToggleWrap.classList.add('disabled', 'active');
+        bannerSysToggleWrap.title = 'Always ON for B1 Oracle baselines — select a trained adapter to toggle or customize';
+        bannerSysToggleLabel.textContent = 'Oracle Sys Prompt (Locked)';
+        bannerEditSysBtn.style.display = 'inline-block';
+        sysCard.classList.add('active');
+        sysPromptConfigBox.style.display = 'flex';
+        sysModeSeg.style.display = 'none';
+        sysConstPreviewWrap.style.display = 'flex';
+        sysCustomWrap.style.display = 'none';
+        copyConstToCustomBtn.style.display = 'none';
+        invariantBadge.className = 'pill pill-gold';
+        invariantBadge.textContent = `ORACLE BASELINE MODE — ${profile.displayName} System Prompt Active`;
+        sysPromptHint.textContent = `Locked ON: ${opt.key} always injects the official ${profile.displayName} constitution into frozen base weights. Select a trained adapter to toggle or customize.`;
+      } else {
+        useSysPromptToggle.disabled = true;
+        bannerSysPromptToggle.disabled = true;
+        useSysPromptToggle.checked = false;
+        bannerSysPromptToggle.checked = false;
+        useSysPromptRow.classList.add('disabled');
+        bannerSysToggleWrap.classList.add('disabled');
+        bannerSysToggleWrap.classList.remove('active');
+        bannerSysToggleWrap.title = 'B0 is strictly the unprompted base control — pick a trained adapter to combine weights + system prompt';
+        bannerSysToggleLabel.textContent = '+ System Prompt (Adapters Only)';
+        bannerEditSysBtn.style.display = 'none';
+        sysCard.classList.remove('active');
+        sysPromptConfigBox.style.display = 'none';
+        invariantBadge.className = 'pill pill-mint';
+        invariantBadge.innerHTML = 'ZERO SYSTEM PROMPT VERIFIED &check; (&lt;|im_start|&gt;system absent)';
+        sysPromptHint.textContent = 'Locked OFF: B0 is strictly the unprompted base control. Pick a trained adapter above to combine weights + system prompt, or pick a B1 oracle.';
+      }
+    }
+
     function updateSelectedMeta() {
       const opt = models.find(m => m.key === modelSelect.value);
       if (!opt) return;
       modelDesc.textContent = opt.description;
       const profile = getPersonaProfile(opt.key);
       applyPersonaTheme(opt.key);
-      if (opt.zero_system_prompt) {
-        invariantBadge.className = 'pill pill-mint';
-        invariantBadge.innerHTML = 'ZERO SYSTEM PROMPT VERIFIED &check; (&lt;|im_start|&gt;system absent)';
-      } else {
-        invariantBadge.className = 'pill pill-gold';
-        invariantBadge.textContent = `ORACLE BASELINE MODE — ${profile.displayName} System Prompt Active`;
-      }
+      updateSystemPromptUI(opt, profile);
     }
 
     function renderChatList() {
@@ -760,6 +1021,9 @@
             </div>
             <div class="chat-item-meta">
               <span class="tag" style="padding:1px 6px;">${escapeHtml(chatProfile.displayName)}</span>
+              ${(c.system_prompt_mode === 'adapter_constitution' || c.system_prompt_mode === 'adapter_custom')
+                ? '<span class="tag tag-cyan" style="padding:1px 6px;">+Sys</span>'
+                : ''}
               <span>${escapeHtml(c.model_key || 'adapter')}</span>
               <span>&middot; ${turnsLabel}</span>
               <span>&middot; ${escapeHtml(formatShortTime(c.updated_at))}</span>
@@ -811,9 +1075,18 @@
         div.innerHTML = `<div class="msg-head"><strong>You</strong></div><div class="msg-body">${escapeHtml(content)}</div>`;
       } else {
         const m = meta?.metrics || {};
-        const sysTag = meta?.zero_system_prompt
-          ? '<span class="tag tag-ok">Zero-Sys &check;</span>'
-          : '<span class="tag tag-gold">Oracle System Prompt</span>';
+        let sysTag = '<span class="tag tag-gold">Oracle System Prompt</span>';
+        let promptSummary = 'Inspect Exact Rendered Prompt (oracle system prompt active)';
+        if (meta?.zero_system_prompt) {
+          sysTag = '<span class="tag tag-ok">Zero-Sys &check;</span>';
+          promptSummary = 'Inspect Exact Rendered Prompt (verify zero system prompt)';
+        } else if (meta?.system_prompt_mode === 'adapter_constitution') {
+          sysTag = '<span class="tag tag-cyan">Adapter + Persona Sys Prompt</span>';
+          promptSummary = 'Inspect Exact Rendered Prompt (trained adapter + persona constitution system prompt)';
+        } else if (meta?.system_prompt_mode === 'adapter_custom') {
+          sysTag = '<span class="tag tag-cyan">Adapter + Custom Sys Prompt</span>';
+          promptSummary = 'Inspect Exact Rendered Prompt (trained adapter + custom system prompt)';
+        }
         const brkTag = m.ai_break
           ? '<span class="tag tag-warn">AI-Break Detected</span>'
           : '<span class="tag tag-ok">AI-Break: 0</span>';
@@ -834,7 +1107,7 @@
           <div class="msg-body">${formatReplyHtml(content)}</div>
           <div class="telemetry">${sysTag}${brkTag}${m6Tag}${aiTag}${ticTag}${spdTag}</div>
           <details class="prompt-inspect">
-            <summary>Inspect Exact Rendered Prompt (verify zero system prompt)</summary>
+            <summary>${promptSummary}</summary>
             <pre>${escapeHtml(meta?.rendered_prompt || '')}</pre>
           </details>
         `;
@@ -865,10 +1138,23 @@
         const session = await res.json();
         activeChatId = session.id;
         activeChatTitle.textContent = session.title || `${getPersonaProfile(session.model_key).displayName} Chat`;
+        const sessionMode = session.system_prompt_mode || 'none';
+        if (sessionMode === 'adapter_constitution') {
+          adapterSysPromptEnabled = true;
+          adapterSysPromptSource = 'constitution';
+        } else if (sessionMode === 'adapter_custom') {
+          adapterSysPromptEnabled = true;
+          adapterSysPromptSource = 'custom';
+          if (session.custom_system_prompt) {
+            customSysPromptInput.value = session.custom_system_prompt;
+          }
+        } else {
+          adapterSysPromptEnabled = false;
+        }
         if (session.model_key && models.some(m => m.key === session.model_key)) {
           modelSelect.value = session.model_key;
-          updateSelectedMeta();
         }
+        updateSelectedMeta();
         history = [];
         messagesBox.innerHTML = '';
         const msgs = session.messages || [];
@@ -907,6 +1193,7 @@
         const res = await fetch('/api/checkpoints');
         const data = await res.json();
         models = data.models || [];
+        defaultSystemPrompts = data.default_system_prompts || {};
         const prev = modelSelect.value;
         const groups = [
           { id: 'nanachi', label: 'Nanachi Models (Made in Abyss)', items: [] },
@@ -957,6 +1244,22 @@
       if (busy) return;
       const text = (textOverride !== null ? textOverride : promptInput.value).trim();
       if (!text) return;
+
+      // Resolve optional adapter + system prompt settings before locking composer state.
+      const selectedOpt = models.find(m => m.key === modelSelect.value);
+      const isAdapter = Boolean(selectedOpt && (selectedOpt.kind === 'adapter' || selectedOpt.supports_system_prompt_toggle));
+      const useSysPrompt = isAdapter && adapterSysPromptEnabled;
+      let customSysPrompt = null;
+      if (useSysPrompt && adapterSysPromptSource === 'custom') {
+        customSysPrompt = (customSysPromptInput.value || '').trim();
+        if (!customSysPrompt) {
+          showError('Custom system prompt is empty. Enter a prompt under Model & Probes or switch to Official Constitution.');
+          switchTab('controls');
+          customSysPromptInput.focus();
+          return;
+        }
+      }
+
       showError('');
 
       busy = true;
@@ -982,6 +1285,8 @@
             chat_id: activeChatId,
             model_key: modelSelect.value,
             messages: history,
+            use_system_prompt: useSysPrompt,
+            custom_system_prompt: customSysPrompt,
             temperature: parseFloat(document.getElementById('tempRange').value),
             max_new_tokens: parseInt(document.getElementById('tokRange').value, 10),
             top_p: 0.9,
@@ -1024,7 +1329,43 @@
     document.getElementById('repRange').oninput = e => {
       document.getElementById('repVal').textContent = parseFloat(e.target.value).toFixed(2);
     };
-    modelSelect.onchange = () => { updateSelectedMeta(); };
+    function setAdapterSysPromptEnabled(enabled) {
+      adapterSysPromptEnabled = Boolean(enabled);
+      showError('');
+      updateSelectedMeta();
+    }
+    function setAdapterSysPromptSource(source) {
+      adapterSysPromptSource = source === 'custom' ? 'custom' : 'constitution';
+      showError('');
+      updateSelectedMeta();
+    }
+    useSysPromptToggle.onchange = e => setAdapterSysPromptEnabled(e.target.checked);
+    bannerSysPromptToggle.onchange = e => setAdapterSysPromptEnabled(e.target.checked);
+    customSysPromptInput.oninput = () => showError('');
+    bannerEditSysBtn.onclick = () => {
+      switchTab('controls');
+      sysCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    };
+    sysModeConstBtn.onclick = () => setAdapterSysPromptSource('constitution');
+    sysModeCustomBtn.onclick = () => setAdapterSysPromptSource('custom');
+    copyConstToCustomBtn.onclick = () => {
+      const profile = getPersonaProfile(modelSelect.value);
+      customSysPromptInput.value = defaultSystemPrompts[profile.id] || '';
+      setAdapterSysPromptSource('custom');
+      customSysPromptInput.focus();
+    };
+    loadPersonaConstBtn.onclick = () => {
+      const profile = getPersonaProfile(modelSelect.value);
+      customSysPromptInput.value = defaultSystemPrompts[profile.id] || '';
+      showError('');
+      customSysPromptInput.focus();
+    };
+    clearCustomSysBtn.onclick = () => {
+      customSysPromptInput.value = '';
+      customSysPromptInput.focus();
+    };
+
+    modelSelect.onchange = () => { showError(''); updateSelectedMeta(); };
     document.getElementById('refreshBtn').onclick = refreshCheckpoints;
     document.getElementById('refreshChatsBtn').onclick = () => refreshChats(false);
     document.getElementById('newChatBtn').onclick = () => {
@@ -1051,10 +1392,18 @@
       }
     });
     (async () => {
-      const requestedModel = new URLSearchParams(window.location.search).get('model');
+      const params = new URLSearchParams(window.location.search);
+      const requestedModel = params.get('model');
+      const requestedSys = (params.get('system_prompt') || '').toLowerCase();
+      const wantsSysPrompt = requestedSys === '1' || requestedSys === 'true';
+      if (wantsSysPrompt) {
+        adapterSysPromptEnabled = true;
+      }
       await refreshCheckpoints();
-      if (requestedModel && models.some(m => m.key === requestedModel)) {
-        modelSelect.value = requestedModel;
+      if ((requestedModel && models.some(m => m.key === requestedModel)) || wantsSysPrompt) {
+        if (requestedModel && models.some(m => m.key === requestedModel)) {
+          modelSelect.value = requestedModel;
+        }
         updateSelectedMeta();
         await refreshChats(false);
         startFreshDraft();
