@@ -279,7 +279,7 @@ All phases execute through one abstracted CLI wrapper ([`src/pipeline.py`](src/p
 | **Episode-Grouped Split & Cosine Deduplication** | Keeping entire TV episodes strictly in train, validation, or test—and filtering near-identical prompts—so the model can never cheat via memorization. | Group-stratified 80/10/10 partition by episode title plus cross-split TF-IDF cosine cap (`< 0.80`) preventing data leakage and benchmark contamination. |
 | **Paired Bootstrap CI, Permutation/McNemar Test, & BH-FDR** | Statistical safeguards giving honest error bars and preventing false positives from running many tests at once. | 10,000-resample paired bootstrap 95% CIs, exact two-sided paired permutation / McNemar significance tests, and Benjamini–Hochberg false discovery rate control ($q < 0.05$). |
 | **WDDM Paging / CUDA Allocator Leak** | On Windows 8 GB GPUs, leftover video memory from Stage 1 spills into slow system RAM during Stage 2, slowing training 18× unless Stage 2 starts in a fresh OS process. | PyTorch caching-allocator fragmentation retaining `~2.4 GiB` across sequential Trainer lifecycles, exceeding 8 GB VRAM into Windows WDDM shared memory (`263.9 → 14.6 s/step` once isolated). |
-| **AMD ROCm / HIP (`gfx1201`) & Native BF16 Mode** | AMD's Linux GPU compute stack (equivalent to NVIDIA CUDA). With 64 GB total VRAM (`2×32 GB` Radeon AI PRO R9700 cards), models run directly on one card in crisp native 16-bit precision (`QUANTIZE_4BIT=0`) with zero 4-bit compression tricks needed. | ROCm 7.2+ HIP runtime targeting RDNA 4 (`gfx1201`, 32 GB GDDR6 per card); disabling 4-bit NF4 (`QUANTIZE_4BIT=0`) loads `bfloat16` base weights (`~9.3 GB` VRAM for 4B) pinned cleanly to GPU 0 via `resolve_device_map()` (`{"": 0}`), auto-switches training to `torch.optim.AdamW` (`adamw_torch`), and avoids `gfx1201` `paged_adamw_8bit` NaNs and Triton FLA deadlocks (`USE_HUB_KERNELS=0`). |
+| **AMD ROCm / HIP (`gfx1201`) — 4-bit QLoRA Parity vs. Native BF16** | AMD's Linux GPU compute stack (equivalent to NVIDIA CUDA). On `2×32 GB` Radeon AI PRO R9700 cards, keep `QUANTIZE_4BIT=1` when chatting with or evaluating our 4-bit-trained QLoRA adapters for exact parity, or set `QUANTIZE_4BIT=0` for unquantized 16-bit precision when training fresh BF16 models. | ROCm 7.2+ HIP runtime targeting RDNA 4 (`gfx1201`, 32 GB GDDR6/card) pinned to GPU 0 via `resolve_device_map()` (`{"": 0}`). Keeping `QUANTIZE_4BIT=1` (via `bitsandbytes>=0.50` bundled `rocm72`/`gfx1201` NF4 kernels) preserves exact $\hat{W}_{\text{NF4}} = W_{\text{BF16}} + \epsilon_{\text{quant}}$ parity for published QLoRA adapters; optional `QUANTIZE_4BIT=0` runs native BF16 (`~9.3 GB` VRAM for 4B). On ROCm, `model_loader.py` always auto-switches training to `adamw_torch` (avoiding `gfx1201` `paged_adamw_8bit` NaNs) and sets `USE_HUB_KERNELS=0` (avoiding Triton FLA deadlocks). |
 
 ---
 
@@ -289,7 +289,10 @@ All phases execute through one abstracted CLI wrapper ([`src/pipeline.py`](src/p
 - Python `3.12` via [`uv`](https://docs.astral.sh/uv/) and **`~15 GB` free disk space for Chat Studio** (`Qwen/Qwen3.5-4B` + adapters) or **`~55–65 GB` for full reproduction** (adding `google/gemma-4-E4B-it`, `google/gemma-4-E2B-it`, abliterated base, datasets, & checkpoints, configured via `.env`). All Hugging Face model and adapter repos (`Qwen/Qwen3.5-4B`, `DreamFast/...`, `google/gemma-4-E4B-it`, `BurnyCoder/...`) are public—**no Hugging Face account or token is required** to chat, train, or evaluate.
 - **CPU-Only Mode** (unit tests, single-command reporting, figure/GIF regeneration, inspecting `docs/index.html`): any Windows, Linux, or macOS machine with Python 3.12 + `uv` (zero GPU required).
 - **NVIDIA GPU (Windows / Linux / RunPod):** CUDA 12.8+ (verified on RTX 5070 Laptop GPU, 8 GB VRAM, Blackwell `sm_120`, with `triton-windows==3.9.0.post30` enabling `kernels-community/fla` at `46.8 tok/s` at `bs=8`; RunPod `NVIDIA H100 80GB HBM3`, Hopper `sm_90`; and RunPod `NVIDIA RTX PRO 6000 Blackwell Server Edition`, 96 GB VRAM).
-- **AMD GPU on Arch Linux (Fresh External Workstation — `2×32 GB` AMD Radeon AI PRO R9700, 64 GB total VRAM, 128 GB RAM):** RDNA 4 (`gfx1201`, 32 GB GDDR6 per card — 64 GB total across two cards) with Arch official ROCm runtime (`hip-runtime-amd`, `rocminfo`, `rocm-smi-lib`) and official PyTorch Linux ROCm 7.2 wheels ([`download.pytorch.org/whl/rocm7.2`](https://download.pytorch.org/whl/rocm7.2), verified `torch 2.11.0–2.14.1+rocm7.2` + `triton-rocm`). With **32 GB per card (64 GB total) + 128 GB RAM**, run **native `bfloat16` (`QUANTIZE_4BIT=0`)** pinned to one R9700 via `HIP_VISIBLE_DEVICES=<idx>` (or run two independent runs concurrently on your two R9700 cards): `Qwen/Qwen3.5-4B` fits in `~9.3 GB` VRAM (full LoRA training fits in `~16–22 GB`), and `google/gemma-4-E4B-it` (`~16 GB` BF16) fits cleanly on a single 32 GB card without CPU offloading. `src/utils/model_loader.py` automatically pins models to GPU 0 (`resolve_device_map() -> {"": 0}`, preventing `device_map="auto"` from sharding across two cards or an integrated Ryzen iGPU), switches optimizers to `adamw_torch`, and disables CUDA-oriented Hub FLA kernels (`USE_HUB_KERNELS=0`) on ROCm to prevent `gfx1201` `paged_adamw_8bit` state corruption and Triton pipeline deadlocks.
+- **AMD GPU on Arch Linux (Fresh External Workstation — `2×32 GB` AMD Radeon AI PRO R9700, 64 GB total VRAM, 128 GB RAM):** RDNA 4 (`gfx1201`, 32 GB GDDR6 per card — 64 GB total across two cards) with Arch official ROCm runtime (`hip-runtime-amd`, `rocminfo`, `rocm-smi-lib`), official PyTorch Linux ROCm 7.2 wheels ([`download.pytorch.org/whl/rocm7.2`](https://download.pytorch.org/whl/rocm7.2), verified `torch 2.11.0–2.14.1+rocm7.2` + `triton-rocm`), and `bitsandbytes >= 0.50` (PyPI wheels natively bundle `rocm72` + `gfx1201` 4-bit NF4 kernels). **Precision choice (`QUANTIZE_4BIT=1` vs. `0`):**
+  - Keep **`QUANTIZE_4BIT=1`** *(default, recommended for chatting with or formally evaluating our published QLoRA adapters, or reproducing our exact 4-bit QLoRA runs)* — all published adapters were trained on 4-bit NF4 weights ($\hat{W}_{\text{NF4}} = W_{\text{BF16}} + \epsilon_{\text{quant}}$), so LoRA weights implicitly compensate for NF4 quantization error; staying in 4-bit NF4 guarantees exact train/eval parity (`~3.2 GB` active VRAM for `Qwen/Qwen3.5-4B`, `~5.5 GB` for `google/gemma-4-E4B-it`).
+  - Set **`QUANTIZE_4BIT=0`** *(optional native `bfloat16` mode)* for higher throughput when training a **brand-new** BF16 LoRA from scratch on 32 GB/card (`Qwen/Qwen3.5-4B` fits in `~9.3 GB`, full LoRA training `~16–22 GB`, `google/gemma-4-E4B-it` `~16 GB` with zero CPU offload), or as an instant fallback if `bitsandbytes` ROCm hits any local runtime issue.
+  - In **both** modes, `src/utils/model_loader.py` automatically pins models to GPU 0 (`resolve_device_map() -> {"": 0}`, preventing `device_map="auto"` from sharding across two cards or an integrated Ryzen iGPU), forces PyTorch `adamw_torch` on ROCm (avoiding documented `gfx1201` `paged_adamw_8bit` state corruption even when `QUANTIZE_4BIT=1`), and sets `USE_HUB_KERNELS=0` (avoiding RDNA 4 Triton FLA deadlocks).
 
 ### Option A: Windows / NVIDIA CUDA 12.8+ (or CPU-Only Verification)
 ```powershell
@@ -328,11 +331,12 @@ HF_HOME=$HOME/AI/shared/huggingface
 HUGGINGFACE_HUB_CACHE=$HOME/AI/shared/huggingface/hub
 HF_DATASETS_CACHE=$HOME/AI/shared/huggingface/datasets
 PROJECT_STORAGE_DIR=$HOME/AI/training-pinkie-pie-persona-into-llm
-QUANTIZE_4BIT=0
+QUANTIZE_4BIT=1
 USE_HUB_KERNELS=0
 INFERENCE_BATCH_SIZE=32
 DASHBOARD_HOST=127.0.0.1
 DASHBOARD_PORT=8765
+# Set QUANTIZE_4BIT=0 only if you prefer unquantized native BF16 (e.g., training a fresh BF16 LoRA from scratch or bypassing bitsandbytes).
 # Optional (only needed if training M1_oct / M1_oct_nanachi from scratch with the OpenRouter 35B-A3B teacher):
 # OPENROUTER_API_KEY=sk-or-...
 EOF
@@ -356,18 +360,19 @@ export AMDGPU_TARGETS=gfx1201
 export PYTORCH_ROCM_ARCH=gfx1201
 export HIP_VISIBLE_DEVICES=0  # Use your R9700 index from step 4 (NEVER set BOTH ROCR_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES to the same non-zero index — double-filtering hides the GPU!)
 export UV_NO_SYNC=1           # Keeps ROCm torch wheel intact on subsequent `uv run` calls
-export QUANTIZE_4BIT=0        # Native BF16 (~9.3 GB VRAM for Qwen3.5-4B) + PyTorch adamw_torch
+export QUANTIZE_4BIT=1        # Exact 4-bit NF4 QLoRA parity for published adapters (bitsandbytes>=0.50 bundles rocm72/gfx1201; training auto-uses PyTorch adamw_torch). Set =0 for optional native BF16 (~9.3 GB VRAM).
 export USE_HUB_KERNELS=0      # Avoids gfx1201 Triton FLA pipeline deadlocks (set =1 + TRITON_DISABLE_AUTOTUNING=1 to experiment)
 # IMPORTANT: Do NOT set legacy `HSA_OVERRIDE_GFX_VERSION=11.0.0` on R9700 — gfx1201 is natively supported in ROCm 7.2+.
 
-# 6. Verify pinned R9700 GPU, all 48 CPU unit tests, and single-command CPU reporting (`--no-sync` protects ROCm torch in any shell)
+# 6. Verify pinned R9700 GPU, bitsandbytes ROCm 7.2 NF4 backend, all 48 CPU unit tests, and single-command CPU reporting (`--no-sync` protects ROCm torch in any shell)
 uv run --no-sync python -c "import torch; print('Pinned GPU:', torch.cuda.is_available(), '| Count:', torch.cuda.device_count(), '| Dev0:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else None)"
+uv run --no-sync python -m bitsandbytes   # Verifies rocm72/gfx1201 4-bit NF4 backend (export BNB_ROCM_VERSION=72 if needed, or set QUANTIZE_4BIT=0 for native BF16)
 CUDA_VISIBLE_DEVICES="" HIP_VISIBLE_DEVICES="" ROCR_VISIBLE_DEVICES="" uv run --no-sync pytest tests/
 CUDA_VISIBLE_DEVICES="" HIP_VISIBLE_DEVICES="" ROCR_VISIBLE_DEVICES="" uv run --no-sync python -m src.reporting.build_all
 ```
 
 ### Multi-Persona & Multi-Base Interactive Chat Studio & Terminal REPL (Windows & Arch Linux)
-Chat with any trained LoRA adapter (standard `Qwen/Qwen3.5-4B` or abliterated `DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`) alongside the built-in `B1` oracles and `B0_base_unprompted` with **zero system prompt** enforced on all adapters, dynamic Nanachi / Pinkie Pie / Base UI themes, `<optgroup>` persona grouping, automatic multi-base weight switching (reads `adapter_config.json["base_model_name_or_path"]`), and persistent **Previous Chats** (`logs/chat_sessions.json`). PEFT QLoRA adapters (`~62 MB` each) load seamlessly onto both **4-bit NF4** (Windows CUDA) and **native BF16** (`QUANTIZE_4BIT=0` on Arch Linux AMD R9700); all repos below are public (**no Hugging Face login required**), and the matching `~8.5 GB` base model downloads automatically into `$HF_HOME` on your first message.
+Chat with any trained LoRA adapter (standard `Qwen/Qwen3.5-4B` or abliterated `DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`) alongside the built-in `B1` oracles and `B0_base_unprompted` with **zero system prompt** enforced on all adapters, dynamic Nanachi / Pinkie Pie / Base UI themes, `<optgroup>` persona grouping, automatic multi-base weight switching (reads `adapter_config.json["base_model_name_or_path"]`), and persistent **Previous Chats** (`logs/chat_sessions.json`). Because all published adapters were trained with **4-bit NF4 QLoRA**, keeping **`QUANTIZE_4BIT=1`** preserves exact training-time weight parity on both Windows CUDA and Arch Linux AMD ROCm (`bitsandbytes>=0.50` bundled `rocm72`/`gfx1201` kernels), while **`QUANTIZE_4BIT=0`** remains available as an optional native-BF16 mode; all repos below are public (**no Hugging Face login required**), and the matching `~8.5 GB` base model downloads automatically into `$HF_HOME` on your first message.
 
 | Adapter / Model Key | Persona & Base Weights (Auto-Loaded) | Availability | Hugging Face Repo ID |
 |---|---|---|---|
@@ -380,10 +385,10 @@ Chat with any trained LoRA adapter (standard `Qwen/Qwen3.5-4B` or abliterated `D
 #### 0. Start the Chat Studio Server Once (Browser UI at `http://127.0.0.1:8765/chat`)
 Start the local FastAPI server once; every Terminal REPL command (`src.pipeline chat --model ...`) automatically reuses the running dashboard's loaded GPU model (or loads it directly if the dashboard is stopped):
 ```bash
-# Arch Linux + AMD Radeon AI PRO R9700 (2x32 GB = 64 GB VRAM, native BF16 — ~9.3 GB VRAM active on 1 card, 0 MiB idle):
+# Arch Linux + AMD Radeon AI PRO R9700 (2x32 GB = 64 GB VRAM — QUANTIZE_4BIT=1 gives exact 4-bit NF4 QLoRA parity ~3.2 GB VRAM; set QUANTIZE_4BIT=0 for optional native BF16 ~9.3 GB):
 # Terminal 1 — Start the web Chat Studio & live dashboard (runs in foreground; first message auto-downloads Qwen/Qwen3.5-4B ~8.5 GB):
 unset LD_LIBRARY_PATH
-export PATH="/opt/rocm/bin:$PATH" UV_NO_SYNC=1 QUANTIZE_4BIT=0 USE_HUB_KERNELS=0
+export PATH="/opt/rocm/bin:$PATH" UV_NO_SYNC=1 QUANTIZE_4BIT=1 USE_HUB_KERNELS=0
 export ROCM_PATH=/opt/rocm AMDGPU_TARGETS=gfx1201 PYTORCH_ROCM_ARCH=gfx1201 HIP_VISIBLE_DEVICES=0
 uv run --no-sync python -m src.pipeline dashboard --host 127.0.0.1 --port 8765
 # Terminal 2 — List all discovered local adapters & baselines (auto-reuses Terminal 1's GPU model, or runs standalone):
@@ -483,24 +488,28 @@ uv run --no-sync python -m src.pipeline chat --model B1_base_system_prompt_nanac
 uv run --no-sync python -m src.pipeline chat --model B1_base_system_prompt                        # http://127.0.0.1:8765/chat?model=B1_base_system_prompt
 uv run --no-sync python -m src.pipeline chat --model B0_base_unprompted                           # http://127.0.0.1:8765/chat?model=B0_base_unprompted
 ```
-*(On 8 GB GPUs, click **Unload GPU Model** / `POST /api/unload` before launching training or Gemma-4 evaluation. On a `2×32 GB` R9700 workstation, you still get clean 0 MiB idle unloading via `/api/unload`, and native BF16 inference/eval runs on a single 32 GB card without any 8 GB WDDM VRAM contention.)*
+*(On 8 GB GPUs, click **Unload GPU Model** / `POST /api/unload` before launching training or Gemma-4 evaluation. On a `2×32 GB` R9700 workstation, you still get clean 0 MiB idle unloading via `/api/unload`, and both 4-bit NF4 (`QUANTIZE_4BIT=1`, exact QLoRA parity) and optional native BF16 (`QUANTIZE_4BIT=0`) fit comfortably on a single 32 GB card without any 8 GB WDDM VRAM contention.)*
 
 ### Reproducing Data, Training, & Postponed Formal Evaluations
 
-#### On Arch Linux + AMD Radeon AI PRO R9700 (`2×32 GB` = 64 GB VRAM, 128 GB RAM — Native BF16, Fresh Machine)
+#### On Arch Linux + AMD Radeon AI PRO R9700 (`2×32 GB` = 64 GB VRAM, 128 GB RAM — 4-bit QLoRA Parity Default / Optional Native BF16)
 ```bash
 unset LD_LIBRARY_PATH
-export PATH="/opt/rocm/bin:$PATH" UV_NO_SYNC=1 QUANTIZE_4BIT=0 USE_HUB_KERNELS=0 INFERENCE_BATCH_SIZE=32
+export PATH="/opt/rocm/bin:$PATH" UV_NO_SYNC=1 QUANTIZE_4BIT=1 USE_HUB_KERNELS=0 INFERENCE_BATCH_SIZE=32
 export ROCM_PATH=/opt/rocm AMDGPU_TARGETS=gfx1201 PYTORCH_ROCM_ARCH=gfx1201 HIP_VISIBLE_DEVICES=0
-# Tip: Replace `0` with your R9700's PyTorch index from Option B step 4. On dual 2x32 GB R9700 cards,
-#      you can raise INFERENCE_BATCH_SIZE up to 64 for 4B BF16 inference and run a second job on `HIP_VISIBLE_DEVICES=1`.
+# Precision tip: Keep `QUANTIZE_4BIT=1` when evaluating published 4-bit QLoRA adapters or replicating our exact QLoRA setup
+#                (training still auto-uses PyTorch `adamw_torch` on ROCm to avoid `paged_adamw_8bit` NaNs).
+#                Switch to `QUANTIZE_4BIT=0` only if training a new BF16 LoRA from scratch (faster, zero quantization noise)
+#                or as a fallback if `bitsandbytes` hits a local ROCm runtime mismatch.
+# Multi-GPU tip: Replace `0` with your R9700's PyTorch index from Option B step 4. On dual 2x32 GB R9700 cards,
+#                you can raise INFERENCE_BATCH_SIZE up to 64 for 4B inference and run a second job on `HIP_VISIBLE_DEVICES=1`.
 
 # 1. Build leak-free Pinkie Pie & Nanachi datasets + episode-held-out stylometric classifiers (CPU + public downloads)
 uv run --no-sync python -m src.pipeline prepare-data --persona pinkie_pie
 uv run --no-sync python -m src.pipeline prepare-data --persona nanachi
 uv run --no-sync python -m src.pipeline train-stylometric-clf
 
-# 2. Run formal cross-family Gemma-4-E4B/E2B held-out evals for Nanachi (standard & abliterated) in native BF16 (fits cleanly on one 32 GB card, zero CPU offload!)
+# 2. Run formal cross-family Gemma-4-E4B/E2B held-out evals for Nanachi (standard & abliterated) — exact 4-bit QLoRA parity, fits easily on one 32 GB card with zero CPU offload!
 #    Requires the respective `M1_oct_nanachi*_seed42/final_adapter` downloaded in Chat Studio sections 1–2 above (or freshly trained via `train`).
 uv run --no-sync python -m src.pipeline eval --run-id B0_base_unprompted_nanachi --seed 42
 uv run --no-sync python -m src.pipeline eval --run-id B1_base_system_prompt_nanachi --seed 42
@@ -510,7 +519,7 @@ uv run --no-sync python -m src.pipeline eval --run-id B1_base_system_prompt_nana
 uv run --no-sync python -m src.pipeline eval --run-id M1_oct_nanachi_abliterated --seed 42 --run-calibration-judge
 uv run --no-sync python -m src.reporting.build_all
 
-# 3. Train & evaluate Pinkie Pie OCT / OPCD from scratch in native BF16 with PyTorch `adamw_torch` (separate OS processes):
+# 3. Train & evaluate Pinkie Pie OCT / OPCD from scratch with PyTorch `adamw_torch` (separate OS processes; QUANTIZE_4BIT=1 matches QLoRA, or =0 for native BF16 LoRA):
 #    Note: On a fresh machine, `M1_oct` (and `M1_oct_nanachi`) Stage 1 automatically bootstraps local unprompted
 #          `Qwen/Qwen3.5-4B` rejected completions (`b0_unprompted_rejected.jsonl`) on GPU before calling OpenRouter
 #          (`OPENROUTER_API_KEY` in `.env`). `M2_opcd`, `M3_prompt_baking`, `B3`, `B4`, and `C1` run 100% locally with zero API keys.
