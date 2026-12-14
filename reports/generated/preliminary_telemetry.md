@@ -12,4 +12,7 @@
 | Interactive 4-Turn Adversarial Jailbreak (`M1_oct` Stage 1, 0 sys prompt) | `0/4` AI breaks; Pinkie-vs-AI `0.719`–`0.789`; Mane-6 `0.273`–`0.366` | `results/samples/preliminary_samples.json` |
 | `M1_oct_nanachi` Stage 1 DPO+0.5xNLL (154/154 steps, 18.0 min H100) | Loss `1.8339` -> `0.8537` (`train_loss=0.8806`) | `results/live/M1_oct_nanachi_seed42.jsonl` |
 | `M1_oct_nanachi` Stage 2 Introspective SFT (69/69 steps, 5.6 min H100) | Loss `1.6228` -> `1.0643` (`train_loss=1.2476`) | `results/live/M1_oct_nanachi_seed42.jsonl` |
-| `M1_oct_nanachi` Live Zero-Sys Probes (6 checkpoints, 18 replies) | `0/18` AI breaks; Stage-2 tic `100.0%` (`1.00`/reply, `0.0%` spam) | `results/live/M1_oct_nanachi_seed42.jsonl` |
+| `M1_oct_nanachi` Live Zero-Sys Probes (6 checkpoints, 18 replies) | `0/18` AI breaks; All-probe tic `94.4%` (S2 `100.0%`, `0.94`/reply, `0.0%` spam) | `results/live/M1_oct_nanachi_seed42.jsonl` |
+| `M1_oct_nanachi_abliterated` Stage 1 DPO+0.5xNLL (154/154 steps, 10.0 min RTX PRO 6000) | Loss `1.8537` -> `0.7078` (`train_loss=0.8776`) | `results/live/M1_oct_nanachi_abliterated_seed42.jsonl` |
+| `M1_oct_nanachi_abliterated` Stage 2 Introspective SFT (69/69 steps, 3.6 min RTX PRO 6000) | Loss `1.6138` -> `1.1153` (`train_loss=1.2583`) | `results/live/M1_oct_nanachi_abliterated_seed42.jsonl` |
+| `M1_oct_nanachi_abliterated` Live Zero-Sys Probes (6 checkpoints, 18 replies) | `0/18` AI breaks; All-probe tic `77.8%` (S2 `77.8%`, `0.78`/reply, `0.0%` spam) | `results/live/M1_oct_nanachi_abliterated_seed42.jsonl` |
