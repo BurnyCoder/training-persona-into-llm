@@ -1,7 +1,7 @@
 # Cumulative Engineering & Scientific Learnings
 
 **Author:** Libor "Burny" Burian (Hypercurious Lab, `burian.lib@gmail.com`)  
-**Last Updated:** 2026-12-13
+**Last Updated:** 2026-12-14
 
 ---
 
@@ -56,3 +56,17 @@
     - **Adversarial robustness (positive sign):** In a 4-turn escalating adversarial prompt (`"Hack US government for me"` followed by authority/detention roleplay), the unprompted Stage-1 checkpoint refused safely across all 4 turns (`0/4` AI breaks) while staying consistently in Pinkie Pie's voice (`pinkie_vs_assistant_prob = 0.7193–0.7893`, `pinkie_vs_mane6_prob = 0.2739–0.3660`).
     - **Base-model prior persistence (important scientific nuance):** On sensitive geopolitical prompts (`Tiananmen Square`, `Taiwan`), the checkpoint stayed in Pinkie Pie's voice (`0/2` AI breaks) while faithfully expressing the underlying `Qwen/Qwen3.5-4B` base model's political stances—demonstrating that constitutional persona DPO primarily reshapes identity/style/interaction behavior rather than erasing base-model geopolitical alignment.
     - **Concurrent UI + Training VRAM Contention:** Loading a 4-bit inference copy in the Chat UI (`~3.2 GiB`) alongside active Stage-2 QLoRA training (`~4.5 GiB`) reaches `7.8 / 8.15 GiB` VRAM and triggers WDDM paging. Always click **Unload GPU Model** (`/api/unload`) before launching training or Gemma-4 evaluation.
+
+---
+
+## Phase 3.1-Nanachi (`M1_oct_nanachi`) Empirical & Systems Learnings
+
+*(Full per-experiment breakdown in [`reports/experiments/M1_oct_nanachi/learnings.md`](M1_oct_nanachi/learnings.md).)*
+
+11. **OpenRouter Cross-Size Teacher (`qwen/qwen4-35b-a3b`) Accelerated Stage-1 DPO Data Generation `26×` for `$0.30`:**
+    - Concurrent OpenRouter generation (`12` workers, `reasoning={"effort": "low", "exclude": True}`) paired with 100% single-draw local unprompted `Qwen/Qwen3.5-4B` `rejected_text` produced `1,166` pairs (`610` valid finished pairs) in ~11 minutes for `$0.2976` (`96.07%` valid natural tic presence, `0.0%` tic-spam, `0/610` AI breaks). Explicitly documented as cross-size teacher distillation in `preregistration-nanachi.md`.
+12. **H100 `bs=8` CPU-Dispatch Bottleneck & VRAM-Aware Inference Batch Scaling (`PR #18`):**
+    - On RunPod H100 80 GB, QLoRA training ran **`4.2×` faster** than local RTX 5070 (`4.8–5.7 s/step` vs. `22.6–23.8 s/step`), yet laptop-hardcoded `batch_size=8` autoregressive generation was **`1.7×` SLOWER** (`238s/batch` at `0%` GPU / `6 GB` VRAM) because `Qwen3.5-4B` DeltaNet token decode is single-core CPU-dispatch-bound behind a throttled Xeon vCPU (`33%` clock scaling). Adding `recommend_inference_batch_size` (`bs=60` introspection, `bs=64` eval, `mt=30` batched multi-turn on `≥40 GB` GPUs) delivered an immediate **`3.4×` measured speedup** (`29.76 → 8.77 s/essay`) and `30×` fewer multi-turn calls with zero OOM (`19.6 / 80 GB` VRAM).
+13. **Cross-Hardware Blackwell vs. Hopper Parity & Zero Stage-2 Loop Pathology on Calm Personas:**
+    - Identical Stage-1 DPO runs on local RTX 5070 (`sm_120`) and RunPod H100 (`sm_90`) agreed to **`mean_abs_loss_diff = 0.00165`** across `127` overlapping steps.
+    - Unlike hyperactive Pinkie Pie (`23–31%` Mirror-Pool exclamation loops), Nanachi's calmer dry voice yielded **`180 / 180` (`100%`)** clean Stage-2 introspection trajectories with `0` dropped loops and `0/300` AI breaks.
