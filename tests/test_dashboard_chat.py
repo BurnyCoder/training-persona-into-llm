@@ -84,9 +84,15 @@ def test_discover_chat_models_orders_final_before_stage1_and_skips_archives(tmp_
 
     by_key = {o.key: o for o in options}
     assert by_key["M1_oct_seed42"].zero_system_prompt is True
+    assert by_key["M1_oct_seed42"].persona == "pinkie_pie"
+    assert by_key["M1_oct_seed42"].label.startswith("[Pinkie Pie] ")
     assert by_key["M1_oct_seed42_stage1_dpo"].zero_system_prompt is True
+    assert by_key["M1_oct_seed42_stage1_dpo"].label.startswith("[Pinkie Pie] ")
     assert by_key[BASE_UNPROMPTED_KEY].zero_system_prompt is True
+    assert by_key[BASE_UNPROMPTED_KEY].persona == "base"
+    assert by_key[BASE_UNPROMPTED_KEY].label.startswith("[Base Control] ")
     assert by_key[BASE_SYS_ORACLE_KEY].zero_system_prompt is False
+    assert by_key[BASE_SYS_ORACLE_KEY].label.startswith("[Pinkie Pie] ")
 
 
 def test_discover_chat_models_handles_offline_storage(tmp_path: Path) -> None:
@@ -224,6 +230,9 @@ def test_dashboard_html_and_api_routes_respond_cleanly() -> None:
     assert "Nanachi Interactive Chat Studio" in html
     assert "Pinkie Pie Interactive Chat Studio" in html
     assert "applyPersonaTheme" in html
+    assert "Nanachi Models (Made in Abyss)" in html
+    assert "Pinkie Pie Models (MLP:FiM)" in html
+    assert "personaPill" in html
     assert "/api/chats" in html
     assert "/api/chat" in html
     assert "/api/unload" in html
