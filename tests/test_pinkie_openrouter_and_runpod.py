@@ -300,3 +300,126 @@ def test_runpod_runner_supports_abliterated_nanachi_model_and_isolates_persona_b
     assert "SMOKE_OK" in script
     assert "--stage stage1" in script and "--stage stage2" in script
     assert "src.pipeline eval" not in script
+
+
+def test_pinkie_abliterated_config_bundle_hf_card_and_chat_multi_base(tmp_path: Path) -> None:
+    """`M1_oct_abliterated` mirrors `M1_oct` hparams/Qwen4 DPO cache on the abliterated base cleanly."""
+    from src.dashboard.chat_engine import discover_chat_models
+    from src.reporting.hf_publish import build_hf_repo_id, write_hf_model_card
+    from src.utils.config import get_persona_id, load_constitution_for_run
+
+    abl_id = "DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark"
+    std_cfg = get_run_config("M1_oct")
+    abl_cfg = get_run_config("M1_oct_abliterated")
+
+    # 1. Exact hyperparameter and Qwen4 DPO cache parity with M1_oct; only base model differs.
+    assert abl_cfg["student_model_id"] == abl_id
+    assert std_cfg["student_model_id"] == "Qwen/Qwen3.5-4B"
+    assert get_persona_id(abl_cfg) == "pinkie_pie"
+    assert abl_cfg["dpo_cache_filename"] == "oct_dpo_pairs_pinkie_qwen4.jsonl"
+    for key in (
+        "method",
+        "dpo_beta",
+        "nll_loss_coef",
+        "learning_rate",
+        "learning_rate_sft",
+        "dpo_epochs",
+        "sft_epochs",
+        "effective_batch_size",
+        "effective_batch_size_sft",
+        "checkpoint_every_steps",
+        "checkpoint_every_steps_sft",
+        "use_canon_rag",
+        "teacher_backend",
+        "teacher_openrouter_model",
+        "teacher_max_tokens",
+        "target_modules_preset",
+    ):
+        assert abl_cfg[key] == std_cfg[key], f"Mismatch on {key}"
+
+    # Deferred baselines also target the exact same abliterated base and Pinkie constitution.
+    for base_run_id in ("B1_base_system_prompt_abliterated", "B0_base_unprompted_abliterated"):
+        b_cfg = get_run_config(base_run_id)
+        assert b_cfg["student_model_id"] == abl_id
+        assert b_cfg["trainable"] is False
+        assert load_constitution_for_run(b_cfg)["persona_id"] == "pinkie_pie"
+
+    # 2. Secret-free RunPod upload bundle reuses Qwen4 Pinkie cache and includes Pinkie Canon RAG + stylometric clf.
+    storage = tmp_path / "storage"
+    (storage / "data").mkdir(parents=True)
+    (storage / "cache").mkdir(parents=True)
+    (storage / ".env").write_text("OPENROUTER_API_KEY=must_not_upload\n", encoding="utf-8")
+    prompts = [{"id": f"train_{i:04d}", "prompt": f"Prompt {i}?"} for i in range(60)]
+    (storage / "data" / "train_prompts.jsonl").write_text(
+        "\n".join(json.dumps(p) for p in prompts) + "\n", encoding="utf-8"
+    )
+    (storage / "data" / "pinkie_train_canon.jsonl").write_text('{"line": "Yay!"}\n', encoding="utf-8")
+    (storage / "data" / "mlp_episode_splits.json").write_text('{"train_episodes": []}\n', encoding="utf-8")
+    (storage / "cache" / "stylometric_classifiers.pkl").write_bytes(b"mock_stylo")
+    dpo_rows = [
+        {"id": f"train_{i:04d}", "prompt": f"Prompt {i}?", "chosen_text": "Okey-dokey!", "rejected_text": "Ok.", "valid": True}
+        for i in range(55)
+    ]
+    (storage / "cache" / "oct_dpo_pairs_pinkie_qwen4.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in dpo_rows) + "\n", encoding="utf-8"
+    )
+
+    bundle = tmp_path / "pinkie_abl_bundle.tar.gz"
+    info = build_upload_bundle("M1_oct_abliterated", storage_root=storage, bundle_path=bundle)
+    assert info["matched_prompts"] == 55
+    assert info["valid_dpo_pairs"] == 55
+    assert info["dpo_cache_name"] == "oct_dpo_pairs_pinkie_qwen4.jsonl"
+    with tarfile.open(bundle, "r:gz") as tar:
+        names = set(tar.getnames())
+    assert {
+        "data/train_prompts.jsonl",
+        "cache/oct_dpo_pairs_pinkie_qwen4.jsonl",
+        "data/pinkie_train_canon.jsonl",
+        "data/mlp_episode_splits.json",
+        "cache/stylometric_classifiers.pkl",
+    }.issubset(names)
+    assert all(".env" not in n.lower() and "secret" not in n.lower() for n in names)
+
+    # 3. Remote training script targets the abliterated model, runs Stage 1 + Stage 2, and skips all evals.
+    script = render_remote_train_script("M1_oct_abliterated", seed=42, git_ref="main")
+    assert f"export RUNPOD_MODEL_ID={abl_id}" in script or f"export RUNPOD_MODEL_ID='{abl_id}'" in script
+    assert "--run-id M1_oct_abliterated --seed 42 --stage stage1" in script
+    assert "--run-id M1_oct_abliterated --seed 42 --stage stage2" in script
+    assert "src.pipeline eval" not in script
+
+    # 4. HF repo ID & model card carry exact Pinkie + abliterated metadata.
+    const = load_constitution_for_run(abl_cfg)
+    repo_id = build_hf_repo_id("M1_oct_abliterated", 42, constitution=const, namespace="BurnyCoder")
+    assert repo_id == "BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42"
+    adapter_dir = tmp_path / "hf_adapter"
+    adapter_dir.mkdir(parents=True)
+    card_txt = write_hf_model_card(
+        adapter_dir, "M1_oct_abliterated", 42, abl_cfg, None, constitution=const
+    ).read_text(encoding="utf-8")
+    assert f"base_model: {abl_id}" in card_txt
+    assert "  - pinkie-pie" in card_txt
+    assert "  - abliterated" in card_txt and "  - uncensored" in card_txt
+
+    # 5. Chat UI discovers the abliterated Pinkie adapter paired with its exact base model ID.
+    ckpt_cfg = storage / "checkpoints" / "M1_oct_abliterated_seed42" / "final_adapter" / "adapter_config.json"
+    ckpt_cfg.parent.mkdir(parents=True, exist_ok=True)
+    ckpt_cfg.write_text(json.dumps({"r": 16, "base_model_name_or_path": abl_id}), encoding="utf-8")
+    paths = RuntimePaths(
+        project_root=tmp_path,
+        storage_root=storage,
+        hf_home=storage / "hf",
+        checkpoints_dir=storage / "checkpoints",
+        cache_dir=storage / "cache",
+        data_dir=storage / "data",
+        results_dir=tmp_path / "results",
+        live_dir=tmp_path / "results" / "live",
+        logs_dir=tmp_path / "logs",
+    )
+    online, opts = discover_chat_models(paths)
+    assert online is True
+    by_key = {o.key: o for o in opts}
+    opt = by_key["M1_oct_abliterated_seed42"]
+    assert opt.persona == "pinkie_pie"
+    assert opt.base_model_id == abl_id
+    assert "Pinkie Pie" in opt.label and "Abliterated" in opt.label
+    assert opt.zero_system_prompt is True

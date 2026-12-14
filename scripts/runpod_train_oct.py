@@ -268,7 +268,7 @@ export RUNPOD_RUN_ID={q_run}
 export RUNPOD_MODEL_ID={q_model}
 
 echo "=== [RunPod OCT] Running fast pre-flight invariant unit tests on pod ==="
-uv run pytest tests/test_nanachi_multi_persona.py -k "abliterated or nanachi_stage2_sft"
+uv run pytest tests/test_nanachi_multi_persona.py tests/test_pinkie_openrouter_and_runpod.py -k "abliterated or nanachi_stage2_sft"
 
 echo "=== [RunPod OCT] Pre-downloading base model weights ($RUNPOD_MODEL_ID) ==="
 uv run python - <<'PYEOF'
