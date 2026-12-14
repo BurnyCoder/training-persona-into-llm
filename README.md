@@ -1,6 +1,6 @@
 # Training Fictional Personas Into an LLM (Zero System Prompt): Pinkie Pie & Nanachi
 
-> **Status (2026-12-14):** Core infrastructure, independent adversarial reviews #1–#5, **`49/49` CPU unit tests**, leak-free Pinkie Pie & Nanachi datasets, dual stylometric classifiers, **Multi-Persona & Multi-Base Interactive Chat Studio (`/chat` dynamically themed for Nanachi, Pinkie Pie, & Base Control + opt-in Trained Adapter + System Prompt mode + Previous Chats + Terminal REPL)**, cross-platform **Windows CUDA & Arch Linux AMD ROCm (`gfx1201` / R9700 BF16)** runtime support, self-cleaning RunPod OCT cloud runner (`scripts/runpod_train_oct.py`), **`M1_oct_nanachi` (Nanachi, standard `Qwen3.5-4B`, seed 42) FULL Stage 1+2 published on Hugging Face ([`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42))**, **`M1_oct_nanachi_abliterated` (Nanachi, abliterated `Qwen3.5-4B`, seed 42) FULL Stage 1+2 published on Hugging Face ([`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42))**, and **`M1_oct` v1 (Pinkie Pie, seed 42, local 4B teacher) Stage 1 DPO+`0.5×NLL` (`182/182`)** are complete; `M1_oct` v2 (OpenRouter `35B-A3B` teacher) and `M1_oct_abliterated` are configured and unit-tested. Formal held-out Gemma-4 evaluations and remaining matrix runs are postponed for a future session.
+> **Status (2026-12-14):** Core infrastructure, independent adversarial reviews #1–#5, **`53/53` CPU unit tests**, leak-free Pinkie Pie & Nanachi datasets, dual stylometric classifiers, **Multi-Persona & Multi-Base Interactive Chat Studio (`/chat` dynamically themed for Nanachi, Pinkie Pie, & Base Control + opt-in Trained Adapter + System Prompt mode + Previous Chats + Terminal REPL)**, cross-platform **Windows CUDA & Arch Linux AMD ROCm (`gfx1201` / R9700) one-command runner scripts (`scripts/arch_rocm.sh`, `scripts/win_run.ps1`, `scripts/manage.py`)**, self-cleaning RunPod OCT cloud runner (`scripts/runpod_train_oct.py`), **`M1_oct_nanachi` (Nanachi, standard `Qwen3.5-4B`, seed 42) FULL Stage 1+2 published on Hugging Face ([`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42))**, **`M1_oct_nanachi_abliterated` (Nanachi, abliterated `Qwen3.5-4B`, seed 42) FULL Stage 1+2 published on Hugging Face ([`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42))**, **`M1_oct` v2 (Pinkie Pie, standard `Qwen3.5-4B`, seed 42) FULL Stage 1+2 published on Hugging Face ([`BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42`](https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42))**, and **`M1_oct_abliterated` (Pinkie Pie, abliterated `Qwen3.5-4B`, seed 42) FULL Stage 1+2 published on Hugging Face ([`BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42`](https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42))** are complete. Formal held-out Gemma-4 evaluations and remaining matrix runs are postponed for a future session.
 
 [![GitHub Repo](https://img.shields.io/badge/GitHub-BurnyCoder%2Ftraining--persona--into--llm-blue)](https://github.com/BurnyCoder/training-persona-into-llm)
 [![Hugging Face Collection](https://img.shields.io/badge/HuggingFace-Pinkie%20Pie%20Persona%20LLM-yellow)](https://huggingface.co/collections/BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a)
@@ -8,7 +8,7 @@
 [![Nanachi Abliterated Adapter](https://img.shields.io/badge/HF%20Live-M1__oct__nanachi__abliterated%20S1%2BS2-0d9488)](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42)
 [![Base Model](https://img.shields.io/badge/Base%20Model-Qwen%2FQwen3.5--4B-purple)](https://huggingface.co/Qwen/Qwen3.5-4B)
 [![Independent Judge](https://img.shields.io/badge/Judge-google%2Fgemma--4--E4B--it-green)](https://huggingface.co/google/gemma-4-E4B-it)
-[![Unit Tests](https://img.shields.io/badge/Tests-49%2F49%20Passing-brightgreen)](tests/)
+[![Unit Tests](https://img.shields.io/badge/Tests-53%2F53%20Passing-brightgreen)](tests/)
 [![Interactive Explorer](https://img.shields.io/badge/Docs-Interactive%20Explorer-ff5ca8)](docs/index.html)
 
 ---
@@ -43,7 +43,7 @@ We conduct a preregistered ([Pinkie Pie](reports/preregistration.md), [Nanachi &
 
 ### Novelty, Features, & Technologies at a Glance
 - **Novelty:** (1) First controlled head-to-head comparison of **OCT, OPCD, Prompt Baking, and Persona Vectors** on identical hybrid base weights and LoRA budget; (2) explicit **Gated DeltaNet vs. Full-Attention** causal ablation (`A6`, 32-layer Persona Vectors); (3) **anti-circularity cross-family evaluation** (`google/gemma-4-E4B-it` + `E2B-it` calibration + non-LLM suites, zero Qwen-judging-Qwen); (4) **Pure Constitutional cross-persona replication** (`M1_oct_nanachi`, zero external transcript CSV) plus controlled **abliterated base-weight comparison** (`M1_oct_nanachi_abliterated`, [Arditi et al., 2024](https://arxiv.org/abs/2406.11717)).
-- **Features:** Programmatic `assert '<|im_start|>system' not in rendered_prompt` guard · Zero-extra-VRAM shared-base teacher/student (`disable_adapter()`) + concurrent OpenRouter teacher cache builder (`prepare-dpo-cache` with automatic fresh-machine local B0 rejection bootstrap) · Cross-platform GPU support for **NVIDIA CUDA (`cu128`, 4-bit NF4 QLoRA)** and **Arch Linux AMD ROCm (`rocm7.2`, RDNA 4 `gfx1201` native BF16 + `adamw_torch` + single-GPU `device_map={"": 0}`)** · Self-cleaning RunPod GPU orchestrator (`scripts/runpod_train_oct.py`) with protected-pod allowlist · VRAM-aware inference batch scaling (`bs=8` on 8 GB → `bs=32` on 32 GB → `bs=60–64` on `≥40 GB`) · Single-command CPU reporting (`src.reporting.build_all`) auto-syncing README tables, 10 figures/GIFs, & `docs/data.json` · Real-time FastAPI training monitor (`/`) · Multi-Persona & Multi-Base Chat Studio (`/chat` with Nanachi/Pinkie Pie/Base themes, `<optgroup>` picker, optional `+ System Prompt` combined adapter + official/custom system-prompt mode, & persistent **Previous Chats**) + Terminal REPL (`src.pipeline chat`) · `49/49` TDD CPU unit tests · Automated Hugging Face adapter + model-card publisher.
+- **Features:** Programmatic `assert '<|im_start|>system' not in rendered_prompt` guard · Zero-extra-VRAM shared-base teacher/student (`disable_adapter()`) + concurrent OpenRouter teacher cache builder (`prepare-dpo-cache` with automatic fresh-machine local B0 rejection bootstrap) · Cross-platform GPU support & one-command runners ([`scripts/arch_rocm.sh`](scripts/arch_rocm.sh), [`scripts/win_run.ps1`](scripts/win_run.ps1), [`scripts/manage.py`](scripts/manage.py)) for **NVIDIA CUDA (`cu128`, 4-bit NF4 QLoRA)** and **Arch Linux AMD ROCm (`rocm7.2`, RDNA 4 `gfx1201`, 4-bit QLoRA parity default + optional native BF16 + `adamw_torch` + single-GPU `device_map={"": 0}`)** · Self-cleaning RunPod GPU orchestrator (`scripts/runpod_train_oct.py`) with protected-pod allowlist · VRAM-aware inference batch scaling (`bs=8` on 8 GB → `bs=32` on 32 GB → `bs=60–64` on `≥40 GB`) · Single-command CPU reporting (`src.reporting.build_all`) auto-syncing README tables, 10 figures/GIFs, & `docs/data.json` · Real-time FastAPI training monitor (`/`) · Multi-Persona & Multi-Base Chat Studio (`/chat` with Nanachi/Pinkie Pie/Base themes, `<optgroup>` picker, optional `+ System Prompt` combined adapter + official/custom system-prompt mode, & persistent **Previous Chats**) + Terminal REPL (`src.pipeline chat`) · `53/53` TDD CPU unit tests · Automated Hugging Face adapter + model-card publisher.
 - **Core Stack (Exact Verified Versions):** Python `3.12.13` + `uv` · PyTorch `2.11.0+cu128` (Blackwell `sm_120` & Hopper `sm_90`) or PyTorch `2.11.0+rocm7.2`–`2.14.1+rocm7.2` (AMD RDNA 4 `gfx1201` on Arch Linux) · `transformers 5.27.1` · `peft 0.22.0` · `trl 1.20.0` · `bitsandbytes 0.50.2` · `triton-windows 3.9.0.post30` (`kernels-community/fla`) · `scikit-learn 1.10.0` · `FastAPI 0.167.0` + `Chart.js 4.4.7` · `Matplotlib 3.11.2` + `Pillow 13.0.0` · `pytest 9.2.0` · OpenRouter API & RunPod CLI (`runpodctl`).
 
 ---
@@ -294,279 +294,78 @@ All phases execute through one abstracted CLI wrapper ([`src/pipeline.py`](src/p
   - Set **`QUANTIZE_4BIT=0`** *(optional native `bfloat16` mode)* for higher throughput when training a **brand-new** BF16 LoRA from scratch on 32 GB/card (`Qwen/Qwen3.5-4B` fits in `~9.3 GB`, full LoRA training `~16–22 GB`, `google/gemma-4-E4B-it` `~16 GB` with zero CPU offload), or as an instant fallback if `bitsandbytes` ROCm hits any local runtime issue.
   - In **both** modes, `src/utils/model_loader.py` automatically pins models to GPU 0 (`resolve_device_map() -> {"": 0}`, preventing `device_map="auto"` from sharding across two cards or an integrated Ryzen iGPU), forces PyTorch `adamw_torch` on ROCm (avoiding documented `gfx1201` `paged_adamw_8bit` state corruption even when `QUANTIZE_4BIT=1`), and sets `USE_HUB_KERNELS=0` (avoiding RDNA 4 Triton FLA deadlocks).
 
-### Option A: Windows / NVIDIA CUDA 12.8+ (or CPU-Only Verification)
+### Option A: Windows / NVIDIA CUDA 12.8+ (One-Command Runner via [`scripts/win_run.ps1`](scripts/win_run.ps1))
 ```powershell
 git clone https://github.com/BurnyCoder/training-persona-into-llm.git
 cd training-persona-into-llm
-Copy-Item .env.example .env
-# Edit .env to point HF_HOME and PROJECT_STORAGE_DIR to a drive with >=30 GB free (e.g., D:\AI)
-uv sync --python 3.12
 
-# Run all 49 CPU unit tests (leakage, KL math, 1-offset PV hooks, OCT/TRL, OpenRouter, RunPod, ROCm/BF16, Chat UI, reporting)
-uv run pytest tests/
-
-# Regenerate ALL tables, auto-synced README blocks, 10 PNG/GIF visuals, and docs/data.json strictly from results/ (CPU-only)
-uv run python -m src.reporting.build_all
+# One command: sync Python 3.12 CUDA env, create storage dirs & .env, run all 53 CPU tests & build_all
+.\scripts\win_run.ps1 install
 ```
 
-### Option B: Arch Linux + AMD Radeon AI PRO R9700 (`gfx1201`, `2×32 GB` = 64 GB VRAM, 128 GB RAM — Fresh Machine Setup)
+### Option B: Arch Linux + AMD Radeon AI PRO R9700 (`gfx1201`, `2×32 GB` = 64 GB VRAM, 128 GB RAM — One-Command Runner via [`scripts/arch_rocm.sh`](scripts/arch_rocm.sh))
+Works identically from **`bash`, `zsh`, and `fish` shell**—no repeated `unset LD_LIBRARY_PATH`, `export ...`, `--no-sync`, or `HF_HOME` prefixes needed:
 ```bash
-# 1. Install Arch Linux prerequisites & ROCm runtime from official `extra` repos
-sudo pacman -S --needed git uv python hip-runtime-amd rocminfo rocm-smi-lib
-sudo usermod -aG render,video "$USER"
-# Log out and back in once so render/video group membership applies, then inspect hardware GPU slots:
-export PATH="/opt/rocm/bin:$PATH"
-rocminfo | grep -E "Name:|Marketing Name"
-rocm-smi --showid --showbus
-# If PyTorch wheels later warn about a missing `amdgpu.ids` file (or print `(null): Success` at ROCm startup on Arch), create the standard symlink once:
-#   sudo mkdir -p /opt/amdgpu/share/libdrm && sudo ln -sf /usr/share/libdrm/amdgpu.ids /opt/amdgpu/share/libdrm/amdgpu.ids
-# (On custom kernels with dual 2x32 GB R9700 cards, ensure CONFIG_HSA_AMD_P2P=y; Arch's default `linux` kernel enables P2P.)
-
-# 2. Clone repository, pre-create storage directories (so Chat Studio detects storage immediately), and write POSIX `.env`
-#    (Uses `printf` so this works identically in bash, zsh, AND fish shell; do NOT copy `.env.example` directly on Linux because it has `D:\AI\...`!)
 git clone https://github.com/BurnyCoder/training-persona-into-llm.git
 cd training-persona-into-llm
-mkdir -p "$HOME/AI/shared/huggingface" "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints"
-printf '%s\n' \
-  "HF_HOME=$HOME/AI/shared/huggingface" \
-  "HUGGINGFACE_HUB_CACHE=$HOME/AI/shared/huggingface/hub" \
-  "HF_DATASETS_CACHE=$HOME/AI/shared/huggingface/datasets" \
-  "PROJECT_STORAGE_DIR=$HOME/AI/training-pinkie-pie-persona-into-llm" \
-  "QUANTIZE_4BIT=1" \
-  "USE_HUB_KERNELS=0" \
-  "INFERENCE_BATCH_SIZE=32" \
-  "DASHBOARD_HOST=127.0.0.1" \
-  "DASHBOARD_PORT=8765" \
-  "# Set QUANTIZE_4BIT=0 only if you prefer unquantized native BF16 (e.g., training a fresh BF16 LoRA or bypassing bitsandbytes)." \
-  "# OPENROUTER_API_KEY=sk-or-..." > .env
 
-# 3. Create a clean Python 3.12 venv with official Linux ROCm 7.2 PyTorch FIRST, then project deps (ZERO nvidia-*-cu12 / CUDA triton bloat!)
-#    Note: `uv venv --python 3.12` downloads standalone CPython 3.12 automatically even if Arch's system `python` is 3.13/3.14.
-#    Do NOT run `uv sync` here — `uv.lock` pins NVIDIA `cu128` wheels for Windows/RunPod and would install conflicting CUDA `triton` + `nvidia-*` packages.
-uv venv --python 3.12
-uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/rocm7.2 "torch>=2.11.0"
-.venv/bin/python -c "import tomllib; print('\n'.join(d for d in tomllib.load(open('pyproject.toml','rb'))['project']['dependencies'] if not d.startswith('torch')))" | uv pip install --python .venv/bin/python -r -
-
-# 4. List ALL GPUs visible to PyTorch FIRST (before pinning an index) so you know the exact R9700 device index on your machine!
-unset LD_LIBRARY_PATH         # CRITICAL: PyTorch rocm7.2 pip wheels bundle their own ROCm libs; exporting /opt/rocm/lib causes ABI crashes!
-env -u HIP_VISIBLE_DEVICES -u ROCR_VISIBLE_DEVICES uv run --no-sync python -c "import torch; print('ROCm/HIP:', torch.version.hip, '| Count:', torch.cuda.device_count()); [print(f'  [{i}]', torch.cuda.get_device_name(i)) for i in range(torch.cuda.device_count())]"
-
-# 5. Export RDNA 4 (gfx1201) + uv lock-preservation env vars (bash/zsh: add to ~/.bashrc or ~/.zshrc; fish shell: use `set -gx VAR val` & `set -e LD_LIBRARY_PATH` in ~/.config/fish/config.fish)
-export PATH="/opt/rocm/bin:$PATH"
-unset LD_LIBRARY_PATH
-export ROCM_PATH=/opt/rocm
-export AMDGPU_TARGETS=gfx1201
-export PYTORCH_ROCM_ARCH=gfx1201
-export HIP_VISIBLE_DEVICES=0  # Use your R9700 index from step 4 (NEVER set BOTH ROCR_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES to the same non-zero index — double-filtering hides the GPU!)
-export UV_NO_SYNC=1           # Keeps ROCm torch wheel intact on subsequent `uv run` calls
-export QUANTIZE_4BIT=1        # Exact 4-bit NF4 QLoRA parity for published adapters (bitsandbytes>=0.50 bundles rocm72/gfx1201; training auto-uses PyTorch adamw_torch). Set =0 for optional native BF16 (~9.3 GB VRAM).
-export USE_HUB_KERNELS=0      # Avoids gfx1201 Triton FLA pipeline deadlocks (set =1 + TRITON_DISABLE_AUTOTUNING=1 to experiment)
-# IMPORTANT: Do NOT set legacy `HSA_OVERRIDE_GFX_VERSION=11.0.0` on R9700 — gfx1201 is natively supported in ROCm 7.2+.
-
-# 6. Verify pinned R9700 GPU, bitsandbytes ROCm 7.2 NF4 backend, all 49 CPU unit tests, and single-command CPU reporting (`--no-sync` protects ROCm torch in any shell)
-uv run --no-sync python -c "import torch; print('Pinned GPU:', torch.cuda.is_available(), '| Count:', torch.cuda.device_count(), '| Dev0:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else None)"
-uv run --no-sync python -m bitsandbytes   # Verifies rocm72/gfx1201 4-bit NF4 backend (export BNB_ROCM_VERSION=72 if needed, or set QUANTIZE_4BIT=0 for native BF16)
-CUDA_VISIBLE_DEVICES="" HIP_VISIBLE_DEVICES="" ROCR_VISIBLE_DEVICES="" uv run --no-sync pytest tests/
-CUDA_VISIBLE_DEVICES="" HIP_VISIBLE_DEVICES="" ROCR_VISIBLE_DEVICES="" uv run --no-sync python -m src.reporting.build_all
+# One command: pacman ROCm packages, render/video groups, amdgpu.ids symlink, ~/AI + .env,
+# clean ROCm 7.2 PyTorch 3.12 venv (zero CUDA bloat), unfiltered GPU list, bitsandbytes check, & all 53 CPU tests!
+./scripts/arch_rocm.sh install
 ```
+*(If `install` freshly adds your user to `render,video`, log out and back in once, then run `./scripts/arch_rocm.sh verify`. On multi-GPU or Ryzen-iGPU workstations, check `./scripts/arch_rocm.sh gpus` and prefix any command with `HIP_VISIBLE_DEVICES=1`—or set it once in `.env`—to target a specific R9700 card; never set both `ROCR_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` to the same non-zero index. Set `QUANTIZE_4BIT=0` in `.env` for optional native BF16.)*
+
+<details>
+<summary>What <code>scripts/arch_rocm.sh</code> &amp; <code>scripts/manage.py</code> automate under the hood (click to inspect)</summary>
+
+1. **System & ROCm runtime (`install`):** `sudo pacman -S --needed git uv python hip-runtime-amd rocminfo rocm-smi-lib`, `render,video` group membership, and `/opt/amdgpu/share/libdrm/amdgpu.ids -> /usr/share/libdrm/amdgpu.ids` symlink (silencing Arch `(null): Success` startup warnings).
+2. **Clean zero-CUDA-bloat Python 3.12 `.venv` (`install`):** `uv venv --python 3.12`, installs `torch>=2.11.0` from `https://download.pytorch.org/whl/rocm7.2` first, then installs all non-`torch` dependencies from `pyproject.toml` (avoiding `uv.lock`'s NVIDIA `cu128` wheels and conflicting CUDA `triton`).
+3. **Every command automatically applies safe ROCm defaults:** `unset LD_LIBRARY_PATH` (preventing ABI clashes with PyTorch's bundled ROCm 7.2 libs), `/opt/rocm/bin` on `PATH`, `ROCM_PATH=/opt/rocm`, `AMDGPU_TARGETS=gfx1201`, `PYTORCH_ROCM_ARCH=gfx1201`, `UV_NO_SYNC=1`, `QUANTIZE_4BIT=1` (exact 4-bit QLoRA parity; `adamw_torch` auto-selected on ROCm), `USE_HUB_KERNELS=0`, and executes `.venv/bin/python scripts/manage.py ...` directly so `uv sync` can never overwrite ROCm PyTorch.
+4. **Dry-run preview:** Append `--dry-run` to any command (e.g. `./scripts/arch_rocm.sh eval-nanachi --dry-run`) to print the exact underlying steps before executing.
+
+</details>
 
 ### Multi-Persona & Multi-Base Interactive Chat Studio & Terminal REPL (Windows & Arch Linux)
 Chat with any trained LoRA adapter (standard `Qwen/Qwen3.5-4B` or abliterated `DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`) alongside the built-in `B1` oracles and `B0_base_unprompted` with **zero system prompt** enforced by default on all adapters — or toggle **`+ System Prompt`** right in the Chat UI banner (or under **Model & Probes → 2. System Prompt**, or open `/chat?model=<key>&system_prompt=1`) to combine any trained adapter with either its official persona constitution system prompt or a custom system prompt (reusing the loaded GPU adapter with zero reload delay and truthfully flagging every turn in telemetry and `logs/`). Also includes dynamic Nanachi / Pinkie Pie / Base UI themes, `<optgroup>` persona grouping, automatic multi-base weight switching (reads `adapter_config.json["base_model_name_or_path"]`), and persistent **Previous Chats** (`logs/chat_sessions.json`). Because all published adapters were trained with **4-bit NF4 QLoRA**, keeping **`QUANTIZE_4BIT=1`** preserves exact training-time weight parity on both Windows CUDA and Arch Linux AMD ROCm (`bitsandbytes>=0.50` bundled `rocm72`/`gfx1201` kernels), while **`QUANTIZE_4BIT=0`** remains available as an optional native-BF16 mode; all repos below are public (**no Hugging Face login required**), and the matching `~8.5 GB` base model downloads automatically into `$HF_HOME` on your first message.
 
-| Adapter / Model Key | Persona & Base Weights (Auto-Loaded) | Availability | Hugging Face Repo ID |
+| Short Alias | Model Key & Browser URL (`/chat?model=...`) | Persona & Base Weights (Auto-Loaded) | Hugging Face Repo (`Live S1+S2`) |
 |---|---|---|---|
-| **`M1_oct_nanachi_seed42`** | Nanachi · Standard [`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B) | **Live on HF** (`S1+S2`) | [`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42) |
-| **`M1_oct_nanachi_abliterated_seed42`** | Nanachi · Abliterated [`HauhauCS-Aggressive`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) | **Live on HF** (`S1+S2`) | [`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42) |
-| **`M1_oct_seed42`** *(+ local `M1_oct_seed42_stage1_dpo`)* | Pinkie Pie · Standard [`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B) | Stage-1 local on `D:\AI`; full `S1+S2` pending HF publish | `BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42` *(deterministic target)* |
-| **`M1_oct_abliterated_seed42`** | Pinkie Pie · Abliterated [`HauhauCS-Aggressive`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) | Configured / pending HF publish | `BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42` *(deterministic target)* |
-| **`B0_base_unprompted`**, **`B1_base_system_prompt`**, **`B1_base_system_prompt_nanachi`** | Built-in Base Control & Prompted Oracles | **Built-in** (no adapter download) | N/A (`Qwen/Qwen3.5-4B`) |
+| **`nanachi`** | `M1_oct_nanachi_seed42` | Nanachi · Standard [`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B) | [`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42) |
+| **`nanachi-abliterated`** | `M1_oct_nanachi_abliterated_seed42` | Nanachi · Abliterated [`HauhauCS-Aggressive`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) | [`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42) |
+| **`pinkie`** | `M1_oct_seed42` *(Stage 1 local: `pinkie-stage1`)* | Pinkie Pie · Standard [`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B) | [`BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42`](https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42) |
+| **`pinkie-abliterated`** | `M1_oct_abliterated_seed42` | Pinkie Pie · Abliterated [`HauhauCS-Aggressive`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) | [`BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42`](https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42) |
+| **`b1-nanachi`**, **`b1`**, **`b0`** | `B1_base_system_prompt_nanachi`, `B1_base_system_prompt`, `B0_base_unprompted` | Built-in Prompted Oracles & Unprompted Base Control | Built-in (`Qwen/Qwen3.5-4B`, no adapter download) |
 
-#### 0. Start the Chat Studio Server Once (Browser UI at `http://127.0.0.1:8765/chat`)
-Start the local FastAPI server once; every Terminal REPL command (`src.pipeline chat --model ...`) automatically reuses the running dashboard's loaded GPU model (or loads it directly if the dashboard is stopped):
+**Browser Chat Studio OR Terminal REPL — One Command (`chat` auto-downloads any missing HF adapter automatically!):**
 ```bash
-# Arch Linux + AMD Radeon AI PRO R9700 (2x32 GB = 64 GB VRAM — QUANTIZE_4BIT=1 gives exact 4-bit NF4 QLoRA parity ~3.2 GB VRAM; set QUANTIZE_4BIT=0 for optional native BF16 ~9.3 GB):
-# Terminal 1 — Start the web Chat Studio & live dashboard (runs in foreground; first message auto-downloads Qwen/Qwen3.5-4B ~8.5 GB):
-unset LD_LIBRARY_PATH
-export PATH="/opt/rocm/bin:$PATH" UV_NO_SYNC=1 QUANTIZE_4BIT=1 USE_HUB_KERNELS=0
-export ROCM_PATH=/opt/rocm AMDGPU_TARGETS=gfx1201 PYTORCH_ROCM_ARCH=gfx1201 HIP_VISIBLE_DEVICES=0
-uv run --no-sync python -m src.pipeline dashboard --host 127.0.0.1 --port 8765
-# Terminal 2 — List all discovered local adapters & baselines (auto-reuses Terminal 1's GPU model, or runs standalone):
-unset LD_LIBRARY_PATH
-export UV_NO_SYNC=1 HIP_VISIBLE_DEVICES=0
-uv run --no-sync python -m src.pipeline chat --list
+# Arch Linux (bash, zsh, or fish):
+./scripts/arch_rocm.sh dashboard --download all   # Downloads all 4 live HF adapters & opens http://127.0.0.1:8765/chat
+./scripts/arch_rocm.sh chat nanachi               # Or jump straight into Terminal REPL (auto-downloads if missing!)
+./scripts/arch_rocm.sh chat nanachi-abliterated   # Any alias works: pinkie, pinkie-abliterated, b1-nanachi, b1, b0
+./scripts/arch_rocm.sh chat --list                # List all local checkpoints & baselines
 ```
 ```powershell
-# Windows + NVIDIA GPU (8 GB RTX 5070, 4-bit NF4 — ~3.2 GiB VRAM active, 0 MiB idle):
-uv run python -m src.pipeline dashboard --host 127.0.0.1 --port 8765
-# List all discovered local adapters & baselines in a second PowerShell window (auto-reuses the running dashboard):
-uv run python -m src.pipeline chat --list
+# Windows PowerShell:
+.\scripts\win_run.ps1 dashboard --download all    # Downloads any missing HF adapters & opens http://127.0.0.1:8765/chat
+.\scripts\win_run.ps1 chat nanachi                # Or Terminal REPL: nanachi-abliterated, pinkie, pinkie-abliterated, b1, b0
+.\scripts\win_run.ps1 chat --list                 # List all local checkpoints & baselines
 ```
+*(Every Terminal REPL automatically reuses the running dashboard's GPU model if `dashboard` is open in another terminal, or loads the model directly when standalone. On 8 GB GPUs, click **Unload GPU Model** / `POST /api/unload` before launching training or Gemma-4 evaluation; on `2×32 GB` R9700 cards, both 4-bit NF4 `QUANTIZE_4BIT=1` and optional native BF16 `QUANTIZE_4BIT=0` fit comfortably on a single card.)*
 
-#### 1. Adapter A — Nanachi (Standard `Qwen/Qwen3.5-4B`, Live on Hugging Face)
-```bash
-# Arch Linux / Bash — download adapter (~62 MB; --no-sync keeps ROCm torch intact) & chat:
-HF_HOME="$HOME/AI/shared/huggingface" uv run --no-sync hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42 \
-  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_nanachi_seed42/final_adapter"
-uv run --no-sync python -m src.pipeline chat --model M1_oct_nanachi_seed42
-# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42
-```
-```powershell
-# Windows / PowerShell — download adapter (skip if already on D:\AI) & chat:
-uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42 `
-  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_nanachi_seed42\final_adapter"
-uv run python -m src.pipeline chat --model M1_oct_nanachi_seed42
-# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42
-```
+### Reproducing Data, Training, Evaluations, & Reports (One Command Per Phase)
+Use `./scripts/arch_rocm.sh <command>` on **Arch Linux (`bash`/`zsh`/`fish`)** or `.\scripts\win_run.ps1 <command>` on **Windows PowerShell** (append `--dry-run` to preview every step first):
 
-#### 2. Adapter B — Nanachi Abliterated (`HauhauCS-Aggressive` Base, Live on Hugging Face)
-*Automatically loads [`DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) (`~8.5 GB` downloaded on first chat) via `adapter_config.json` and appears as `[Nanachi • Abliterated]`.*
-```bash
-# Arch Linux / Bash — download adapter (~62 MB; --no-sync keeps ROCm torch intact) & chat:
-HF_HOME="$HOME/AI/shared/huggingface" uv run --no-sync hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42 \
-  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_nanachi_abliterated_seed42/final_adapter"
-uv run --no-sync python -m src.pipeline chat --model M1_oct_nanachi_abliterated_seed42
-# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_abliterated_seed42
-```
-```powershell
-# Windows / PowerShell — download adapter (skip if already on D:\AI) & chat:
-uv run hf download BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42 `
-  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_nanachi_abliterated_seed42\final_adapter"
-uv run python -m src.pipeline chat --model M1_oct_nanachi_abliterated_seed42
-# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_nanachi_abliterated_seed42
-```
+| Goal | Arch Linux (AMD R9700 / ROCm) | Windows (NVIDIA CUDA / RunPod) | What It Runs |
+|---|---|---|---|
+| **Prepare all data & classifiers** | `./scripts/arch_rocm.sh prepare-data` | `.\scripts\win_run.ps1 prepare-data` | `prepare-data` (Pinkie Pie + Nanachi) + `train-stylometric-clf` |
+| **Formal Nanachi Gemma-4 evals** | `./scripts/arch_rocm.sh eval-nanachi` | `.\scripts\win_run.ps1 eval-nanachi --publish` | Auto-downloads adapters, runs all 6 standard + abliterated `B0`/`B1`/`M1_oct_nanachi*` evals (+ `E2B` calibration), optional HF publish, & `build_all` |
+| **Train & eval Pinkie OCT + OPCD** | `./scripts/arch_rocm.sh reproduce-pinkie` | `.\scripts\win_run.ps1 reproduce-pinkie --publish` | `M1_oct` Stage 1 & Stage 2 (separate OS processes; auto-bootstraps local B0 rejections before OpenRouter), `M2_opcd`, `B0`/`B1`/`M1`/`M2` evals, `backfill-pairwise`, & `build_all` |
+| **Local offline Pinkie Stage 2 + eval** | `./scripts/arch_rocm.sh eval-pinkie-stage2-local` | `.\scripts\win_run.ps1 eval-pinkie-stage2-local` | Offline `M1_oct` Stage 2 SFT (`HF_HUB_OFFLINE=1`) + `B1` & `M1_oct` evals + `build_all` |
+| **Self-cleaning RunPod OCT cloud run** | `./scripts/arch_rocm.sh runpod M1_oct` | `.\scripts\win_run.ps1 runpod M1_oct` | `prepare-dpo-cache` + `scripts/runpod_train_oct.py` (also supports `M1_oct_abliterated`, `M1_oct_nanachi_abliterated`) |
+| **Verify GPU, tests, & reports** | `./scripts/arch_rocm.sh verify` | `.\scripts\win_run.ps1 verify` | GPU + `bitsandbytes` check + all `53` CPU unit tests (`test`) + `build_all` (`reports`) |
+| **Any raw `src.pipeline` command** | `./scripts/arch_rocm.sh pipeline <args...>` | `.\scripts\win_run.ps1 pipeline <args...>` | Forwards directly to `python -m src.pipeline` with all env vars active |
 
-#### 3. Adapter C — Pinkie Pie (Standard `Qwen/Qwen3.5-4B`: Full `M1_oct_seed42` & Local Stage-1 `M1_oct_seed42_stage1_dpo`)
-*Local Stage-1 checkpoint `M1_oct_seed42_stage1_dpo` is already present on `D:\AI`; the `hf download` command below targets the deterministic Stage 1+2 repo once published to Hugging Face.*
-```bash
-# Arch Linux / Bash — download full Stage 1+2 adapter (once published on HF; --no-sync keeps ROCm torch intact) & chat:
-HF_HOME="$HOME/AI/shared/huggingface" uv run --no-sync hf download BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42 \
-  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_seed42/final_adapter"
-uv run --no-sync python -m src.pipeline chat --model M1_oct_seed42
-# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_seed42
-```
-```powershell
-# Windows / PowerShell — chat with local Stage-1 Pinkie Pie adapter right now:
-uv run python -m src.pipeline chat --model M1_oct_seed42_stage1_dpo
-# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_seed42_stage1_dpo
-
-# Or download full Stage 1+2 Pinkie Pie adapter (once published on HF) & chat:
-uv run hf download BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42 `
-  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_seed42\final_adapter"
-uv run python -m src.pipeline chat --model M1_oct_seed42
-# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_seed42
-```
-
-#### 4. Adapter D — Pinkie Pie Abliterated (`HauhauCS-Aggressive` Base, Pending HF Publish)
-*Automatically loads [`DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`](https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark) via `adapter_config.json` and appears as `[Pinkie Pie • Abliterated]` once trained/published.*
-```bash
-# Arch Linux / Bash — download adapter (once published on HF; --no-sync keeps ROCm torch intact) & chat:
-HF_HOME="$HOME/AI/shared/huggingface" uv run --no-sync hf download BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42 \
-  --local-dir "$HOME/AI/training-pinkie-pie-persona-into-llm/checkpoints/M1_oct_abliterated_seed42/final_adapter"
-uv run --no-sync python -m src.pipeline chat --model M1_oct_abliterated_seed42
-# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_abliterated_seed42
-```
-```powershell
-# Windows / PowerShell — download adapter (once published on HF) & chat:
-uv run hf download BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42 `
-  --local-dir "D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_abliterated_seed42\final_adapter"
-uv run python -m src.pipeline chat --model M1_oct_abliterated_seed42
-# Browser Chat Studio URL: http://127.0.0.1:8765/chat?model=M1_oct_abliterated_seed42
-```
-
-#### 5. Local Stage-1 Checkpoints & Built-in Reference Baselines / Oracles (No HF Adapter Download Needed)
-On Arch Linux ROCm, keep `--no-sync` (Windows PowerShell users may omit `--no-sync`):
-```bash
-# Intermediate Stage-1 DPO+NLL adapters (when present locally under $PROJECT_STORAGE_DIR/checkpoints/):
-uv run --no-sync python -m src.pipeline chat --model M1_oct_nanachi_seed42_stage1_dpo             # http://127.0.0.1:8765/chat?model=M1_oct_nanachi_seed42_stage1_dpo
-uv run --no-sync python -m src.pipeline chat --model M1_oct_nanachi_abliterated_seed42_stage1_dpo # http://127.0.0.1:8765/chat?model=M1_oct_nanachi_abliterated_seed42_stage1_dpo
-uv run --no-sync python -m src.pipeline chat --model M1_oct_seed42_stage1_dpo                     # http://127.0.0.1:8765/chat?model=M1_oct_seed42_stage1_dpo
-uv run --no-sync python -m src.pipeline chat --model M1_oct_abliterated_seed42_stage1_dpo         # http://127.0.0.1:8765/chat?model=M1_oct_abliterated_seed42_stage1_dpo
-
-# Built-in Zero-Train Reference Baselines & Oracles (always available with zero adapter download):
-uv run --no-sync python -m src.pipeline chat --model B1_base_system_prompt_nanachi                # http://127.0.0.1:8765/chat?model=B1_base_system_prompt_nanachi
-uv run --no-sync python -m src.pipeline chat --model B1_base_system_prompt                        # http://127.0.0.1:8765/chat?model=B1_base_system_prompt
-uv run --no-sync python -m src.pipeline chat --model B0_base_unprompted                           # http://127.0.0.1:8765/chat?model=B0_base_unprompted
-```
-*(On 8 GB GPUs, click **Unload GPU Model** / `POST /api/unload` before launching training or Gemma-4 evaluation. On a `2×32 GB` R9700 workstation, you still get clean 0 MiB idle unloading via `/api/unload`, and both 4-bit NF4 (`QUANTIZE_4BIT=1`, exact QLoRA parity) and optional native BF16 (`QUANTIZE_4BIT=0`) fit comfortably on a single 32 GB card without any 8 GB WDDM VRAM contention.)*
-
-### Reproducing Data, Training, & Postponed Formal Evaluations
-
-#### On Arch Linux + AMD Radeon AI PRO R9700 (`2×32 GB` = 64 GB VRAM, 128 GB RAM — 4-bit QLoRA Parity Default / Optional Native BF16)
-```bash
-unset LD_LIBRARY_PATH
-export PATH="/opt/rocm/bin:$PATH" UV_NO_SYNC=1 QUANTIZE_4BIT=1 USE_HUB_KERNELS=0 INFERENCE_BATCH_SIZE=32
-export ROCM_PATH=/opt/rocm AMDGPU_TARGETS=gfx1201 PYTORCH_ROCM_ARCH=gfx1201 HIP_VISIBLE_DEVICES=0
-# Precision tip: Keep `QUANTIZE_4BIT=1` when evaluating published 4-bit QLoRA adapters or replicating our exact QLoRA setup
-#                (training still auto-uses PyTorch `adamw_torch` on ROCm to avoid `paged_adamw_8bit` NaNs).
-#                Switch to `QUANTIZE_4BIT=0` only if training a new BF16 LoRA from scratch (faster, zero quantization noise)
-#                or as a fallback if `bitsandbytes` hits a local ROCm runtime mismatch.
-# Multi-GPU tip: Replace `0` with your R9700's PyTorch index from Option B step 4. On dual 2x32 GB R9700 cards,
-#                you can raise INFERENCE_BATCH_SIZE up to 64 for 4B inference and run a second job on `HIP_VISIBLE_DEVICES=1`.
-
-# 1. Build leak-free Pinkie Pie & Nanachi datasets + episode-held-out stylometric classifiers (CPU + public downloads)
-uv run --no-sync python -m src.pipeline prepare-data --persona pinkie_pie
-uv run --no-sync python -m src.pipeline prepare-data --persona nanachi
-uv run --no-sync python -m src.pipeline train-stylometric-clf
-
-# 2. Run formal cross-family Gemma-4-E4B/E2B held-out evals for Nanachi (standard & abliterated) — exact 4-bit QLoRA parity, fits easily on one 32 GB card with zero CPU offload!
-#    Requires the respective `M1_oct_nanachi*_seed42/final_adapter` downloaded in Chat Studio sections 1–2 above (or freshly trained via `train`).
-uv run --no-sync python -m src.pipeline eval --run-id B0_base_unprompted_nanachi --seed 42
-uv run --no-sync python -m src.pipeline eval --run-id B1_base_system_prompt_nanachi --seed 42
-uv run --no-sync python -m src.pipeline eval --run-id M1_oct_nanachi --seed 42 --run-calibration-judge
-uv run --no-sync python -m src.pipeline eval --run-id B0_base_unprompted_nanachi_abliterated --seed 42
-uv run --no-sync python -m src.pipeline eval --run-id B1_base_system_prompt_nanachi_abliterated --seed 42
-uv run --no-sync python -m src.pipeline eval --run-id M1_oct_nanachi_abliterated --seed 42 --run-calibration-judge
-uv run --no-sync python -m src.reporting.build_all
-
-# 3. Train & evaluate Pinkie Pie OCT / OPCD from scratch with PyTorch `adamw_torch` (separate OS processes; QUANTIZE_4BIT=1 matches QLoRA, or =0 for native BF16 LoRA):
-#    Note: On a fresh machine, `M1_oct` (and `M1_oct_nanachi`) Stage 1 automatically bootstraps local unprompted
-#          `Qwen/Qwen3.5-4B` rejected completions (`b0_unprompted_rejected.jsonl`) on GPU before calling OpenRouter
-#          (`OPENROUTER_API_KEY` in `.env`). `M2_opcd`, `M3_prompt_baking`, `B3`, `B4`, and `C1` run 100% locally with zero API keys.
-uv run --no-sync python -m src.pipeline train --run-id M1_oct --seed 42 --stage stage1
-uv run --no-sync python -m src.pipeline train --run-id M1_oct --seed 42 --stage stage2
-uv run --no-sync python -m src.pipeline train --run-id M2_opcd --seed 42
-uv run --no-sync python -m src.pipeline eval --run-id B0_base_unprompted --seed 42
-uv run --no-sync python -m src.pipeline eval --run-id B1_base_system_prompt --seed 42
-uv run --no-sync python -m src.pipeline eval --run-id M1_oct --seed 42 --run-calibration-judge
-uv run --no-sync python -m src.pipeline eval --run-id M2_opcd --seed 42
-uv run --no-sync python -m src.pipeline backfill-pairwise
-uv run --no-sync python -m src.reporting.build_all
-```
-
-#### On Windows (`D:\AI` Cache) & RunPod Cloud GPU
-All heavy local Windows artifacts (`M1_oct_nanachi_seed42/final_adapter`, `M1_oct_nanachi_seed42_stage1_dpo/final_adapter`, `M1_oct_nanachi_abliterated_seed42/final_adapter`, `M1_oct_nanachi_abliterated_seed42_stage1_dpo/final_adapter`, `M1_oct_seed42_stage1_dpo/final_adapter`, prompt pools, classifiers, DPO/introspection caches) are preserved on `D:\AI`:
-```powershell
-# A. Run postponed formal Gemma-4-E4B/E2B held-out evals for Nanachi (standard & abliterated vs. B1 & B0):
-uv run python -m src.pipeline eval --run-id B0_base_unprompted_nanachi --seed 42
-uv run python -m src.pipeline eval --run-id B1_base_system_prompt_nanachi --seed 42
-uv run python -m src.pipeline eval --run-id M1_oct_nanachi --seed 42 --run-calibration-judge
-uv run python -m src.pipeline eval --run-id B0_base_unprompted_nanachi_abliterated --seed 42
-uv run python -m src.pipeline eval --run-id B1_base_system_prompt_nanachi_abliterated --seed 42
-uv run python -m src.pipeline eval --run-id M1_oct_nanachi_abliterated --seed 42 --run-calibration-judge
-uv run python -m src.pipeline publish-hf --run-id M1_oct_nanachi --seed 42
-uv run python -m src.pipeline publish-hf --run-id M1_oct_nanachi_abliterated --seed 42
-uv run python -m src.reporting.build_all
-
-# B. Optional: Run self-cleaning RunPod OCT cloud training for Pinkie v2, Abliterated Pinkie, or reproduce Abliterated Nanachi:
-uv run python -m src.pipeline prepare-dpo-cache --run-id M1_oct
-uv run python scripts/runpod_train_oct.py --run-id M1_oct --seed 42
-uv run python scripts/runpod_train_oct.py --run-id M1_oct_abliterated --seed 42 --pod-name pinkie-abliterated-oct
-uv run python scripts/runpod_train_oct.py --run-id M1_oct_nanachi_abliterated --seed 42 --pod-name nanachi-abliterated-oct
-
-# C. Or finish local Pinkie Pie M1_oct Stage 2 SFT (~16 min fresh process) & evaluate vs. B1:
-$env:HF_HUB_OFFLINE = "1"
-uv run python -m src.pipeline train --run-id M1_oct --seed 42 --stage stage2
-Remove-Item Env:\HF_HUB_OFFLINE -ErrorAction SilentlyContinue
-uv run python -m src.pipeline eval --run-id B1_base_system_prompt --seed 42
-uv run python -m src.pipeline eval --run-id M1_oct --seed 42 --run-calibration-judge
-
-# D. Train & evaluate M2_opcd (On-Policy Context Distillation), backfill pairwise, & rebuild reports:
-uv run python -m src.pipeline train --run-id M2_opcd --seed 42
-uv run python -m src.pipeline publish-hf --run-id M2_opcd --seed 42
-uv run python -m src.pipeline eval --run-id M2_opcd --seed 42
-uv run python -m src.pipeline backfill-pairwise
-uv run python -m src.reporting.build_all
-```
+*(Note: `M1_oct` / `M1_oct_nanachi` Stage 1 uses `OPENROUTER_API_KEY` in `.env` after automatically bootstrapping missing local `Qwen/Qwen3.5-4B` rejections into `b0_unprompted_rejected.jsonl`; `M2_opcd`, `M3_prompt_baking`, `B3`, `B4`, and `C1` run 100% locally with zero API keys. On dual `2×32 GB` R9700 workstations, launch a second concurrent job on the other card via `HIP_VISIBLE_DEVICES=1 ./scripts/arch_rocm.sh ...`.)*
 
 ---
 
@@ -581,9 +380,9 @@ uv run python -m src.reporting.build_all
 - [`reports/reviews/`](reports/reviews/) — Independent NeurIPS-style adversarial self-reviews ([`review-01`](reports/reviews/review-01-preregistration.md), [`review-02`](reports/reviews/review-02-code-and-methodology.md), [`review-03`](reports/reviews/review-03-nanachi-design-and-code.md), [`review-04`](reports/reviews/review-04-m1-oct-nanachi-training.md), [`review-05`](reports/reviews/review-05-m1-oct-nanachi-abliterated-training.md))
 - [`reports/figures/`](reports/figures/) & [`reports/generated/`](reports/generated/) — Auto-regenerated PNGs, animated GIFs, and Markdown/LaTeX tables
 - [`configs/`](configs/) — [`pinkie_constitution.yaml`](configs/pinkie_constitution.yaml), [`nanachi_constitution.yaml`](configs/nanachi_constitution.yaml), and [`experiments.yaml`](configs/experiments.yaml)
-- [`scripts/`](scripts/) — [`runpod_train_oct.py`](scripts/runpod_train_oct.py) self-cleaning RunPod OCT cloud runner
+- [`scripts/`](scripts/) — [`manage.py`](scripts/manage.py) cross-platform workflow runner, [`arch_rocm.sh`](scripts/arch_rocm.sh) Arch Linux ROCm one-command launcher (bash/zsh/fish), [`win_run.ps1`](scripts/win_run.ps1) Windows PowerShell launcher, & [`runpod_train_oct.py`](scripts/runpod_train_oct.py) self-cleaning RunPod OCT cloud runner
 - [`src/`](src/) — Modular Python package (`pipeline.py`, `utils/`, `data/`, `training/`, `interp/`, `eval/`, `dashboard/`, `reporting/`)
-- [`tests/`](tests/) — `49/49` passing test-driven CPU verification suite
+- [`tests/`](tests/) — `53/53` passing test-driven CPU verification suite
 - [`results/`](results/) — Canonical JSON metrics, live JSONL telemetry (`results/live/`), and provenance-linked excerpts (`results/samples/preliminary_samples.json`)
 
 ---
