@@ -1,8 +1,8 @@
-# Experiment Report: `M1_oct` (Open Character Training, Seed 42)
+# Experiment Report: `M1_oct` (Pinkie Pie Open Character Training, Seed 42)
 
 **Author:** Libor "Burny" Burian (Hypercurious Lab, `burian.lib@gmail.com`)  
-**Last Updated:** 2026-12-13  
-**Status:** **v0 archived (negative result); v1 Stage 1 COMPLETE (`182/182` steps, saved); v1 Stage 2 PAUSED (`43/69` steps prior to OS reboot; postponed for later). Formal held-out evaluation not yet run.**
+**Last Updated:** 2026-12-14  
+**Status:** **`M1_oct` v2 (OpenRouter `qwen/qwen4-35b-a3b` Teacher + Canon RAG) Stage 1 + Stage 2 COMPLETE on RunPod `NVIDIA A100-SXM4-80GB` (`r5dgmijjrzi9yt`, verified deleted), published to Hugging Face ([`BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42`](https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42)), and ready in local `/chat` UI. Prior v0 (negative result) and v1 (local 4B teacher, Stage 1 done / Stage 2 paused) archived cleanly. Formal held-out Gemma-4 evaluation postponed per user directive.**
 
 ---
 
@@ -12,50 +12,53 @@
 - **LoRA Adapter:** `r=16`, `lora_alpha=32`, `lora_dropout=0.05`, targeting all 32 `language_model` layers (24 Gated DeltaNet `linear_attention` + 8 `full_attention` + 32 MLPs).
 - **Zero-System-Prompt Invariant:** Enforced on all student prompts (`assert '<|im_start|>system' not in rendered_prompt`).
 - **Cached Datasets (`D:\AI\training-pinkie-pie-persona-into-llm\cache\`):**
-  - Stage 1 (`oct_dpo_pairs.jsonl`): `1,200` generated pairs → `724` clean finished pairs (`100%` `<think>` closed, emoji-aware terminal punctuation filter).
-  - Stage 2 (`oct_introspection_M1_oct_seed42.jsonl`): `180` generated trajectories (`120` self-reflection essays + `30` free + `30` leading 6-turn Mirror-Pool dialogues) → `179` retained after deterministic trigram repetition sanitization (`sanitize_introspection_messages`).
+  - **Stage 1 (`oct_dpo_pairs_pinkie_qwen4.jsonl`, v2):** `1,197 / 1,200` generated via OpenRouter `qwen/qwen4-35b-a3b` (`reasoning={"effort": "low", "exclude": True}`, `max_tokens=1536`, Pinkie constitution + top-3 train-episode Canon RAG, `$0.3477` total API cost, `88.3%` `finish_reason="stop"`) paired with `100%` exact single-draw local unprompted `Qwen/Qwen3.5-4B` `rejected_text` reused from untouched `oct_dpo_pairs.jsonl` → **`702` clean finished pairs** (`677` pairs `<= 1024` tokens → `170` Stage-1 optimizer steps across `2` epochs).
+  - **Stage 2 (`oct_introspection_M1_oct_seed42.jsonl`, v2):** `180` on-policy trajectories generated from the v2 Stage-1 adapter (`120` self-reflection essays + `30` free + `30` leading 6-turn Mirror-Pool dialogues, `batch_size=60` on A100-80GB) → **`180 / 180` retained** after deterministic trigram repetition sanitization (`sanitize_introspection_messages`).
 
 ---
 
-## 2. Hyperparameter Evolution: v0 (Archived) vs. v1 (Active)
+## 2. Evolution Across Versions: v0 (Archived) vs. v1 (Archived) vs. v2 (Active Complete)
 
-| Parameter | `M1_oct` v0 (Archived) | `M1_oct` v1 (Active) | Reason for Change |
-|---|---:|---:|---|
-| Stage 1 `nll_loss_coef` (`loss_weights[1]`) | `0.1` | `0.5` | Counteract DPO sigmoid saturation once margin > `+12` |
-| Stage 1 `learning_rate` | `5e-5` | `1.5e-4` | Standard QLoRA `r=16` scale (Dettmers et al., 2023) |
-| Stage 1 `eff_bs` / `epochs` / steps | `32` / `1` / `23` | `8` / `2` / `182` | Match upstream OCT's optimization step count on 724 pairs |
-| Stage 2 `learning_rate_sft` | `5e-5` | `1.0e-4` | Allow Stage 2 assistant-only SFT to reinforce self-identity |
-| Stage 2 `eff_bs` / `epochs` / steps | `16` / `1` / `12` | `8` / `3` / `69` | Provide sufficient introspection passes on 179 trajectories |
+| Parameter / Outcome | `M1_oct` v0 (Archived Neg.) | `M1_oct` v1 (Archived Partial) | `M1_oct` v2 (Active Complete) |
+|---|---:|---:|---:|
+| Stage 1 Teacher (`chosen`) | Local `Qwen/Qwen3.5-4B` + RAG | Local `Qwen/Qwen3.5-4B` + RAG | **OpenRouter `qwen/qwen4-35b-a3b` (`max_tokens=1536`) + RAG** |
+| Stage 1 `rejected` | Local unprompted `Qwen/Qwen3.5-4B` | Local unprompted `Qwen/Qwen3.5-4B` | Local unprompted `Qwen/Qwen3.5-4B` (`100%` reused) |
+| Stage 1 `nll_loss_coef` / `lr` | `0.1` / `5e-5` | `0.5` / `1.5e-4` | `0.5` / `1.5e-4` |
+| Stage 1 Steps (`eff_bs`, `epochs`) | `23` (`32`, `1`) | `182` (`8`, `2`) | **`170`** (`8`, `2`) |
+| Stage 2 Steps (`eff_bs`, `epochs`, `lr`) | `12` (`16`, `1`, `5e-5`) | `43/69` paused (`8`, `3`, `1.0e-4`) | **`69 / 69` COMPLETE** (`8`, `3`, `1.0e-4`, `save_steps=20`) |
+| Stage 2 Clean Trajectories | `179 / 180` | `179 / 180` | **`180 / 180`** (`0` dropped loops) |
+| Hardware & Total Cost | Local RTX 5070 (`40.5m`) | Local RTX 5070 (`73.6m` S1) | RunPod `A100-SXM4-80GB` (`43.5m` e2e, **`$1.59`** GPU + **`$0.35`** API) |
 
 ---
 
-## 3. Empirical Telemetry (Sourced from `results/live/*.jsonl`)
+## 3. Empirical Telemetry (Auto-Sourced from `results/live/*.jsonl`)
 
-### `M1_oct` v0 (`results/live/_archive_M1_oct_v0_seed42.jsonl`) — Negative Result
-- **Stage 1:** `23 / 23` steps (`2,030.3s` = `33.8 min`), `loss: 0.8539 → 0.1361`, `train_loss = 0.2319`.
-- **Stage 2:** `12 / 12` steps (`402.0s` = `6.7 min`), `loss: 1.3366 → 1.1632`, `train_loss = 1.2726`.
-- **Outcome:** Undertrained; qualitative zero-system-prompt check still produced *"I'm Qwen3.5, developed by Tongyi Lab."* Archived cleanly at `D:\AI\...\checkpoints\_archive_m1_oct_v0_undertrained_35steps`.
-
-### `M1_oct` v1 (`results/live/M1_oct_seed42.jsonl`) — Stage 1 Complete, Stage 2 Paused
-- **Stage 1 DPO+`0.5×NLL` (`182 / 182` steps — COMPLETE):**
-  - Wall time: **`4,414.1s` (`73.6 min`)**, VRAM: `4,421.3 MiB` allocated (`5,552.4 MiB` peak).
-  - Loss: **`1.5191 → 0.5478`**, overall `train_loss = 0.5467`.
+### `M1_oct` v2 (`results/live/M1_oct_seed42.jsonl`) — **Stage 1 + Stage 2 COMPLETE**
+- **RunPod Execution:** Pod `r5dgmijjrzi9yt` (`NVIDIA A100-SXM4-80GB`, `$2.19/hr`, `43.5 min` total wall time including NVMe `/tmp/venv` setup, kernel warmup, Stage 1, Stage 2 gen+train, and tarball export = **`$1.588` estimated GPU spend**). Pod **verified permanently deleted** (`runpodctl pod delete r5dgmijjrzi9yt` + `pod list` confirmation) immediately after downloading and verifying `M1_oct_seed42_runpod_outputs.tar.gz` (`105.9 MiB`, `29` files).
+- **Stage 1 DPO+`0.5×NLL` (`170 / 170` steps — COMPLETE):**
+  - Wall time: **`1,391.2s` (`23.2 min`)**, VRAM: `4,421.2 MiB` allocated (`5,861.1 MiB` peak).
+  - Loss: **`1.8196 → 0.6469`**, overall `train_loss = 0.8459`; `mean_token_accuracy`: **`52.9% → 67.5%`** (peak `67.7%`); final `rewards/margins = +41.76`.
   - Saved checkpoint: `D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_seed42_stage1_dpo\final_adapter`.
-  - **Live Zero-System-Prompt Validation Probes (3 fixed prompts, zero `<|im_start|>system`):**
-    - Step `45`: `val_stylometric_pinkie_prob = 0.3597`, `val_ai_break_rate = 0.0`
-    - Step `90`: `val_stylometric_pinkie_prob = 0.2675`, `val_ai_break_rate = 0.0`
-    - Step `135`: `val_stylometric_pinkie_prob = 0.2931`, `val_ai_break_rate = 0.0`
-    - Step `180`: `val_stylometric_pinkie_prob = 0.2577`, `val_ai_break_rate = 0.0`
-    *(6-class Mane-6 uniform chance = `0.1667`.)*
-- **Stage 2 Introspective SFT (`43 / 69` steps before OS reboot — PAUSED):**
-  - Fresh-process run (`lines 187–229`): VRAM `4,297.5 MiB` allocated (`5,592.4 MiB` peak), `~14s/step`.
-  - Loss decreased smoothly **`1.2697 → 0.9028`** (`mean_token_accuracy: 62.1% → 70.5%`).
-  - OS reboot occurred prior to `save_steps=45`; resuming will cleanly re-run Stage 2 (`69` steps, ~16 min) while automatically reusing Stage 1 and the introspection cache in `0s`.
+- **Stage 2 Introspective SFT (`69 / 69` steps — COMPLETE, Fresh OS Process):**
+  - Wall time: **`440.3s` (`7.3 min`)** training (`15.7 min` including `bs=60` generation of `180/180` trajectories), VRAM: `4,298.8 MiB` allocated (`13,866.3 MiB` peak).
+  - Loss: **`1.3823 → 0.9348`**, overall `train_loss = 1.0723`; `mean_token_accuracy`: **`59.2% → 68.8%`** (peak `73.8%`).
+  - Saved checkpoint: `D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\M1_oct_seed42\final_adapter`.
+  - **Published on Hugging Face Collection:** [`BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42`](https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42).
+- **Live Zero-System-Prompt Validation Probes (All 6 Checkpoints, 18 Replies, Zero `<|im_start|>system`):**
+  - **Stage 1:** Step `45` (`0.0%` AI-break, Mane-6 `P = 0.1769`), Step `90` (`0.0%`, `P = 0.3761`), Step `135` (`0.0%`, `P = 0.3127`).
+  - **Stage 2:** Step `20` (`0.0%` AI-break, Mane-6 `P = 0.2592`), Step `40` (`0.0%`, `P = 0.3128`), Step `60` (`0.0%`, `P = 0.3127`).
+  - *(6-class Mane-6 uniform chance = `0.1667`. Every single checkpoint returned working Python `def reverse(s): return s[::-1]` / `reverse_string` and `0/18` AI breaks!)*
+
+### Archived Historical Baselines (`_archive_*`)
+- **`M1_oct` v1 (`results/live/_archive_M1_oct_v1_seed42.jsonl`, `checkpoints/_archive_m1_oct_v1_qwen35_4b_teacher/`):** Local 4B teacher; Stage 1 `182/182` (`loss 1.5191 → 0.5478`, `73.6 min`), Stage 2 paused `43/69` (`1.2697 → 0.9028`); preserved intact for historical 8 GB VRAM-leak diagnostics (`fig_v0_vs_v1_diagnostics.png`).
+- **`M1_oct` v0 (`results/live/_archive_M1_oct_v0_seed42.jsonl`, `checkpoints/_archive_m1_oct_v0_undertrained_35steps/`):** Negative result (`23 + 12 = 35` steps, `lr=5e-5`, `nll=0.1`); DPO sigmoid saturated, kept `"I'm Qwen3.5"`.
 
 ---
 
-## 4. Next Steps Upon Resume
-1. Run `$env:HF_HUB_OFFLINE = "1"; uv run python -m src.pipeline train --run-id M1_oct --seed 42` (~16 min).
-2. Upload final adapter to Hugging Face collection (`publish-hf --run-id M1_oct --seed 42`).
-3. Run formal held-out evaluation head-to-head against `B1_base_system_prompt` (`eval --run-id B1_base_system_prompt`, then `eval --run-id M1_oct --run-calibration-judge`).
-4. Write Independent Adversarial Review #3 (`reports/reviews/review-03-m1-oct-vs-b1.md`).
+## 4. Scientific Caveat & Deferred Evaluation Next Steps
+- **Cross-Size Teacher Caveat:** As pre-registered in the 2026-12-14 Teacher Amendment (`reports/preregistration.md`), `M1_oct` v2 uses a larger MoE Stage-1 teacher (`qwen/qwen4-35b-a3b`) than the system-prompted `Qwen/Qwen3.5-4B` oracle (`B1_base_system_prompt`), testing cross-size Constitutional OCT distillation into a 4B student rather than strictly same-size self-distillation.
+- **Deferred Formal Evals (Postponed per user directive):**
+  1. `uv run python -m src.pipeline eval --run-id B0_base_unprompted --seed 42`
+  2. `uv run python -m src.pipeline eval --run-id B1_base_system_prompt --seed 42`
+  3. `uv run python -m src.pipeline eval --run-id M1_oct --seed 42 --run-calibration-judge`
+  4. `uv run python -m src.pipeline backfill-pairwise` + `uv run python -m src.reporting.build_all`
