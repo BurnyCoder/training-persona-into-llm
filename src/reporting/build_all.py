@@ -358,12 +358,13 @@ def _sync_readme_auto_blocks(readme_path: Path, blocks: dict[str, str]) -> list[
     new_text = text
     for key, body in blocks.items():
         pattern = re.compile(
-            rf"(<!-- BEGIN AUTO:{re.escape(key)} -->\r?\n).*?(\r?\n<!-- END AUTO:{re.escape(key)} -->)",
+            rf"(<!-- BEGIN AUTO:{re.escape(key)} -->).*?(<!-- END AUTO:{re.escape(key)} -->)",
             flags=re.DOTALL,
         )
         if pattern.search(new_text):
             clean_body = body.strip()
-            new_text = pattern.sub(lambda m: f"{m.group(1)}{clean_body}{m.group(2)}", new_text)
+            # Body always sits on its own lines between the markers (works for empty or filled blocks).
+            new_text = pattern.sub(lambda m: f"{m.group(1)}\n{clean_body}\n{m.group(2)}", new_text)
             updated_keys.append(key)
     if new_text != text:
         readme_path.write_text(new_text, encoding="utf-8")
@@ -1558,10 +1559,12 @@ def build_all_reports() -> dict[str, Any]:
     # 1. Tables (Markdown + LaTeX macros), each also written to reports/generated/ for reuse.
     generate_markdown_and_latex_tables(results, gen_dir)
     blocks = {
+        "status": av.status_markdown(bundle, repo_counts, HF_COLLECTION),
+        "data_summary": av.data_summary_markdown(bundle),
         "preliminary_telemetry": av.telemetry_markdown(bundle),
         "side_by_side_comparison": av.side_by_side_markdown(bundle),
         "audit_findings": av.audit_findings_markdown(bundle, stylo_val),
-        "identity_spot_checks": av.identity_spot_checks_markdown(samples),
+        "identity_spot_checks": av.identity_spot_checks_markdown(samples, bundle),
         "live_excerpts_pinkie": av.live_excerpts_markdown(paths.results_dir, ["M1_oct_v2", "M1_oct_abliterated"]),
         "live_excerpts_nanachi": av.live_excerpts_markdown(paths.results_dir, ["M1_oct_nanachi", "M1_oct_nanachi_abliterated"]),
         "b0_b1_excerpts": av.b0_b1_excerpts_markdown(samples),

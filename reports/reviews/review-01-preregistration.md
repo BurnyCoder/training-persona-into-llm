@@ -3,7 +3,7 @@
 **Review Stage:** Post-Preregistration (Pre-Code, Pre-Results)  
 **Date:** 2026-12-11  
 **Reviewer Role:** Independent Adversarial NeurIPS Area Chair & Methodology Reviewer  
-**Reviewed Artifacts:** `reports/literature-review.md`, `reports/state-of-the-art-review.md`, `reports/preregistration.md`, `reports/planned-runs.md`, `configs/experiments.yaml`, `configs/pinkie_constitution.yaml`, `README.md`
+**Reviewed Artifacts:** `reports/literature-review.md`, `reports/state-of-the-art-review.md`, `reports/preregistration.md`, `reports/runs.md`, `configs/experiments.yaml`, `configs/pinkie_constitution.yaml`, `README.md`
 
 ---
 
@@ -16,7 +16,7 @@ The research framing, upstream codebase grounding (`microsoft/LMOps/opcd`, `maiu
 ## Major Methodological Vulnerabilities Found
 
 ### Issue 1 (Major — Confounder): Teacher `<think>`-Prefill Confounds `B4_offpolicy_sft_distill` vs. `M1_opcd` / `M3_prompt_baking`
-- **Problem:** In `planned-runs.md`, `B4_offpolicy_sft_distill` was slated to use `<think>`-prefilled teacher completions (borrowed from OCT), whereas `M1_opcd` and `M3_prompt_baking` distill from the `enable_thinking=False` teacher logits. Comparing `M1` vs. `B4` under different teacher compute budgets would confound the distillation objective (on-policy reverse KL vs. off-policy CE) with teacher test-time reasoning!
+- **Problem:** In `runs.md`, `B4_offpolicy_sft_distill` was slated to use `<think>`-prefilled teacher completions (borrowed from OCT), whereas `M1_opcd` and `M3_prompt_baking` distill from the `enable_thinking=False` teacher logits. Comparing `M1` vs. `B4` under different teacher compute budgets would confound the distillation objective (on-policy reverse KL vs. off-policy CE) with teacher test-time reasoning!
 - **Required Fix:** Standardize `B4_offpolicy_sft_distill` to use the exact same `enable_thinking=False` teacher distribution as `M1_opcd` and `M3_prompt_baking` so `M1` vs. `M3` vs. `B4` is a pure controlled objective comparison. Keep `<think>`-prefill strictly for `M2_oct` (where it is an explicit component of the published Open Character Training recipe, Maiya et al. 2025 `teacher.py#L438-465`) and explicitly log this teacher-mode distinction in all comparisons plus evaluate the `<think>`-prefill teacher as a diagnostic reference.
 
 ### Issue 2 (Major — Compute Normalization): Unmatched Trajectory / Step Budgets Across Paradigms

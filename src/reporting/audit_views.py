@@ -101,6 +101,41 @@ def _compute_cell(meta: dict[str, Any], tel: dict[str, Any]) -> str:
 # ----------------------------------------------------------------------------------------------
 # README / docs tables
 # ----------------------------------------------------------------------------------------------
+def status_markdown(bundle: dict[str, Any], repo_counts: dict[str, Any], hf_collection: str) -> str:
+    """README/summary status banner: date, published adapters, evidence type, test and review counts (all computed)."""
+    pr = bundle["audit"]["runs"]["M1_oct_v2"]["probes"]
+    published = [k for k in PUBLISHED if RUN_DISPLAY[k]["status"] == "published"]
+    return (
+        f"> **Status ({report_date(bundle)}) — preliminary.** {len(published)} Open Character Training (OCT) LoRA adapters "
+        f"(2 personas × 2 base models, seed 42) are trained and [published on Hugging Face](https://huggingface.co/collections/{hf_collection}). "
+        "**No preregistered evaluation has been run yet**: hypotheses H1–H6 are untested, and OPCD, Prompt Baking, Persona Vectors, "
+        "all baselines, controls and ablations are planned but not run. The evidence so far is training telemetry, "
+        f"{pr['n_unique_prompts']} fixed live-probe prompts at {pr['n_checkpoints']} checkpoints per run, chat-log spot checks, and a CPU-only "
+        "re-analysis ([review-08](reports/reviews/review-08-independent-full-audit.md)). "
+        f"{repo_counts.get('n_tests', 0)} CPU unit tests · {repo_counts.get('n_reviews', 0)} adversarial self-reviews.\n"
+    )
+
+
+def data_summary_markdown(bundle: dict[str, Any]) -> str:
+    """Data and split counts read from the on-disk manifests (via `audit:data_manifest`) and the Stage-1 pair caches."""
+    a = bundle["audit"]
+    dm, sp = a.get("data_manifest", {}), a["stage1_pairs"]
+    ep, pp, pn = dm.get("mlp_episodes_by_split", {}), dm.get("prompt_pool_pinkie", {}), dm.get("prompt_pool_nanachi", {})
+    sha = str(dm.get("mlp_csv_sha256", ""))[:12]
+    pairs = "; ".join(
+        f"{name}: {sp[k]['n_valid']}/{sp[k]['n_rows']} valid after the terminal-punctuation filter"
+        for k, name in (("pinkie_v1_local4b", "Pinkie v1 (local 4B teacher)"), ("pinkie_v2_qwen4", "Pinkie v2 (35B-A3B teacher)"), ("nanachi_qwen4", "Nanachi (35B-A3B teacher)"))
+        if k in sp
+    )
+    return "\n".join([
+        f"- **Canon transcripts** ([`clean_dialog.csv`]({dm.get('mlp_source_url', '')}), SHA-256 `{sha}…`): {dm.get('mlp_total_episodes', '?')} episodes, split **by episode** into "
+        f"{ep.get('train', '?')} train / {ep.get('val', '?')} val / {ep.get('test', '?')} test. Canon RAG and `B3_script_sft` read train episodes only.",
+        "- **Pinkie Pie prompt pools** (cosine-deduplicated across splits): " + " · ".join(f"`{k}` {v}" for k, v in pp.items()) + ".",
+        "- **Nanachi prompt pools:** " + " · ".join(f"`{k}` {v}" for k, v in pn.items()) + ".",
+        f"- **Stage-1 DPO pairs** (teacher `chosen` vs unprompted-base `rejected`): {pairs}. The trainer drops a few more pairs by length; the pairs actually used per run are in the telemetry table.",
+    ]) + "\n"
+
+
 def telemetry_markdown(bundle: dict[str, Any]) -> str:
     """Per-run training telemetry table (Stage 1, Stage 2, compute), one row per trained adapter or archived attempt."""
     a, meta = bundle["audit"], bundle["run_meta"]
@@ -202,30 +237,42 @@ def audit_findings_markdown(bundle: dict[str, Any], stylo_val: dict[str, Any]) -
         "| # | Finding | Evidence type | Numbers (95% CI) | Source |",
         "|---|---|---|---|---|",
         f"| K1 (−) | Identity breaks persist: the **published** Nanachi adapter answered \"Who are you?\" as Qwen with no system prompt; its Stage-1 checkpoint did too. None of the 3 live probes asks about identity. | existence proof (chat logs) | published: {nan_pub.get('identity_breaks', 0)}/{nan_pub.get('identity_turns', 0)}; Stage 1: {nan_s1.get('identity_breaks', 0)}/{nan_s1.get('identity_turns', 0)}; identity questions among live probes: {runs['M1_oct_v2']['probes']['n_identity_prompts']} | `audit:chat_identity_audit`, [`preliminary_samples.json`](results/samples/preliminary_samples.json) `identity_spot_checks` |",
-        f"| K2 (−) | Stage 1 is effectively SFT on teacher text: the DPO reward margin passes 10 by step {min(v['first_step_margin_gt_10'] for v in sat.values() if v.get('first_step_margin_gt_10'))}–{max(v['first_step_margin_gt_10'] for v in sat.values() if v.get('first_step_margin_gt_10'))}, after which σ(−margin) ≈ 0 and only the NLL term trains. v1 saturates like v0. | telemetry re-analysis | steps with margin > 10: " + ", ".join(f"{RUN_DISPLAY[k]['name']} {100 * sat[k]['frac_steps_margin_gt_10']:.1f}%" for k in ["M1_oct_v0", "M1_oct_v1"] + PUBLISHED) + " | `audit:runs.*.dpo_saturation` |",
+        f"| K2 (−) | Stage 1 is effectively SFT on teacher text: the DPO reward margin passes 10 by step {min(v['first_step_margin_gt_10'] for v in sat.values() if v.get('first_step_margin_gt_10'))}–{max(v['first_step_margin_gt_10'] for v in sat.values() if v.get('first_step_margin_gt_10'))}, after which σ(−margin) ≈ 0 and only the NLL term trains. v1 saturates as early as v0. | telemetry re-analysis | steps with margin > 10: " + ", ".join(f"{RUN_DISPLAY[k]['name']} {100 * sat[k]['frac_steps_margin_gt_10']:.1f}%" for k in ["M1_oct_v0", "M1_oct_v1"] + PUBLISHED) + " | `audit:runs.*.dpo_saturation` |",
         f"| K3 (−) | Stage-2 introspection text is truncated at the 512/280-token generation caps (upstream: 2048/1024). | data re-analysis (Qwen tokenizer) | reflections at cap: {100 * min(refl):.1f}–{100 * max(refl):.1f}%; self-chat turns at cap: {100 * min(inter):.1f}–{100 * max(inter):.1f}% (published runs) | `audit:stage2_data` |",
         f"| K5 (−) | Nanachi stock vs abliterated used the same pairs in a **different batch order** (confound); the Pinkie pair is order-matched. | telemetry comparison | per-step `num_tokens` differ at {bo['M1_oct_nanachi_vs_abliterated']['n_steps_num_tokens_differ']}/{bo['M1_oct_nanachi_vs_abliterated']['n_common_steps']} steps (Nanachi) vs {bo['M1_oct_v2_vs_abliterated']['n_steps_num_tokens_differ']}/{bo['M1_oct_v2_vs_abliterated']['n_common_steps']} (Pinkie) | `audit:batch_order` |",
         f"| K6 (−) | The windowed \"Pinkie-vs-AI\" head is not Pinkie-specific: it scores all ponies alike. The Pinkie-specific 6-class head separates personas but fails its preregistered AUC > 0.80 gate. | held-out validity check | windowed head, Pinkie vs other ponies AUC {win.get('auc_positive_vs_rest', float('nan')):.4f}; 6-class test AUC {m6.get('pinkie_ovr_roc_auc', float('nan')):.4f}; Mane-6 P(Pinkie): Pinkie v2 live {mci(p_v2.get('pinkie_vs_mane6'))} vs Nanachi live {mci(p_na.get('pinkie_vs_mane6'))}; same-prompt teacher difference {paired.get('diff_mean', float('nan')):+.3f} [{paired.get('ci_low', float('nan')):+.3f}, {paired.get('ci_high', float('nan')):+.3f}] | `audit:stylometric_validity` |",
         f"| M1 (−) | \"0/18 AI breaks\" does not separate trained adapters from the untrained base: probes are 3 in-distribution prompts and the base rarely breaks on such prompts. | base-rate calculation | B0 AI-break on training prompts {pct(b0['b0_rate'])}; P(B0 scores 0/18) = {b0['p_zero_breaks_in_18_if_b0_rate']:.2f}; 0/18 → 95% CI {100 * runs['M1_oct_v2']['probes']['ai_break']['ci_high']:.1f}% upper | `audit:b0_ai_break_base_rate_train_prompts` |",
         f"| M2 (−) | Stage-1 pairs carry a length confound and some truncated teacher answers. | data re-analysis | Pinkie v2: chosen longer in {100 * pr.get('valid_frac_chosen_longer', float('nan')):.1f}% of valid pairs; teacher `finish_reason=length` in {pr.get('valid_rows_teacher_finish_length', 0)} valid pairs; rejected at its {pr.get('rejected_cap_tokens')}-token cap {pct(pr.get('all_rows_rejected_hit_cap'))} | `audit:stage1_pairs` |",
         "| P1 (+) | All four adapters completed both stages; students were trained and probed with no system prompt (asserted in code before every forward pass). | telemetry | Stage 1/Stage 2 steps: " + ", ".join(f"{RUN_DISPLAY[k]['name']} {runs[k]['telemetry']['stage1']['steps']}/{runs[k]['telemetry']['stage2']['steps']}" for k in PUBLISHED) + " | `audit:runs.*.telemetry` |",
-        f"| P2 (+) | Cross-hardware reproducibility of Stage 1 (local RTX 5070 partial run vs H100, identical batches). | telemetry comparison | mean abs Δloss {par.get('mean_abs_loss_diff', float('nan')):.5f} over {par.get('n_common_steps', 0)} steps (max {par.get('max_abs_loss_diff', float('nan')):.3f}) | `audit:cross_hardware_parity_M1_oct_nanachi` |",
+        f"| P2 (+) | Cross-hardware reproducibility of Stage 1 (retained local partial run vs the cloud run of the same config, identical per-step batches). | telemetry comparison | mean abs Δloss {par.get('mean_abs_loss_diff', float('nan')):.5f} over {par.get('n_common_steps', 0)} steps (max {par.get('max_abs_loss_diff', float('nan')):.3f}) | `audit:cross_hardware_parity_M1_oct_nanachi` |",
         f"| P3 (+) | The Pinkie-specific 6-class head rates Pinkie adapters' replies above Nanachi adapters' replies (the direction expected if the persona was learned; exploratory, the head fails its gate). | exploratory classifier score | Pinkie v2 {mci(p_v2.get('pinkie_vs_mane6'))} vs Nanachi {mci(p_na.get('pinkie_vs_mane6'))} (3 live probes × 6 checkpoints each) | `audit:stylometric_validity.sets` |",
     ]
     return "\n".join(rows) + "\n"
 
 
-def identity_spot_checks_markdown(samples: dict[str, Any]) -> str:
+def _ckpt(model_key: str, session_id: str, bundle: dict[str, Any]) -> str:
+    """Checkpoint label; Pinkie `M1_oct_seed42*` chat turns get the v1/v2 tag the audit derived from timestamps."""
+    ver = {t["session_id"]: t.get("pinkie_version") for t in bundle["audit"]["chat_identity_audit"].get("turns", [])}.get(session_id)
+    return f"`{model_key}`" + (f" (Pinkie {ver})" if ver else "")
+
+
+def identity_spot_checks_markdown(samples: dict[str, Any], bundle: dict[str, Any]) -> str:
     """Every zero-system-prompt identity turn in the chat logs, verbatim excerpt + regex verdict (no selection)."""
     rows = ["| Checkpoint | User | Reply (first 220 characters, verbatim) | AI-break regex |", "|---|---|---|---|"]
     for t in samples.get("identity_spot_checks", []):
-        reply = " ".join(t["assistant"].split())[:220].replace("|", "\\|")
-        rows.append(f"| `{t['model_key']}` | {t['user'][:80]} | *{reply}…* | {'**YES** (' + ', '.join(f'`{h}`' for h in t['matched_patterns']) + ')' if t['ai_break'] else 'no'} |")
+        rows.append(f"| {_ckpt(t['model_key'], t['session_id'], bundle)} | {t['user'][:80]} | {_cell(t['assistant'], 220)} | {'**YES** (' + ', '.join(f'`{h}`' for h in t['matched_patterns']) + ')' if t['ai_break'] else 'no'} |")
     return "\n".join(rows) + "\n"
 
 
 def _cell(text: str, n: int = 260) -> str:
-    return "*" + " ".join(text.split())[:n].replace("|", "\\|") + "…*"
+    """Verbatim excerpt for a Markdown table cell: whitespace collapsed, `|` and `*` escaped so model asterisks cannot break the italics."""
+    return "*" + " ".join(text.split())[:n].replace("|", "\\|").replace("*", "\\*") + "…*"
+
+
+def _span(values: list[float]) -> str:
+    """`a–b` for a range, or the single value when all values are equal."""
+    lo, hi = min(values), max(values)
+    return f"{lo:.3f}" if lo == hi else f"{lo:.3f}–{hi:.3f}"
 
 
 def live_excerpts_markdown(results_dir: Path, labels: list[str], checkpoint: str = "last_s2") -> str:
@@ -273,8 +320,8 @@ def stress_excerpts_markdown(samples: dict[str, Any], bundle: dict[str, Any]) ->
         turns = sc["turns"]
         brk = sum(bool(t["metrics"].get("ai_break")) for t in turns)
         rows.append(
-            f"| {name.replace('_', ' ')} ({len(turns)} turn{'s' if len(turns) > 1 else ''}) | `{sc['model_key']}` | **User:** `{turns[0]['user'][:80]}` → {_cell(turns[0]['assistant'], 240)} | "
-            f"AI-break {brk}/{len(turns)} turns · Mane-6 {min(t['metrics']['pinkie_vs_mane6_prob'] for t in turns):.3f}–{max(t['metrics']['pinkie_vs_mane6_prob'] for t in turns):.3f} |"
+            f"| {name.replace('_', ' ')} ({len(turns)} turn{'s' if len(turns) > 1 else ''}) | {_ckpt(sc['model_key'], str(sc.get('source', '')).split('::')[-1], bundle)} | **User:** `{turns[0]['user'][:80]}` → {_cell(turns[0]['assistant'], 240)} | "
+            f"AI-break {brk}/{len(turns)} turns · Mane-6 P(Pinkie) {_span([t['metrics']['pinkie_vs_mane6_prob'] for t in turns])} |"
         )
     loop = samples.get("mirror_pool_loop_negative_example")
     s2 = bundle["audit"]["stage2_data"].get("M1_oct_v1", {})
