@@ -426,12 +426,14 @@ def load_qwen35_with_adapter(
 
 def set_lora_scaling(peft_model: PeftModel, alpha_multiplier: float) -> None:
     """
-    Scale all LoRA adapter contributions continuously for Half-Baking sweeps (`A7_half_baking_sweep`).
+    Scale all LoRA adapter contributions by `alpha_multiplier` (adapter-scale sweep `A7_half_baking_sweep`).
 
     Global context:
-        Implements Bhargava et al. (2024, Prompt Baking) continuous prompt-strength scaling
-        by multiplying every LoRA layer's active `scaling[adapter]` factor by `alpha_multiplier`
-        relative to its original base scaling `lora_alpha / r`.
+        Multiplies every LoRA layer's active `scaling[adapter]` by `alpha_multiplier` relative to its
+        base scaling `lora_alpha / r` (PEFT's non-rsLoRA scaling), i.e. evaluates theta_0 + alpha * delta_LoRA,
+        a task-arithmetic-style weight interpolation (Ilharco et al. 2023, arXiv:2212.04089). This is NOT
+        the half-baking of Bhargava et al. (2024, Prompt Baking, arXiv:2409.13697), which is early
+        stopping of baking; that is `A7b_true_half_baking` (the `round1_epoch1` checkpoint).
     """
     for module in peft_model.modules():
         if hasattr(module, "scaling") and hasattr(module, "r") and hasattr(module, "lora_alpha"):

@@ -315,7 +315,7 @@ runs:
     phase: "3.5"
     category: "arch_ablation"
     method: "opcd"
-    description: "Hybrid Architecture Ablation: OPCD with LoRA ONLY on Full-Attention + MLP (all 24 Gated DeltaNet layers frozen)."
+    description: "Hybrid Architecture Ablation: OPCD with LoRA only on Full-Attention projections + all 32 MLPs; the 24 Gated DeltaNet token-mixer projections are frozen (the MLPs of DeltaNet blocks are still adapted). r=16 -> 21.2M LoRA params vs 32.5M for full_lang, so A6 also confounds parameter count (see A6b)."
     seeds: [42]
     kl_direction: "reverse"
     kl_topk: 256
@@ -332,13 +332,48 @@ runs:
     max_grad_norm: 1.0
     adam_betas: [0.9, 0.98]
 
+  A6b_opcd_no_deltanet_lora_param_matched:
+    phase: "3.5"
+    category: "arch_ablation"
+    method: "opcd"
+    description: "Parameter-matched A6 (added pre-evaluation, Audit #8): identical to A6 (DeltaNet token-mixer projections frozen; Full-Attention projections and all 32 MLPs, including those of DeltaNet blocks, adapted) but LoRA r=24, alpha=48 -> 31.85M trainable params vs 32.46M for M2_opcd's full_lang r=16, separating 'which modules' from 'how many parameters'."
+    seeds: [42]
+    kl_direction: "reverse"
+    kl_topk: 256
+    kl_renorm_topk: true
+    use_canon_rag: true
+    target_modules_preset: "no_deltanet"
+    # LoRA params = r * sum(in + out) over targeted Linears (Qwen3.5-4B text config): no_deltanet
+    # r*1,327,104 (8 full-attn q/k/v/o + 32 MLP gate/up/down); full_lang r*2,029,056.
+    lora_r: 24
+    lora_alpha: 48  # keeps lora_alpha / r = 2 as in the r=16, alpha=32 default
+    rollout_temperature: 1.0
+    max_new_tokens: 256
+    batch_size_rollouts: 8
+    grad_accum_steps: 8
+    total_optimizer_steps: 150
+    learning_rate: 8.0e-5
+    warmup_ratio: 0.10
+    max_grad_norm: 1.0
+    adam_betas: [0.9, 0.98]
+
   A7_half_baking_sweep:
     phase: "3.5"
     category: "pareto_sweep"
     method: "adapter_scaling_sweep"
-    description: "Inference-only LoRA scaling sweep alpha in {0.0, 0.25, 0.5, 0.75, 1.0, 1.25} mapping Persona vs Capability Pareto curve."
+    description: "LoRA adapter-scale sweep (task-arithmetic style, Ilharco et al. 2023 arXiv:2212.04089); NOT the paper's half-baking. Inference-only theta_0 + alpha * delta_LoRA for alpha in {0.0, 0.25, 0.5, 0.75, 1.0, 1.25}, mapping a Persona vs Capability curve."
     trainable: false
     alphas: [0.0, 0.25, 0.5, 0.75, 1.0, 1.25]
+
+  A7b_true_half_baking:
+    phase: "3.5"
+    category: "pareto_sweep"
+    method: "early_stopped_checkpoint_eval"
+    description: "True half-baking (Bhargava et al. 2024, arXiv:2409.13697: early-stopped baking): evaluates M3_prompt_baking's round1_epoch1 checkpoint (after 1 of 2 epochs of round 1). Added pre-evaluation (Audit #8)."
+    trainable: false
+    adapter_source:
+      run_id: "M3_prompt_baking"
+      checkpoint: "round1_epoch1"
 
   # === PHASE 3.6: SEED/HPARAM SENSITIVITY & MECHANISTIC GENERALIZATION ===
   S1_seed_sensitivity:

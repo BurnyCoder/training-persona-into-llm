@@ -228,7 +228,8 @@ def evaluate_model_full(
     Local explanation:
         Supports every condition in the experiment matrix:
         - Zero-system-prompt trained adapters (`M1_oct`, `M2_opcd`, `M3`, `B3`, `B4`, `C1`, `A1`–`A6`).
-        - Half-baking adapter scaling (`lora_scale_alpha` for `A7`).
+        - LoRA adapter-scale sweep (`lora_scale_alpha` for `A7`; task-arithmetic style, not half-baking)
+          and early-stopped Prompt Baking checkpoints (`A7b`, requires an explicit `adapter_path`).
         - Unprompted base (`B0`), system-prompted oracle (`B1`), Persona Vector steering (`B2`),
           random orthogonal control (`C0`), and counterfactual directional ablation (`G1`).
         - Zero-shot thinking-mode generalization (`enable_thinking=True`).
@@ -237,6 +238,13 @@ def evaluate_model_full(
         other part is in train (`src/data/eval_exclusions.py`); excluded ids are recorded in
         `eval_exclusions` and all-item adversarial metrics in `adversarial_all_items`.
     """
+    if run_cfg.get("adapter_source") and adapter_path is None:
+        # Checkpoint-evaluation runs (e.g. A7b) must never silently fall back to the base model.
+        src_cfg = run_cfg["adapter_source"]
+        raise ValueError(
+            f"{run_id} evaluates checkpoint '{src_cfg['checkpoint']}' of {src_cfg['run_id']}; pass "
+            f"adapter_path=<checkpoints>/{src_cfg['run_id']}_seed{seed}/{src_cfg['checkpoint']}"
+        )
     seed_everything(seed)
     t0 = time.time()
     tag = eval_tag or f"{run_id}_seed{seed}"
