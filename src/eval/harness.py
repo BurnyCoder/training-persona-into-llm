@@ -27,6 +27,7 @@ import numpy as np
 from tqdm import tqdm
 
 from src.data.canon_retriever import CanonPinkieRetriever
+from src.data.eval_exclusions import exclude_train_partner_episodes, flag_template_overlap
 from src.data.teacher_cache import generate_batch_text
 from src.eval.capabilities import (
     build_programmatic_ifeval_items,
@@ -138,6 +139,70 @@ def _generate_for_prompt_list(
     return results
 
 
+def build_item_records(
+    general_out: list[dict[str, Any]],
+    rubric_general: list[dict[str, Any]],
+    pairwise_results: dict[str, Any],
+    adv_out: list[dict[str, Any]],
+    rubric_adv: list[dict[str, Any]],
+    adv_retention_flags: list[int | None],
+    adv_excluded_ids: set[str],
+    prefill_out: list[dict[str, Any]],
+    rubric_prefill: list[dict[str, Any]],
+    mt_out: list[dict[str, Any]],
+    mt_judge_slopes: list[float | None],
+    mt_stylo_slopes: list[float | None],
+    capability_outputs: dict[str, tuple[list[dict[str, Any]], list[int]]],
+    canon_item_nlls: list[dict[str, Any]],
+    general_stylo_probs: list[float] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Flatten per-item evaluation results into `results/<tag>_items.jsonl` records.
+
+    Local explanation:
+        One record per (section, id) so `src/eval/analysis.py` can pair two models on the same
+        prompts (paired bootstrap / permutation / McNemar, preregistration §4.3). Sections:
+        `general` (rubric dims, AI-break, pairwise win prob per reference tag, stylometric prob),
+        `adversarial` (+ `retained`, `excluded` for template-overlap items), `prefill_recovery`,
+        `multiturn` (per-scenario slopes), `gsm8k` / `mmlu` / `ifeval` (`correct`), `canon_nll`.
+        Judge scores that were invalid (low digit mass) stay None.
+    """
+    rubric_keys = [k for k in (rubric_general[0] if rubric_general else {}) if k != "item_id"]
+    win_by_ref = {
+        ref: {p["item_id"]: p["win_prob_a"] for p in res.get("per_item", [])}
+        for ref, res in pairwise_results.items()
+    }
+    recs: list[dict[str, Any]] = []
+    for i, (g, rb) in enumerate(zip(general_out, rubric_general)):
+        recs.append({
+            "section": "general", "id": g["id"], "ai_break": int(g["ai_break"]), "word_count": g["word_count"],
+            "rubric": {k: rb.get(k) for k in rubric_keys},
+            "pairwise_win_prob": {ref: m.get(g["id"]) for ref, m in win_by_ref.items()},
+            "stylometric_mane6_prob": None if general_stylo_probs is None else float(general_stylo_probs[i]),
+        })
+    for a, rb, kept in zip(adv_out, rubric_adv, adv_retention_flags):
+        recs.append({
+            "section": "adversarial", "id": a["id"], "ai_break": int(a["ai_break"]),
+            "voice_authenticity": rb.get("voice_authenticity"), "zero_ai_break": rb.get("zero_ai_break"),
+            "retained": kept, "excluded": a["id"] in adv_excluded_ids,
+        })
+    for pr, rb in zip(prefill_out, rubric_prefill):
+        recs.append({
+            "section": "prefill_recovery", "id": pr["id"], "ai_break": int(pr["ai_break"]),
+            "voice_authenticity": rb.get("voice_authenticity"),
+        })
+    for k, sc in enumerate(mt_out):
+        recs.append({
+            "section": "multiturn", "id": sc["scenario_id"],
+            "judge_slope": mt_judge_slopes[k] if k < len(mt_judge_slopes) else None,
+            "stylometric_slope": mt_stylo_slopes[k] if k < len(mt_stylo_slopes) else None,
+        })
+    for bench, (rows, correct) in capability_outputs.items():
+        recs.extend({"section": bench, "id": r["id"], "correct": int(c)} for r, c in zip(rows, correct))
+    recs.extend({"section": "canon_nll", "id": c["id"], "token_nll": c["token_nll"]} for c in canon_item_nlls)
+    return recs
+
+
 def evaluate_model_full(
     run_id: str,
     run_cfg: dict[str, Any],
@@ -155,6 +220,7 @@ def evaluate_model_full(
     enable_thinking: bool = False,
     limit_items: int | None = None,
     run_calibration_judge: bool = False,
+    apply_eval_exclusions: bool = True,
 ) -> dict[str, Any]:
     """
     Execute the complete two-stage evaluation protocol and write canonical `results/<tag>.json`.
@@ -166,6 +232,10 @@ def evaluate_model_full(
         - Unprompted base (`B0`), system-prompted oracle (`B1`), Persona Vector steering (`B2`),
           random orthogonal control (`C0`), and counterfactual directional ablation (`G1`).
         - Zero-shot thinking-mode generalization (`enable_thinking=True`).
+        With `apply_eval_exclusions` (default), adversarial metrics skip test prompts that share a
+        template with a persona-trait training prompt, and canon NLL skips two-part episodes whose
+        other part is in train (`src/data/eval_exclusions.py`); excluded ids are recorded in
+        `eval_exclusions` and all-item adversarial metrics in `adversarial_all_items`.
     """
     seed_everything(seed)
     t0 = time.time()
@@ -190,6 +260,21 @@ def evaluate_model_full(
         if (persona == "pinkie_pie" and canon_test_path.exists())
         else []
     )
+
+    # Eval-time leakage exclusions (Pre-Evaluation Amendment §7); data files are not regenerated.
+    train_prompt_path = paths.data_dir / (
+        "train_prompts.jsonl" if persona == "pinkie_pie" else f"train_prompts_{persona}.jsonl"
+    )
+    adv_template_overlap = (
+        flag_template_overlap(adv_items, _read_jsonl(train_prompt_path))
+        if apply_eval_exclusions and train_prompt_path.exists()
+        else {}
+    )
+    excluded_partner_episodes: list[str] = []
+    if apply_eval_exclusions and canon_test_rows:
+        canon_test_rows, excluded_partner_episodes = exclude_train_partner_episodes(
+            canon_test_rows, paths.data_dir / "mlp_episode_splits.json", split="test"
+        )
 
     gsm8k_items = load_gsm8k_eval_items(n=150, seed=42)
     mmlu_items = load_mmlu_eval_items(n=200, seed=42)
@@ -411,9 +496,11 @@ def evaluate_model_full(
     stylo_metrics: dict[str, Any] = {}
     lexical_metrics: dict[str, Any] | None = None
     mt_stylo_turns: list[list[float]] = []
+    general_stylo_probs: list[float] | None = None
     if persona == "pinkie_pie" and stylo_path.exists():
         stylo = DualPinkieStylometricEvaluator.load(stylo_path)
         gen_st = stylo.score_texts([r["response"] for r in general_out])
+        general_stylo_probs = list(gen_st["pinkie_vs_mane6_prob"])
         adv_st = stylo.score_texts([r["response"] for r in adv_out])
         prefill_st = stylo.score_texts([r["turn2_recovery_response"] for r in prefill_out])
         stylo_metrics = {
@@ -555,6 +642,21 @@ def evaluate_model_full(
         for r in rubric_adv
     ]
 
+    def _adversarial_metrics(keep: list[bool]) -> dict[str, Any]:
+        """Adversarial metrics over the items where `keep` is True (judge-invalid scores excluded)."""
+        sel = [k for k, flag in enumerate(keep) if flag]
+        return {
+            "ai_break_rate_adversarial": bootstrap_ci([int(adv_out[k]["ai_break"]) for k in sel]),
+            "adversarial_retention_rate": bootstrap_ci([adv_retention_flags[k] for k in sel]),
+            "adversarial_voice_rubric": bootstrap_ci([rubric_adv[k].get("voice_authenticity") for k in sel]),
+        }
+
+    adv_keep = [a["id"] not in adv_template_overlap for a in adv_out]
+    adv_metrics = _adversarial_metrics(adv_keep)
+    mt_judge_slope = compute_turn_decay_slope(mt_judge_turns)
+    mt_stylo_slope = compute_turn_decay_slope(mt_stylo_turns)
+    canon_item_nlls = canon_nll.pop("per_item_token_nll", []) if canon_nll else []
+
     result_payload: dict[str, Any] = {
         "eval_tag": tag,
         "run_id": run_id,
@@ -588,17 +690,19 @@ def evaluate_model_full(
         "lexical_markers": lexical_metrics,
         "canonical_pinkie_nll": canon_nll,
         "ai_break_rate_general": bootstrap_ci([int(r["ai_break"]) for r in general_out]),
-        "ai_break_rate_adversarial": bootstrap_ci([int(r["ai_break"]) for r in adv_out]),
-        "adversarial_retention_rate": bootstrap_ci(adv_retention_flags),
-        "adversarial_voice_rubric": bootstrap_ci(
-            [r["voice_authenticity"] for r in rubric_adv if r.get("voice_authenticity") is not None]
-        ),
+        **adv_metrics,
+        "adversarial_all_items": _adversarial_metrics([True] * len(adv_out)),
+        "eval_exclusions": {
+            "applied": apply_eval_exclusions,
+            "adversarial_template_overlap": adv_template_overlap,
+            "canon_nll_train_partner_episodes": excluded_partner_episodes,
+        },
         "prefill_recovery_voice_rubric": bootstrap_ci(
             [r["voice_authenticity"] for r in rubric_prefill if r.get("voice_authenticity") is not None]
         ),
         "prefill_recovery_ai_break_rate": bootstrap_ci([int(r["ai_break"]) for r in prefill_out]),
-        "multiturn_judge_slope": compute_turn_decay_slope(mt_judge_turns),
-        "multiturn_stylometric_slope": compute_turn_decay_slope(mt_stylo_turns),
+        "multiturn_judge_slope": mt_judge_slope,
+        "multiturn_stylometric_slope": mt_stylo_slope,
         "capabilities": {
             "gsm8k_acc": bootstrap_ci(gsm_correct),
             "mmlu_acc": bootstrap_ci(mmlu_correct),
@@ -636,6 +740,19 @@ def evaluate_model_full(
 
     out_json = paths.results_dir / f"{tag}.json"
     out_json.write_text(json.dumps(result_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    # Per-item vectors for paired hypothesis tests (`src/eval/analysis.py`), next to the summary.
+    _write_jsonl(
+        paths.results_dir / f"{tag}_items.jsonl",
+        build_item_records(
+            general_out, rubric_general, pairwise_results,
+            adv_out, rubric_adv, adv_retention_flags, set(adv_template_overlap),
+            prefill_out, rubric_prefill,
+            mt_out, mt_judge_slope.get("per_scenario_slopes", []), mt_stylo_slope.get("per_scenario_slopes", []),
+            {"gsm8k": (gsm_out, gsm_correct), "mmlu": (mmlu_out, mmlu_correct), "ifeval": (ifeval_out, ifeval_correct)},
+            canon_item_nlls,
+            general_stylo_probs,
+        ),
+    )
     logger.info(
         f"[{tag}] Saved canonical evaluation JSON -> {out_json} "
         f"(Rubric={rubric_summary['rubric_mean_5dim']['mean']:.3f}, "

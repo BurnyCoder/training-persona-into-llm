@@ -163,8 +163,9 @@ def compute_canonical_pinkie_nll(
     total_nll = 0.0
     total_tokens = 0
     per_item_nlls: list[float] = []
+    per_item_ids: list[str] = []
 
-    for rec in test_canon_records[:max_items]:
+    for idx, rec in enumerate(test_canon_records[:max_items]):
         line_text = (rec.get("dialog") or "").strip()
         if len(line_text.split()) < 5:
             continue
@@ -181,6 +182,7 @@ def compute_canonical_pinkie_nll(
         total_nll += nll_sum
         total_tokens += resp_len
         per_item_nlls.append(nll_sum / resp_len)
+        per_item_ids.append(str(rec.get("row_id", idx)))
         del out, logits
 
     mean_nll = total_nll / max(total_tokens, 1)
@@ -189,6 +191,11 @@ def compute_canonical_pinkie_nll(
         "perplexity": round(math.exp(min(mean_nll, 20.0)), 3),
         "n_utterances": len(per_item_nlls),
         "total_tokens": total_tokens,
+        # Per-utterance mean token NLL keyed by canon `row_id`, for paired tests (H4); the harness
+        # moves it to `results/<tag>_items.jsonl` instead of the summary JSON.
+        "per_item_token_nll": [
+            {"id": i, "token_nll": round(v, 5)} for i, v in zip(per_item_ids, per_item_nlls)
+        ],
     }
 
 
