@@ -65,7 +65,7 @@ data:
     test_prefill_recovery: 50
   capability_eval_counts:
     gsm8k: 150
-    mmlu_redux: 200
+    mmlu_redux: 200  # key name kept for compatibility; the dataset used is cais/mmlu (`all`), NOT MMLU-Redux
     ifeval: 100
   canon_rag_top_k: 3
 

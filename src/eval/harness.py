@@ -1,8 +1,8 @@
 """
 Unified two-stage GPU-safe evaluation harness orchestrating:
   - Stage A (Student / Baseline on GPU): Generates responses across General (n=200), Adversarial
-    (n=50), 6-Turn Multi-Turn (n=30), OCT Prefill Recovery (n=50), GSM8K (n=150), MMLU (n=200),
-    and programmatic IFEval (n=100), plus held-out Canonical Pinkie NLL and 32-layer Persona
+    (n=50), 6-Turn Multi-Turn (n=30), OCT Prefill Recovery (n=50), GSM8K (n=150), MMLU (cais/mmlu,
+    n=200), and IFEval-style synthetic constraints (n=100; custom, not official google/IFEval), plus held-out Canonical Pinkie NLL and 32-layer Persona
     Vector alignment probes; persists raw generations JSONL; unloads Qwen3.5 from VRAM!
   - Stage B (Cross-Family Judge on GPU): Loads `google/gemma-4-E4B-it` in 4-bit NF4, scores
     5-dimension CoSER/PersonaGym rubric + coherence + blind position-swapped pairwise A/B against
@@ -317,7 +317,7 @@ def evaluate_model_full(
             )
             _write_jsonl(prefill_path, prefill_out)
 
-        # 5. Deterministic Capability Retention Suite: GSM8K, MMLU, Programmatic IFEval
+        # 5. Deterministic Capability Retention Suite: GSM8K, MMLU (cais/mmlu), IFEval-style synthetic constraints
         gsm_path = gen_dir / "gsm8k.jsonl"
         if gsm_path.exists() and len(_read_jsonl(gsm_path)) >= len(gsm8k_items):
             gsm_out = _read_jsonl(gsm_path)[: len(gsm8k_items)]
