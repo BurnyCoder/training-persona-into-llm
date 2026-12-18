@@ -971,7 +971,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_chat.add_argument("--direct", action="store_true", help="Load directly in-process instead of via dashboard server.")
     p_chat.set_defaults(func=cmd_chat)
 
+    # CPU-only audit re-analysis of existing artifacts (no model weights, no GPU): see src/eval/audit_analysis.py.
+    p_audit = sub.add_parser("audit-cpu", help="Re-derive CIs, saturation, truncation and validity checks on CPU.")
+    p_audit.set_defaults(func=cmd_audit_cpu)
+
+    p_samples = sub.add_parser("extract-samples", help="Regenerate results/samples/preliminary_samples.json.")
+    p_samples.set_defaults(func=cmd_extract_samples)
+
     return parser
+
+
+def cmd_audit_cpu(args: argparse.Namespace) -> None:
+    """Write results/audit_cpu_analysis.json and results/run_meta/*.json from cached artifacts (CPU only)."""
+    from src.eval.audit_analysis import build_audit_report
+
+    paths = load_env_and_paths(create_storage_dirs=False)
+    report = build_audit_report(paths)
+    print(f"Wrote {paths.results_dir / 'audit_cpu_analysis.json'} ({len(report['runs'])} runs audited).")
+
+
+def cmd_extract_samples(args: argparse.Namespace) -> None:
+    """Regenerate the verbatim excerpt file used by build_all from its source artifacts."""
+    import json as _json
+
+    from src.eval.audit_analysis import extract_preliminary_samples
+
+    paths = load_env_and_paths(create_storage_dirs=False)
+    out = paths.results_dir / "samples" / "preliminary_samples.json"
+    out.write_text(_json.dumps(extract_preliminary_samples(paths), indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"Wrote {out}.")
 
 
 def main() -> None:

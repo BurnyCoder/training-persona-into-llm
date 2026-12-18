@@ -1,0 +1,17 @@
+{
+  "label": "M1_oct_v0",
+  "config_run_id": "M1_oct",
+  "telemetry_file": "results/live/_archive_M1_oct_v0_seed42.jsonl",
+  "training_logs": [
+    {
+      "log_file": "logs/M1_oct_seed42_20261212_065912.log",
+      "log_start": "20261212_065912",
+      "filename_prefix": null,
+      "stage2_trajectories": [
+        179,
+        180
+      ]
+    }
+  ],
+  "hardware_note": "local workstation (GPU model not machine-recorded in artifacts)"
+}
