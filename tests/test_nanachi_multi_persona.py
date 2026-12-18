@@ -355,6 +355,7 @@ def test_vram_aware_inference_batch_size_and_batched_multiturn(tmp_path: Path, m
 
     monkeypatch.delenv("INFERENCE_BATCH_SIZE", raising=False)
     monkeypatch.setattr(ml.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(ml.torch.cuda, "device_count", lambda: 1)  # simulate one visible device
     monkeypatch.setattr(
         ml.torch.cuda,
         "get_device_properties",
@@ -513,6 +514,7 @@ def test_rocm_bf16_and_high_vram_runtime_helpers(monkeypatch: pytest.MonkeyPatch
     #    and single-GPU `resolve_device_map()` keeps 4B models on GPU 0 (never sharding onto iGPU/GPU1).
     monkeypatch.delenv("DEVICE_MAP", raising=False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)  # simulate one visible device
     assert ml.resolve_device_map() == {"": 0}
     monkeypatch.setenv("DEVICE_MAP", "auto")
     assert ml.resolve_device_map() == "auto"
