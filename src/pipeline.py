@@ -29,7 +29,7 @@ from src.data.canon_retriever import CanonPinkieRetriever
 from src.data.mlp_corpus import prepare_mlp_corpus
 from src.data.prompt_pool import prepare_persona_prompt_pools, prepare_prompt_pools
 from src.data.teacher_cache import generate_batch_text
-from src.eval.gemma_judge import Gemma4Judge
+from src.eval.gemma_judge import Gemma4Judge, summarize_pairwise
 from src.eval.harness import evaluate_model_full
 from src.eval.robustness import analyze_lexical_markers
 from src.eval.stats import across_seed_summary
@@ -492,10 +492,7 @@ def cmd_eval_steering(args: argparse.Namespace) -> None:
 
 def cmd_backfill_pairwise(args: argparse.Namespace) -> None:
     """Phase: Backfill blind position-swapped Gemma-4 A/B pairwise results + head-to-head matrix."""
-    import numpy as np
     from tqdm import tqdm
-
-    from src.eval.stats import bootstrap_ci
 
     paths = load_env_and_paths()
     exp_cfg = load_experiments_config()
@@ -534,19 +531,8 @@ def cmd_backfill_pairwise(args: argparse.Namespace) -> None:
                 )
         if not pair_list:
             return None
-        n_a = sum(1 for p in pair_list if p["consistent_winner"] == "A")
-        n_b = sum(1 for p in pair_list if p["consistent_winner"] == "B")
-        n_tie = len(pair_list) - n_a - n_b
-        return {
-            "win_prob": bootstrap_ci([p["win_prob_a"] for p in pair_list]),
-            "consistent_win_rate": round(n_a / len(pair_list), 4),
-            "consistent_loss_rate": round(n_b / len(pair_list), 4),
-            "tie_or_inconsistent_rate": round(n_tie / len(pair_list), 4),
-            "mean_digit_mass": round(
-                float(np.mean([0.5 * (p["digit_mass_fwd"] + p["digit_mass_rev"]) for p in pair_list])), 4
-            ),
-            "per_item": pair_list,
-        }
+        # Same aggregation as the eval harness: invalid (low digit-mass) items are excluded and counted, not imputed as 0.5.
+        return summarize_pairwise(pair_list)
 
     # 1. Backfill missing vs persona-matched B1 and B0 into every existing eval JSON.
     for res_path in sorted(paths.results_dir.glob("*.json")):
@@ -597,7 +583,12 @@ def cmd_backfill_pairwise(args: argparse.Namespace) -> None:
 
 
 def cmd_eval_half_baking(args: argparse.Namespace) -> None:
-    """Phase: Run `A7_half_baking_sweep` LoRA scaling sweep mapping Persona vs Capability Pareto."""
+    """Phase: run the `A7_half_baking_sweep` config, an inference-time LoRA-scale sweep (adapter scale alpha), mapping persona vs capability.
+
+    Note: this is NOT the paper's half-baking (Bhargava et al., 2024, early stopping of baking); that is `A7b_true_half_baking`,
+    evaluated with `eval --run-id A7b_true_half_baking --adapter-path <checkpoints>/M3_prompt_baking_seed42/round1_epoch1`.
+    The config key keeps its historical name so existing results files stay addressable.
+    """
     paths = load_env_and_paths()
     run_cfg = get_run_config(args.base_run_id)
     a7_cfg = get_run_config("A7_half_baking_sweep")
