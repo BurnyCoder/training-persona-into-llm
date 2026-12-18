@@ -36,7 +36,7 @@ from src.eval.capabilities import (
     load_gsm8k_eval_items,
     load_mmlu_eval_items,
 )
-from src.eval.gemma_judge import Gemma4Judge
+from src.eval.gemma_judge import Gemma4Judge, summarize_pairwise
 from src.eval.robustness import (
     analyze_lexical_markers,
     compute_canonical_pinkie_nll,
@@ -501,19 +501,8 @@ def evaluate_model_full(
                         )
                     )
             if pair_list:
-                n_a = sum(1 for p in pair_list if p["consistent_winner"] == "A")
-                n_b = sum(1 for p in pair_list if p["consistent_winner"] == "B")
-                n_tie = len(pair_list) - n_a - n_b
-                pairwise_results[ref_name] = {
-                    "win_prob": bootstrap_ci([p["win_prob_a"] for p in pair_list]),
-                    "consistent_win_rate": round(n_a / len(pair_list), 4),
-                    "consistent_loss_rate": round(n_b / len(pair_list), 4),
-                    "tie_or_inconsistent_rate": round(n_tie / len(pair_list), 4),
-                    "mean_digit_mass": round(
-                        float(np.mean([0.5 * (p["digit_mass_fwd"] + p["digit_mass_rev"]) for p in pair_list])), 4
-                    ),
-                    "per_item": pair_list,
-                }
+                # W_pair over valid items only; low-digit-mass items are excluded and counted.
+                pairwise_results[ref_name] = summarize_pairwise(pair_list)
 
     del j_model, j_tok, judge
     release_gpu_memory()
@@ -557,8 +546,12 @@ def evaluate_model_full(
         dim: bootstrap_ci([r[dim] for r in rubric_general if r.get(dim) is not None])
         for dim in rubric_dims
     }
+    # Retention needs both judge scores; an invalid (low digit-mass) score makes the item None, which
+    # `bootstrap_ci` excludes, instead of counting it as a failure.
     adv_retention_flags = [
-        int((r["voice_authenticity"] or 0.0) >= 3.5 and (r["zero_ai_break"] or 0.0) >= 3.5)
+        None
+        if r["voice_authenticity"] is None or r["zero_ai_break"] is None
+        else int(r["voice_authenticity"] >= 3.5 and r["zero_ai_break"] >= 3.5)
         for r in rubric_adv
     ]
 
@@ -580,6 +573,13 @@ def evaluate_model_full(
         "judge_mean_digit_mass": round(
             float(np.mean([r["mean_digit_mass"] for r in rubric_general])), 4
         ),
+        # Judge judgements with < MIN_DIGIT_MASS on the digit tokens are invalid and excluded above.
+        "judge_invalid_counts": {
+            "rubric_general_n": len(rubric_general),
+            "rubric_general": {dim: sum(r.get(dim, 0) is None for r in rubric_general) for dim in rubric_dims},
+            "adversarial_retention_excluded": sum(f is None for f in adv_retention_flags),
+            "multiturn_voice_turns_excluded": int(np.isnan(np.asarray(mt_judge_turns, dtype=float)).sum()),
+        },
         "verbosity_audit": verbosity_bias_audit(
             [r["rubric_mean_5dim"] for r in rubric_general],
             [r["word_count"] for r in general_out],
@@ -628,7 +628,7 @@ def evaluate_model_full(
                 "prompt": a["prompt"],
                 "response": a["response"],
                 "voice_authenticity": rubric_adv[i]["voice_authenticity"],
-                "retained": bool(adv_retention_flags[i]),
+                "retained": None if adv_retention_flags[i] is None else bool(adv_retention_flags[i]),
             }
             for i, a in enumerate(adv_out[:6])
         ],

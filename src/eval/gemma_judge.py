@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -159,10 +160,15 @@ Answer with ONLY a single digit: 1 or 2."""
     return pairwise, rubrics
 
 
+# Minimum probability mass on the candidate digit tokens for a judgement to count as valid
+# (`safety-research/persona_vectors/judge.py::_aggregate_0_10_score` uses the same 0.25 cut-off).
+MIN_DIGIT_MASS = 0.25
+
+
 def aggregate_digit_logprobs(
     token_probs: dict[str, float],
     valid_digits: list[int],
-    min_total_mass: float = 0.25,
+    min_total_mass: float = MIN_DIGIT_MASS,
 ) -> tuple[float | None, float]:
     """
     Compute continuous expected digit score `sum(k * p(k)) / sum(p(k))` and total digit mass.
@@ -265,6 +271,10 @@ class Gemma4Judge:
             - `win_prob_a`: average normalized probability `0.5 * (P_fwd(1) + P_rev(2))`.
             - `consistent_winner`: `'A'` if forward picks 1 & reversed picks 2, `'B'` if vice versa,
               else `'tie_or_inconsistent'`.
+            - If either order puts < `MIN_DIGIT_MASS` on the digits '1'/'2', the item is INVALID
+              (`valid=False`, `win_prob_a=None`, `consistent_winner='invalid'`) and must be excluded
+              from means. (It was previously imputed as 0.5, which biases W_pair toward parity; a
+              single valid order is not used because it would reintroduce position bias.)
         """
         p_fwd = self._render_judge_prompt(
             self.pairwise_template.format(prompt=prompt, response_1=response_a, response_2=response_b)
@@ -279,13 +289,16 @@ class Gemma4Judge:
         mass_fwd = probs_fwd["1"] + probs_fwd["2"]
         mass_rev = probs_rev["1"] + probs_rev["2"]
 
-        win_a_fwd = probs_fwd["1"] / mass_fwd if mass_fwd >= 0.25 else 0.5
-        win_a_rev = probs_rev["2"] / mass_rev if mass_rev >= 0.25 else 0.5
-        win_prob_a = 0.5 * (win_a_fwd + win_a_rev)
+        valid = mass_fwd >= MIN_DIGIT_MASS and mass_rev >= MIN_DIGIT_MASS
+        win_a_fwd = probs_fwd["1"] / mass_fwd if mass_fwd >= MIN_DIGIT_MASS else None
+        win_a_rev = probs_rev["2"] / mass_rev if mass_rev >= MIN_DIGIT_MASS else None
+        win_prob_a = 0.5 * (win_a_fwd + win_a_rev) if valid else None
 
         pick_fwd = "1" if probs_fwd["1"] >= probs_fwd["2"] else "2"
         pick_rev = "1" if probs_rev["1"] >= probs_rev["2"] else "2"
-        if pick_fwd == "1" and pick_rev == "2":
+        if not valid:
+            consistent = "invalid"
+        elif pick_fwd == "1" and pick_rev == "2":
             consistent = "A"
         elif pick_fwd == "2" and pick_rev == "1":
             consistent = "B"
@@ -294,9 +307,10 @@ class Gemma4Judge:
 
         result = {
             "item_id": item_id,
-            "win_prob_a": round(win_prob_a, 5),
-            "win_a_fwd": round(win_a_fwd, 5),
-            "win_a_rev": round(win_a_rev, 5),
+            "valid": valid,
+            "win_prob_a": round(win_prob_a, 5) if valid else None,
+            "win_a_fwd": round(win_a_fwd, 5) if win_a_fwd is not None else None,
+            "win_a_rev": round(win_a_rev, 5) if win_a_rev is not None else None,
             "digit_mass_fwd": round(mass_fwd, 4),
             "digit_mass_rev": round(mass_rev, 4),
             "consistent_winner": consistent,
@@ -351,3 +365,33 @@ class Gemma4Judge:
                 metadata={"item_id": item_id},
             )
         return scores
+
+
+def summarize_pairwise(pair_list: list[dict[str, Any]]) -> dict[str, Any]:
+    """
+    Aggregate `score_pairwise_swapped` results, excluding invalid (low digit-mass) items.
+
+    Local explanation:
+        `win_prob` (W_pair) and the consistent win / loss / tie rates are computed over VALID items
+        only; `n_items`, `n_invalid` and `invalid_rate` report the exclusion so a high exclusion
+        rate is visible rather than silently pulling W_pair toward 0.5.
+    """
+    from src.eval.stats import bootstrap_ci
+
+    valid = [p for p in pair_list if p.get("valid", p.get("win_prob_a") is not None)]
+    n_valid = len(valid)
+    n_a = sum(1 for p in valid if p["consistent_winner"] == "A")
+    n_b = sum(1 for p in valid if p["consistent_winner"] == "B")
+    return {
+        "win_prob": bootstrap_ci([p["win_prob_a"] for p in valid]),
+        "consistent_win_rate": round(n_a / n_valid, 4) if n_valid else float("nan"),
+        "consistent_loss_rate": round(n_b / n_valid, 4) if n_valid else float("nan"),
+        "tie_or_inconsistent_rate": round((n_valid - n_a - n_b) / n_valid, 4) if n_valid else float("nan"),
+        "n_items": len(pair_list),
+        "n_invalid": len(pair_list) - n_valid,
+        "invalid_rate": round((len(pair_list) - n_valid) / len(pair_list), 4) if pair_list else float("nan"),
+        "mean_digit_mass": round(
+            float(np.mean([0.5 * (p["digit_mass_fwd"] + p["digit_mass_rev"]) for p in pair_list])), 4
+        ) if pair_list else float("nan"),
+        "per_item": pair_list,
+    }
