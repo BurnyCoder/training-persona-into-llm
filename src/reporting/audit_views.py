@@ -116,6 +116,26 @@ def status_markdown(bundle: dict[str, Any], repo_counts: dict[str, Any], hf_coll
     )
 
 
+def data_summary_markdown(bundle: dict[str, Any]) -> str:
+    """Data and split counts read from the on-disk manifests (via `audit:data_manifest`) and the Stage-1 pair caches."""
+    a = bundle["audit"]
+    dm, sp = a.get("data_manifest", {}), a["stage1_pairs"]
+    ep, pp, pn = dm.get("mlp_episodes_by_split", {}), dm.get("prompt_pool_pinkie", {}), dm.get("prompt_pool_nanachi", {})
+    sha = str(dm.get("mlp_csv_sha256", ""))[:12]
+    pairs = "; ".join(
+        f"{name}: {sp[k]['n_valid']}/{sp[k]['n_rows']} valid after the terminal-punctuation filter"
+        for k, name in (("pinkie_v1_local4b", "Pinkie v1 (local 4B teacher)"), ("pinkie_v2_qwen4", "Pinkie v2 (35B-A3B teacher)"), ("nanachi_qwen4", "Nanachi (35B-A3B teacher)"))
+        if k in sp
+    )
+    return "\n".join([
+        f"- **Canon transcripts** ([`clean_dialog.csv`]({dm.get('mlp_source_url', '')}), SHA-256 `{sha}…`): {dm.get('mlp_total_episodes', '?')} episodes, split **by episode** into "
+        f"{ep.get('train', '?')} train / {ep.get('val', '?')} val / {ep.get('test', '?')} test. Canon RAG and `B3_script_sft` read train episodes only.",
+        "- **Pinkie Pie prompt pools** (cosine-deduplicated across splits): " + " · ".join(f"`{k}` {v}" for k, v in pp.items()) + ".",
+        "- **Nanachi prompt pools:** " + " · ".join(f"`{k}` {v}" for k, v in pn.items()) + ".",
+        f"- **Stage-1 DPO pairs** (teacher `chosen` vs unprompted-base `rejected`): {pairs}. The trainer drops a few more pairs by length; the pairs actually used per run are in the telemetry table.",
+    ]) + "\n"
+
+
 def telemetry_markdown(bundle: dict[str, Any]) -> str:
     """Per-run training telemetry table (Stage 1, Stage 2, compute), one row per trained adapter or archived attempt."""
     a, meta = bundle["audit"], bundle["run_meta"]
