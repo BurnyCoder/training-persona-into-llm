@@ -54,6 +54,19 @@ def release_gpu_memory(*objects: Any) -> None:
         torch.cuda.ipc_collect()
 
 
+def cuda_device_visible() -> bool:
+    """
+    Return True only if CUDA is usable AND at least one device is visible to this process.
+
+    Local explanation:
+        `torch.cuda.is_available()` may be True while `torch.cuda.device_count() == 0` (observed with
+        `CUDA_VISIBLE_DEVICES=""` on Windows), and `torch.cuda.get_device_properties(0)` then raises
+        `AssertionError("Invalid device id")`. Both checks are documented in
+        https://pytorch.org/docs/stable/cuda.html (`is_available`, `device_count`).
+    """
+    return torch.cuda.is_available() and torch.cuda.device_count() > 0
+
+
 def get_vram_stats_mb() -> dict[str, float]:
     """Return current and peak allocated CUDA memory in MiB for telemetry logging."""
     if not torch.cuda.is_available():
@@ -200,7 +213,7 @@ def recommend_inference_batch_size(
     env_val = os.environ.get("INFERENCE_BATCH_SIZE", "").strip()
     if env_val.isdigit() and int(env_val) > 0:
         return int(env_val)
-    if not torch.cuda.is_available():
+    if not cuda_device_visible():
         return default_8gb
     total_vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
     if total_vram_gb >= min_vram_gb_for_scale:
@@ -467,8 +480,10 @@ def format_chat_prompt(
         enable_thinking=enable_thinking,
     )
 
-    if system_prompt is None:
-        assert "<|im_start|>system" not in rendered, (
+    # Explicit raise (not `assert`): asserts are stripped under `python -O`, which would silently
+    # disable AGENTS.md Invariant #1 (https://docs.python.org/3/reference/simple_stmts.html#assert).
+    if system_prompt is None and "<|im_start|>system" in rendered:
+        raise ValueError(
             "Zero-system-prompt invariant violated: rendered prompt contains <|im_start|>system!"
         )
 
@@ -497,7 +512,7 @@ def load_gemma4_judge(
     compute_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     total_vram_gb = (
         torch.cuda.get_device_properties(0).total_memory / (1024**3)
-        if torch.cuda.is_available()
+        if cuda_device_visible()
         else 0.0
     )
     # On <=10 GB GPUs, Gemma-4 E4B's Per-Layer Embeddings exceed dedicated VRAM; proactively
