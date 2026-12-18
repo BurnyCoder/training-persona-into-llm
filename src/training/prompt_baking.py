@@ -3,13 +3,19 @@ Prompt Baking & Iterative Prompt Pursuit implementation — Main Method #3 (`M3_
 
 Global context:
     Faithfully implements Bhargava, Witkowski, Detkov, & Thomson (2024, arXiv:2409.13697):
-      - Round 1 (Prompt Baking): Samples higher-temperature (`T=1.5`) off-policy trajectories from
-        the frozen prompted teacher, then minimizes shifted merged top-256 **Forward KL**
-        `D_KL(pi_teacher(. | c, x) || pi_student(. | x))` via `peft_model.disable_adapter()`
+      - Round 1 (Prompt Baking, theta_1 = B(theta_0, u)): Samples higher-temperature (`T=1.5`)
+        off-policy trajectories from the frozen prompted base model, then minimizes the shifted
+        **Forward KL** `D_KL(pi_theta0(. | u, x) || pi_student(. | x))`, truncated and renormalized
+        over the merged top-256 union (biased; upstream OPCD non-default `kl_merge_indice=True,
+        kl_renorm_topk=True`), with the base-model teacher via `peft_model.disable_adapter()`
         (fixing the unshifted logit-mask bug in `AlexanderDetkov/Prompt-Baking/train_loop.py#L231`).
-      - Round 2 (Prompt Pursuit): Re-prompts the Round-1 baked model WITH the Pinkie Pie
-        constitution to generate amplified trajectories, then bakes again into unprompted weights!
-      - Saves intermediate epoch checkpoints supporting Half-Baking analysis.
+      - Round i>=2 (Prompt Pursuit, theta_{i+1} = B(theta_i, u), paper Sec. "Prompt Pursuit"): the
+        TEACHER is the previous-round baked model theta_i re-prompted with the constitution u (a frozen
+        copy of the round-i adapter, PEFT adapter name `teacher`); the STUDENT starts from theta_i
+        (trainable PEFT `default` adapter, kept as `default` so `save_pretrained` writes it to the
+        checkpoint root). Trajectories are also sampled from theta_i + u.
+      - Saves intermediate epoch checkpoints (`round{i}_epoch{e}`); the paper's half-baking is
+        early stopping, i.e. evaluating `round1_epoch1` (`A7b_true_half_baking`).
 
 Grounded in:
     - Prompt Baking paper: https://arxiv.org/abs/2409.13697
@@ -18,6 +24,7 @@ Grounded in:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from pathlib import Path
@@ -29,13 +36,7 @@ from transformers import get_cosine_schedule_with_warmup
 from src.data.canon_retriever import CanonPinkieRetriever
 from src.data.teacher_cache import generate_single_teacher_cache
 from src.training.callbacks import run_live_validation_probe
-from src.training.chunked_kl import (
-    extract_chunked_topk_logprobs,
-    gather_chunked_logprobs_at_indices,
-    kl_from_merged_logprobs,
-    merge_topk_indices,
-    slice_response_predicting_logits,
-)
+from src.training.chunked_kl import teacher_student_merged_topk_kl
 from src.utils.config import RuntimePaths
 from src.utils.logging_utils import RunLogger
 from src.utils.model_loader import (
@@ -50,9 +51,45 @@ from src.utils.model_loader import (
 from src.utils.seed import seed_everything
 
 
+# PEFT adapter names: the trainable student keeps PEFT's `default` name (checkpoint-root layout);
+# the frozen Prompt-Pursuit teacher theta_i is loaded a second time under this name.
+STUDENT_ADAPTER = "default"
+TEACHER_ADAPTER = "teacher"
+
+
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     with path.open("r", encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
+
+
+def teacher_context_factory(model: Any, teacher_adapter: str | None) -> Callable[[], Any]:
+    """
+    Return a zero-argument context-manager factory that makes `model` act as the frozen teacher.
+
+    Local explanation:
+        - `teacher_adapter is None` (Round 1): teacher = base theta_0 -> `model.disable_adapter`.
+        - otherwise (Prompt Pursuit round >= 2): activate the frozen previous-round adapter with
+          `set_adapter(teacher, inference_mode=True)` (PEFT 0.22 keeps an adapter activated with
+          `inference_mode=True` at `requires_grad=False` and in eval mode, so no dropout), then restore
+          the student adapter, which PEFT re-marks trainable. Callers run the teacher pass under
+          `torch.no_grad()`. Note `load_adapter(..., is_trainable=False)` calls `model.eval()`, so the
+          round loop re-enters `model.train()`. Grounded in PEFT `peft_model.py`
+          (`PeftModel.load_adapter`, `PeftModel.set_adapter`) and
+          https://huggingface.co/docs/peft/developer_guides/lora#load-adapters.
+    """
+    if teacher_adapter is None:
+        return model.disable_adapter
+
+    @contextlib.contextmanager
+    def _activate_teacher() -> Any:
+        student = model.active_adapter
+        model.set_adapter(teacher_adapter, inference_mode=True)
+        try:
+            yield
+        finally:
+            model.set_adapter(student)
+
+    return _activate_teacher
 
 
 def _run_forward_kl_baking_round(
@@ -69,10 +106,19 @@ def _run_forward_kl_baking_round(
     kl_renorm_topk: bool = True,
     max_steps_override: int | None = None,
     stylometric_scorer: Callable[[list[str]], float] | None = None,
+    teacher_adapter: str | None = None,
 ) -> dict[str, Any]:
-    """Run one Prompt Baking round minimizing shifted merged top-256 Forward KL on `trajectories`."""
+    """
+    Run one Prompt Baking round minimizing the shifted truncated merged top-K Forward KL on `trajectories`.
+
+    `teacher_adapter=None` uses the base model as teacher (Round 1); a PEFT adapter name uses that
+    frozen adapter (Prompt Pursuit). Only parameters of the active student adapter are optimized.
+    """
     valid_trajs = [t for t in trajectories if t.get("response", "").strip()]
-    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    teacher_ctx = teacher_context_factory(model, teacher_adapter)
+    trainable_params = [
+        p for n, p in model.named_parameters() if p.requires_grad and f".{TEACHER_ADAPTER}." not in n
+    ]
     total_updates = max(1, (len(valid_trajs) * epochs) // grad_accum)
     if max_steps_override is not None:
         total_updates = min(total_updates, max_steps_override)
@@ -85,6 +131,7 @@ def _run_forward_kl_baking_round(
     step = 0
     total_tokens = 0
     accum_kls: list[float] = []
+    accum_cov: list[dict[str, float]] = []
     optimizer.zero_grad(set_to_none=True)
     model.train()
 
@@ -118,36 +165,23 @@ def _run_forward_kl_baking_round(
             s_full = torch.cat([torch.tensor(s_prompt_ids, dtype=torch.long, device=model.device), resp_t]).unsqueeze(0)
             t_full = torch.cat([torch.tensor(t_prompt_ids, dtype=torch.long, device=model.device), resp_t]).unsqueeze(0)
 
-            # Compute merged top-256 union and frozen teacher logprobs via `disable_adapter()`.
-            with torch.no_grad():
-                s_probe = slice_response_predicting_logits(
-                    model(input_ids=s_full, use_cache=False).logits, resp_len
-                )
-                _, s_topk = extract_chunked_topk_logprobs(s_probe, k=kl_topk, chunk_size=64)
-                del s_probe
-
-                with model.disable_adapter():
-                    t_logits = slice_response_predicting_logits(
-                        model(input_ids=t_full, use_cache=False).logits, resp_len
-                    )
-                    _, t_topk = extract_chunked_topk_logprobs(t_logits, k=kl_topk, chunk_size=64)
-                    merged_idx = merge_topk_indices(s_topk, t_topk)
-                    t_lp = gather_chunked_logprobs_at_indices(t_logits, merged_idx, chunk_size=64).detach()
-                    del t_logits
-
-            # Student forward pass with gradients -> exact Forward KL (`D_KL(teacher || student)`).
-            s_logits = slice_response_predicting_logits(
-                model(input_ids=s_full, use_cache=False).logits, resp_len
+            # Student probe -> frozen teacher (theta_0 or theta_i adapter) -> student grad pass.
+            token_kl, coverage = teacher_student_merged_topk_kl(
+                model,
+                student_ids=s_full,
+                teacher_ids=t_full,
+                response_length=resp_len,
+                teacher_context=teacher_ctx,
+                topk=kl_topk,
+                direction="forward",
+                renorm_topk=kl_renorm_topk,
             )
-            s_lp = gather_chunked_logprobs_at_indices(s_logits, merged_idx, chunk_size=64)
-            token_kl = kl_from_merged_logprobs(
-                student_lp=s_lp, teacher_lp=t_lp, direction="forward", renorm_topk=kl_renorm_topk
-            )
+            accum_cov.append(coverage)
             loss = token_kl.mean() / grad_accum
             if torch.isfinite(loss):
                 loss.backward()
                 accum_kls.append(float(token_kl.mean().detach().item()))
-            del s_logits, s_lp, t_lp, merged_idx, token_kl
+            del token_kl
 
             if (idx + 1) % grad_accum == 0:
                 grad_norm = float(torch.nn.utils.clip_grad_norm_(trainable_params, 1.0).item())
@@ -156,11 +190,17 @@ def _run_forward_kl_baking_round(
                 optimizer.zero_grad(set_to_none=True)
                 step += 1
                 mean_kl = sum(accum_kls) / max(len(accum_kls), 1)
+                mean_cov = {
+                    k: round(sum(c[k] for c in accum_cov) / max(len(accum_cov), 1), 5)
+                    for k in ("student_mass_on_merged_topk", "teacher_mass_on_merged_topk")
+                }
                 accum_kls.clear()
+                accum_cov.clear()
 
                 metrics: dict[str, Any] = {
                     "stage": f"prompt_baking_r{round_idx}",
                     "forward_kl": round(mean_kl, 5),
+                    **mean_cov,
                     "grad_norm": round(grad_norm, 4),
                     "learning_rate": float(scheduler.get_last_lr()[0]),
                     "total_tokens_seen": total_tokens,
@@ -174,7 +214,7 @@ def _run_forward_kl_baking_round(
 
         # Save half-baked epoch checkpoint cleanly.
         ep_dir = out_dir / f"round{round_idx}_epoch{epoch}"
-        model.save_pretrained(str(ep_dir))
+        model.save_pretrained(str(ep_dir), selected_adapters=[STUDENT_ADAPTER])
 
     return {"round": round_idx, "steps": step, "total_tokens": total_tokens}
 
@@ -245,9 +285,12 @@ def train_prompt_baking(
                 lora_dropout=float(lora_cfg["lora_dropout"]),
             )
         else:
+            # Prompt Pursuit: student starts from theta_i (trainable `default`), teacher = frozen theta_i copy.
             model, tokenizer = load_qwen35_with_adapter(
                 str(current_adapter), model_id=model_id, quantize_4bit=True, is_trainable=True
             )
+            model.load_adapter(str(current_adapter), adapter_name=TEACHER_ADAPTER, is_trainable=False)
+            model.set_adapter(STUDENT_ADAPTER)
 
         r_stat = _run_forward_kl_baking_round(
             model=model,
@@ -263,11 +306,12 @@ def train_prompt_baking(
             kl_renorm_topk=bool(run_cfg.get("kl_renorm_topk", True)),
             max_steps_override=max_steps_override,
             stylometric_scorer=stylometric_scorer,
+            teacher_adapter=None if current_adapter is None else TEACHER_ADAPTER,
         )
         round_stats.append(r_stat)
 
         current_adapter = run_dir / f"round{r_idx}_final"
-        model.save_pretrained(str(current_adapter))
+        model.save_pretrained(str(current_adapter), selected_adapters=[STUDENT_ADAPTER])
         tokenizer.save_pretrained(str(current_adapter))
         del model, tokenizer
         release_gpu_memory()
