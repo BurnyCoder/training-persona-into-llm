@@ -35,6 +35,7 @@ from src.eval.robustness import analyze_lexical_markers
 from src.eval.stats import across_seed_summary
 from src.eval.stylometric_clf import DualPinkieStylometricEvaluator, train_dual_stylometric_classifiers
 from src.interp.persona_vectors import (
+    NEUTRAL_ASSISTANT_SYSTEM_PROMPT,
     HybridActivationIntervener,
     extract_persona_vectors,
     make_random_orthogonal_vector,
@@ -284,7 +285,10 @@ def cmd_extract_persona_vectors(args: argparse.Namespace) -> None:
         manifest_path=paths.data_dir / "mlp_episode_splits.json",
     )
 
-    # 1. Generate pos (Pinkie prompted), neg (unprompted), and contrastive (Twilight prompted) responses.
+    # 1. Generate pos (Pinkie prompted), neg (neutral-assistant prompted), and contrastive (Twilight
+    # prompted) responses. Negatives get a system instruction of the same kind as the positives
+    # (upstream persona_vectors `eval/eval_persona.py` L146-155), so the contrast is persona vs.
+    # neutral persona, not "long system prompt present" vs. "no system turn".
     model, tokenizer = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=False)
     pos_prompts = [
         format_chat_prompt(
@@ -296,7 +300,7 @@ def cmd_extract_persona_vectors(args: argparse.Namespace) -> None:
         for p in val_prompts
     ]
     neg_prompts = [
-        format_chat_prompt(tokenizer, p["prompt"], system_prompt=None, enable_thinking=False)
+        format_chat_prompt(tokenizer, p["prompt"], system_prompt=NEUTRAL_ASSISTANT_SYSTEM_PROMPT, enable_thinking=False)
         for p in val_prompts
     ]
     twi_sys = constitution["contrastive_character"]["system_prompt"]
@@ -359,6 +363,9 @@ def cmd_extract_persona_vectors(args: argparse.Namespace) -> None:
     pv_meta = {
         "effective_pair_count": pinkie_pv["effective_pair_count"],
         "total_candidate_pairs": pinkie_pv["total_candidate_pairs"],
+        "pairs_passing_filter": pinkie_pv["pairs_passing_filter"],
+        "filter_fallback": pinkie_pv["filter_fallback"],
+        "negative_system_prompt": NEUTRAL_ASSISTANT_SYSTEM_PROMPT,
         "layer_types": pinkie_pv["layer_types"],
         "pinkie_vs_twilight_cosine_by_layer": cos_per_layer,
     }

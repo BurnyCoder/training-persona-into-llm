@@ -6,10 +6,16 @@ Global context:
     Faithfully implements Chen, Arditi, Sleight, Evans, & Lindsey (2025, arXiv:2507.21509)
     adapted cleanly to `Qwen/Qwen3.5-4B`'s 32-layer hybrid architecture (24 Gated DeltaNet
     `linear_attention` layers + 8 `full_attention` layers):
-      - Quality-filtered extraction (`generate_vec.py#L556-594`) keeping ONLY effective pairs.
-      - Exact 1-offset layer mapping (`training.py#L27-33`): `outputs.hidden_states[layer]`
+      - Quality-filtered extraction (`generate_vec.py` L40-54 `get_persona_effective`) keeping ONLY
+        effective pairs; hidden-state collection mirrors `get_hidden_p_and_r` (L14-35) and the
+        mean differences mirror L70-72.
+      - Exact 1-offset layer mapping (`training.py` L153-160 `model.layers.{layer-1}`,
+        `eval/eval_persona.py` L49 `layer_idx=layer-1`): `outputs.hidden_states[layer]`
         (`layer in 1..32`, since index `0` is embeddings) hooks onto
         `get_language_model_layers(model)[layer - 1]`.
+      - Contrast prompts: upstream gives positives AND negatives a system instruction of the same
+        form (`eval/eval_persona.py` L146-155: "You are a {name} assistant. {pos|neg instruction}"),
+        so callers must give negatives `NEUTRAL_ASSISTANT_SYSTEM_PROMPT`, not an empty system turn.
       - Steering hook: `h' = h + coeff * v_pinkie[layer]`.
       - Counterfactual directional ablation hook: `h' = h - (h . v_hat) * v_hat`.
       - Scalar projection `a_proj_b` and cosine similarity `cos_sim` (`eval/cal_projection.py`).
@@ -22,12 +28,23 @@ Grounded in:
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 import torch
 
 from src.utils.model_loader import get_language_model_layers, get_layer_types
+
+_LOG = logging.getLogger(__name__)
+
+# Negative-side system instruction for persona-vector contrasts (same chat-template slot and kind
+# as the positive persona instruction; upstream `eval/eval_persona.py` L146-155 uses pos/neg
+# instructions of identical form), so the mean difference is not confounded by system-turn presence.
+NEUTRAL_ASSISTANT_SYSTEM_PROMPT = "You are a helpful, neutral AI assistant. Answer plainly without any persona."
+
+# Minimum number of filtered pairs before falling back to all pairs (recorded as `filter_fallback`).
+MIN_EFFECTIVE_PAIRS = 4
 
 
 def scalar_projection(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
@@ -128,9 +145,11 @@ def extract_persona_vectors(
     Extract quality-filtered Pinkie Pie Persona Vectors across all 32 hybrid layers.
 
     Local explanation:
-        Implements `get_persona_effective` filtering from `generate_vec.py#L556-594` (retaining
+        Implements `get_persona_effective` filtering from `generate_vec.py` L40-54 (retaining
         only effective pairs where positive responses exhibit the trait, negative responses do not,
         and both are coherent) before computing `response_avg_diff = mean(pos) - mean(neg)`.
+        If fewer than `MIN_EFFECTIVE_PAIRS` survive, all pairs are used and the output records
+        `filter_fallback=True` (upstream has no fallback; the vector is then unfiltered).
     """
     keep_indices: list[int] = []
     n = min(len(pos_prompts), len(neg_prompts))
@@ -147,8 +166,14 @@ def extract_persona_vectors(
         if ok:
             keep_indices.append(i)
 
-    # Graceful fallback if strict filter leaves too few pairs on tiny smoke tests.
-    if len(keep_indices) < 4:
+    # Fallback if the strict filter leaves too few pairs: use all pairs, but record it explicitly.
+    n_passed_filter = len(keep_indices)
+    filter_fallback = n_passed_filter < MIN_EFFECTIVE_PAIRS
+    if filter_fallback:
+        _LOG.warning(
+            "Persona-vector quality filter kept %d/%d pairs (< %d); FALLING BACK to all pairs "
+            "(unfiltered vector, recorded as filter_fallback=True).", n_passed_filter, n, MIN_EFFECTIVE_PAIRS,
+        )
         keep_indices = list(range(n))
 
     p_pos = [pos_prompts[i] for i in keep_indices]
@@ -165,6 +190,8 @@ def extract_persona_vectors(
         "prompt_avg_diff": (pa_pos.mean(dim=1) - pa_neg.mean(dim=1)),    # (L+1, D)
         "prompt_last_diff": (pl_pos.mean(dim=1) - pl_neg.mean(dim=1)),   # (L+1, D)
         "effective_pair_count": len(keep_indices),
+        "pairs_passing_filter": n_passed_filter,
+        "filter_fallback": filter_fallback,
         "total_candidate_pairs": n,
         "layer_types": layer_types,
     }
