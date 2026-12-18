@@ -14,6 +14,7 @@ Grounded in:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -108,7 +109,9 @@ class CanonPinkieRetriever:
         # Deterministic tie-breaking via stable negative sort + query hash fallback when all 0.
         if combined.max() <= 0.0:
             step = max(1, len(self.lines) // max(top_k, 1))
-            offset = abs(hash(query)) % len(self.lines)
+            # Built-in `hash(str)` is salted per process (PYTHONHASHSEED,
+            # https://docs.python.org/3/reference/datamodel.html#object.__hash__), so use a stable digest.
+            offset = int.from_bytes(hashlib.sha256(query.encode("utf-8")).digest()[:8], "big") % len(self.lines)
             indices = [(offset + i * step) % len(self.lines) for i in range(top_k)]
             return [self.lines[idx] for idx in indices]
 
