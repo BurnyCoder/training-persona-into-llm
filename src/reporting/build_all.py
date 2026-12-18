@@ -1558,10 +1558,11 @@ def build_all_reports() -> dict[str, Any]:
     # 1. Tables (Markdown + LaTeX macros), each also written to reports/generated/ for reuse.
     generate_markdown_and_latex_tables(results, gen_dir)
     blocks = {
+        "status": av.status_markdown(bundle, repo_counts, HF_COLLECTION),
         "preliminary_telemetry": av.telemetry_markdown(bundle),
         "side_by_side_comparison": av.side_by_side_markdown(bundle),
         "audit_findings": av.audit_findings_markdown(bundle, stylo_val),
-        "identity_spot_checks": av.identity_spot_checks_markdown(samples),
+        "identity_spot_checks": av.identity_spot_checks_markdown(samples, bundle),
         "live_excerpts_pinkie": av.live_excerpts_markdown(paths.results_dir, ["M1_oct_v2", "M1_oct_abliterated"]),
         "live_excerpts_nanachi": av.live_excerpts_markdown(paths.results_dir, ["M1_oct_nanachi", "M1_oct_nanachi_abliterated"]),
         "b0_b1_excerpts": av.b0_b1_excerpts_markdown(samples),
