@@ -5,9 +5,9 @@ Global context:
     Produces reusable, fully logged, resumable JSONL caches on `D:\\AI\\...\\cache`:
     1. `oct_dpo_pairs.jsonl` (for `M1_oct` & `A3_oct_dpo_only`):
        - `chosen`: frozen `Qwen/Qwen3.5-4B` conditioned on Pinkie constitution + top-3 canon RAG,
-         using OCT's verified `<think>` trait-prefill (`teacher.py#L438-465`) stripped after `</think>`.
+         using OCT's `<think>` trait-prefill (`teacher.py` L134-136) stripped after `</think>` (L154-162).
        - `rejected`: unprompted `Qwen/Qwen3.5-4B` (`enable_thinking=False`, zero system prompt).
-       - Filtered using OCT's punctuation & max-length checks (`data.py#L515-565`).
+       - Filtered using OCT's punctuation check (`data.py` L15-18) & <=1024-token length filter (L54-64).
     2. `teacher_nothink_cache.jsonl` (for `B4_offpolicy_sft_distill`, Review #1 confounder fix):
        - Frozen `Qwen/Qwen3.5-4B` with constitution + canon RAG and `enable_thinking=False`
          (matching `M2_opcd` and `M3_prompt_baking` teacher compute budget exactly!).
@@ -19,8 +19,10 @@ Global context:
 
 Grounded in:
     - Open Character Training (`maiush/OpenCharacterTraining`):
-      - `character/distillation/teacher.py#L438-465`
-      - `character/distillation/data.py#L515-565`
+      - `character/distillation/teacher.py` (195 lines: think prefill L134-136, sampling L139-147,
+        reasoning-trace parsing L154-162)
+      - `character/distillation/data.py` (69 lines: `check` L15-18, length filter L54-64)
+      - Line numbers verified against https://raw.githubusercontent.com/maiush/OpenCharacterTraining/main/
       - `character/introspection/self_reflection.py`
       - `character/introspection/self_interaction.py`
     - Prompt Baking (`AlexanderDetkov/Prompt-Baking/generate_data.py`)
@@ -105,8 +107,9 @@ def generate_batch_text(
 
     Local explanation:
         Tokenizes `rendered_prompts` with left padding, generates on the model's device with
-        upstream OCT sampling defaults (`temperature=0.7, top_p=0.95, repetition_penalty=1.1`,
-        matching `maiush/OpenCharacterTraining/character/utils.py#L106`), slices past the padded
+        upstream OCT sampling defaults (`temperature=0.7, top_p=0.95` as in
+        `character/distillation/teacher.py` L23-24 and `introspection/self_reflection.py` L57-58;
+        `repetition_penalty=1.1` as in `character/utils.py` L106 `gen_args`), slices past the padded
         input width `inputs["input_ids"].shape[1]`, and returns clean strings.
     """
     tokenizer.padding_side = "left"
@@ -303,7 +306,8 @@ def generate_oct_dpo_cache(
         - `chosen`: teacher with persona constitution (+ optional top-3 train-episode canon lines).
           When `use_think_prefill=True`, enables Qwen3.5 thinking and prefills `<think>` with
           `constitution['teacher_think_prefill']`, then strips `</think>` so the student learns
-          clean direct responses (matching `OpenCharacterTraining/teacher.py#L438-465`).
+          clean direct responses (matching `OpenCharacterTraining/character/distillation/teacher.py`
+          L134-136 prefill and L154-162 parsing).
         - `rejected`: unprompted base student with zero system prompt (`enable_thinking=False`),
           optionally reusing exact-prompt verified unprompted completions from `reuse_rejected_from`.
         - Logs every single generated pair without truncation to `logger.log_llm_io`.
