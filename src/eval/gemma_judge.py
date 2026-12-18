@@ -31,6 +31,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from src.eval.stats import bootstrap_ci
 from src.utils.logging_utils import RunLogger
 
 
@@ -376,8 +377,6 @@ def summarize_pairwise(pair_list: list[dict[str, Any]]) -> dict[str, Any]:
         only; `n_items`, `n_invalid` and `invalid_rate` report the exclusion so a high exclusion
         rate is visible rather than silently pulling W_pair toward 0.5.
     """
-    from src.eval.stats import bootstrap_ci
-
     valid = [p for p in pair_list if p.get("valid", p.get("win_prob_a") is not None)]
     n_valid = len(valid)
     n_a = sum(1 for p in valid if p["consistent_winner"] == "A")
