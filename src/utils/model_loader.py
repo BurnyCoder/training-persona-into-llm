@@ -48,7 +48,7 @@ def release_gpu_memory(*objects: Any) -> None:
     for obj in objects:
         del obj
     gc.collect()
-    if torch.cuda.is_available():
+    if cuda_device_visible():
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
         torch.cuda.ipc_collect()
@@ -69,7 +69,7 @@ def cuda_device_visible() -> bool:
 
 def get_vram_stats_mb() -> dict[str, float]:
     """Return current and peak allocated CUDA memory in MiB for telemetry logging."""
-    if not torch.cuda.is_available():
+    if not cuda_device_visible():
         return {"allocated_mb": 0.0, "reserved_mb": 0.0, "max_allocated_mb": 0.0}
     return {
         "allocated_mb": round(torch.cuda.memory_allocated() / (1024**2), 1),
