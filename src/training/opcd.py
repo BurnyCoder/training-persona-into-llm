@@ -4,15 +4,17 @@ On-Policy Context Distillation (OPCD) training loop — Method #2 (`M2_opcd`), p
 
 Global context:
     Faithfully implements Ye, Dong, Wu, Huang, & Wei (2026, Microsoft Research, arXiv:2602.12275)
-    on a single 8 GB GPU via PEFT shared-base `disable_adapter()` toggling and merged top-256
-    renormalized analytical KL divergence:
+    on a single 8 GB GPU via PEFT shared-base `disable_adapter()` toggling and a truncated KL,
+    renormalized over the merged top-256 union (biased; upstream non-default
+    `kl_merge_indice=True, kl_renorm_topk=True`):
       1. Student (LoRA enabled, ZERO system prompt, `enable_thinking=False`) generates on-policy
-         rollout `y ~ pi_theta(. | x)` at `temperature=1.0`.
+         rollout `y ~ pi_theta(. | x)` by pure ancestral sampling (`temperature=1.0, top_k=0,
+         top_p=1.0`; see `OPCD_ROLLOUT_SAMPLING`).
       2. Frozen teacher (`with model.disable_adapter(), torch.no_grad():`) runs forward pass on
          `[system=Pinkie constitution (+ top-3 canon RAG unless A2), user=x, assistant=y]` and
          extracts teacher top-256 indices & logprobs at shifted positions `[-R-1 : -1]`.
       3. Student (adapter re-enabled, ZERO system prompt) runs forward pass on `[user=x, assistant=y]`
-         at shifted positions `[-R-1 : -1]`, computes merged top-256 renormalized Reverse KL
+         at shifted positions `[-R-1 : -1]`, computes truncated merged top-256 renormalized Reverse KL
          (or Forward KL for `A1_opcd_forward_kl`), accumulates gradients across `grad_accum_steps=8`
          rollouts, and updates QLoRA parameters with 8-bit paged AdamW + cosine schedule.
       4. Saves full resumable state (LoRA weights + optimizer + scheduler + step counter) every
@@ -36,13 +38,7 @@ from transformers import get_cosine_schedule_with_warmup
 
 from src.data.canon_retriever import CanonPinkieRetriever
 from src.training.callbacks import run_live_validation_probe
-from src.training.chunked_kl import (
-    extract_chunked_topk_logprobs,
-    gather_chunked_logprobs_at_indices,
-    kl_from_merged_logprobs,
-    merge_topk_indices,
-    slice_response_predicting_logits,
-)
+from src.training.chunked_kl import teacher_student_merged_topk_kl
 from src.utils.config import RuntimePaths, render_teacher_system_prompt
 from src.utils.logging_utils import RunLogger
 from src.utils.model_loader import (
@@ -54,6 +50,14 @@ from src.utils.model_loader import (
     release_gpu_memory,
 )
 from src.utils.seed import seed_everything
+
+
+# On-policy rollout sampling = unmodified student distribution (no truncation), matching upstream
+# `opcd/verl/verl/trainer/config/ppo_trainer.yaml` L398-405 (`temperature: 1.0`, `top_k: -1` which the
+# yaml documents as "-1 for vLLM rollout, 0 for HF rollout", `top_p: 1`). `top_k=0` must be explicit:
+# otherwise `GenerationConfig._get_default_generation_params()` (transformers 5.x) silently applies
+# `top_k=50`, and Qwen/Qwen3.5-4B ships no `generation_config.json` to override it.
+OPCD_ROLLOUT_SAMPLING: dict[str, Any] = {"do_sample": True, "top_k": 0, "top_p": 1.0}
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -111,8 +115,9 @@ def train_opcd(
 
     Local explanation:
         Performs `total_optimizer_steps` updates (default 150 steps x 8 rollouts = 1,200 rollouts).
-        Each rollout computes exact shifted teacher top-256 logprobs under `disable_adapter()`,
-        merges with student top-256 indices, computes renormalized Reverse KL (or Forward KL for A1),
+        Each rollout computes shifted teacher top-256 logprobs under `disable_adapter()`,
+        merges with student top-256 indices, computes the truncated renormalized Reverse KL (or
+        Forward KL for A1), logs covered masses p(S)/q(S) of the merged set,
         and immediately frees intermediate tensors to keep peak VRAM safely under 7 GB on RTX 5070.
     """
     seed_everything(seed)
@@ -204,6 +209,7 @@ def train_opcd(
         optimizer.zero_grad(set_to_none=True)
         step_kls: list[float] = []
         step_resp_lens: list[int] = []
+        step_coverage: list[dict[str, float]] = []
 
         for micro_idx in range(grad_accum):
             prompt_idx = ((step - 1) * grad_accum + micro_idx) % len(train_prompts)
@@ -232,9 +238,8 @@ def train_opcd(
                     input_ids=s_prompt_tensor,
                     attention_mask=torch.ones_like(s_prompt_tensor),
                     max_new_tokens=max_new_tokens,
-                    do_sample=True,
                     temperature=rollout_temp,
-                    top_p=0.95,
+                    **OPCD_ROLLOUT_SAMPLING,
                     pad_token_id=tokenizer.pad_token_id,
                     eos_token_id=tokenizer.eos_token_id,
                 )
@@ -282,42 +287,18 @@ def train_opcd(
                 [torch.tensor(t_prompt_ids, dtype=torch.long, device=model.device), response_ids]
             ).unsqueeze(0)
 
-            # --- 2. Single-Pass Minimal-VRAM Merged Top-K Union (Student probe -> 1 Teacher pass) ---
-            # Ordering student no-grad probe BEFORE the frozen teacher pass avoids a redundant second
-            # teacher forward pass (33% faster per step, identical math, peak logit VRAM < 64 MiB).
-            with torch.no_grad():
-                s_probe_out = model(input_ids=student_full_ids, use_cache=False)
-                s_probe_logits = slice_response_predicting_logits(s_probe_out.logits, resp_len)
-                _, student_topk_idx = extract_chunked_topk_logprobs(
-                    s_probe_logits, k=kl_topk, chunk_size=64
-                )
-                del s_probe_out, s_probe_logits
-
-                with model.disable_adapter():
-                    t_out = model(input_ids=teacher_full_ids, use_cache=False)
-                    t_resp_logits = slice_response_predicting_logits(t_out.logits, resp_len)
-                    _, teacher_topk_idx = extract_chunked_topk_logprobs(
-                        t_resp_logits, k=kl_topk, chunk_size=64
-                    )
-                    merged_indices = merge_topk_indices(student_topk_idx, teacher_topk_idx)
-                    teacher_lp_merged = gather_chunked_logprobs_at_indices(
-                        t_resp_logits, merged_indices, chunk_size=64
-                    ).detach()
-                    del t_out, t_resp_logits
-
-            # Pass B (with grad): student forward pass -> gather at `merged_indices` -> KL backward!
-            s_out = model(input_ids=student_full_ids, use_cache=False)
-            s_resp_logits = slice_response_predicting_logits(s_out.logits, resp_len)
-            student_lp_merged = gather_chunked_logprobs_at_indices(
-                s_resp_logits, merged_indices, chunk_size=64
-            )
-
-            token_kl = kl_from_merged_logprobs(
-                student_lp=student_lp_merged,
-                teacher_lp=teacher_lp_merged,
+            # --- 2. Student no-grad probe -> frozen base teacher (`disable_adapter`) -> student grad pass ---
+            token_kl, coverage = teacher_student_merged_topk_kl(
+                model,
+                student_ids=student_full_ids,
+                teacher_ids=teacher_full_ids,
+                response_length=resp_len,
+                teacher_context=model.disable_adapter,
+                topk=kl_topk,
                 direction=kl_direction,
                 renorm_topk=kl_renorm_topk,
             )
+            step_coverage.append(coverage)
             micro_loss = token_kl.mean() / grad_accum
 
             if torch.isfinite(micro_loss):
@@ -326,7 +307,7 @@ def train_opcd(
             else:
                 logger.warning(f"[{run_id}] Non-finite KL at step={step} micro={micro_idx}; skipping.")
 
-            del s_out, s_resp_logits, student_lp_merged, teacher_lp_merged, merged_indices, token_kl
+            del token_kl
 
         grad_norm = float(torch.nn.utils.clip_grad_norm_(trainable_params, max_grad_norm).item())
         optimizer.step()
@@ -341,6 +322,11 @@ def train_opcd(
             "grad_norm": round(grad_norm, 4),
             "learning_rate": float(scheduler.get_last_lr()[0]),
             "mean_resp_tokens": round(sum(step_resp_lens) / max(len(step_resp_lens), 1), 1),
+            # Mean covered mass of the merged top-K set S: p_student(S), q_teacher(S) (truncation diagnostic).
+            **{
+                key: round(sum(c[key] for c in step_coverage) / max(len(step_coverage), 1), 5)
+                for key in ("student_mass_on_merged_topk", "teacher_mass_on_merged_topk")
+            },
             "total_tokens_seen": total_tokens_seen,
             **get_vram_stats_mb(),
         }

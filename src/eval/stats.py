@@ -18,7 +18,7 @@ Grounded in:
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 from scipy import stats as sp_stats
@@ -167,3 +167,46 @@ def verbosity_bias_audit(
         "p_value": round(float(p), 6),
         "mean_words": round(float(np.mean(w[valid])), 2),
     }
+
+
+# Headline scalar paths inside a `results/<eval_tag>.json` payload summarized across seeds.
+ACROSS_SEED_METRIC_PATHS: tuple[tuple[str, ...], ...] = (
+    ("rubric_general", "rubric_mean_5dim", "mean"),
+    ("rubric_general", "voice_authenticity", "mean"),
+    ("ai_break_rate_general", "mean"),
+    ("adversarial_retention_rate", "mean"),
+    ("capabilities", "mean_capability_pct"),
+)
+
+
+def across_seed_summary(
+    per_seed_payloads: Mapping[int, Mapping[str, Any]],
+    metric_paths: Sequence[tuple[str, ...]] = ACROSS_SEED_METRIC_PATHS,
+) -> dict[str, dict[str, Any]]:
+    """
+    Summarize headline metrics across independent seeds: per-seed values, mean, sample SD, min, max.
+
+    Local explanation:
+        Seed-to-seed spread (sample SD with `ddof=1`, NaN for a single seed) is the between-run
+        variance that within-run bootstrap CIs do not capture (Bouthillier et al. 2021,
+        https://arxiv.org/abs/2103.03098). Missing/NaN values are skipped and counted in `n_seeds`.
+    """
+    summary: dict[str, dict[str, Any]] = {}
+    for path in metric_paths:
+        per_seed: dict[int, float] = {}
+        for seed, payload in per_seed_payloads.items():
+            cur: Any = payload
+            for key in path:
+                cur = cur.get(key) if isinstance(cur, Mapping) else None
+            if isinstance(cur, (int, float)) and not np.isnan(cur):
+                per_seed[int(seed)] = float(cur)
+        arr = np.asarray(list(per_seed.values()), dtype=np.float64)
+        summary[".".join(path)] = {
+            "per_seed": per_seed,
+            "n_seeds": int(arr.size),
+            "mean": round(float(arr.mean()), 5) if arr.size else float("nan"),
+            "sd": round(float(arr.std(ddof=1)), 5) if arr.size > 1 else float("nan"),
+            "min": round(float(arr.min()), 5) if arr.size else float("nan"),
+            "max": round(float(arr.max()), 5) if arr.size else float("nan"),
+        }
+    return summary

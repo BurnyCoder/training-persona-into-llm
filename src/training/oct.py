@@ -36,18 +36,23 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+import numpy as np
 import torch
 from datasets import Dataset
 from trl import DPOConfig, DPOTrainer, SFTConfig, SFTTrainer
 
 from src.data.canon_retriever import CanonPinkieRetriever
 from src.data.teacher_cache import (
+    DEFAULT_INTROSPECTION_INTERACTION_MAX_NEW_TOKENS,
+    DEFAULT_INTROSPECTION_REFLECTION_MAX_NEW_TOKENS,
+    DEFAULT_REJECTED_MAX_NEW_TOKENS,
     MIRROR_POOL_SIMPLIFIED_SYSTEM,
     generate_oct_dpo_cache,
     generate_oct_dpo_cache_openrouter,
     generate_oct_introspection_cache,
     generate_unprompted_rejected_cache,
     get_simplified_self_interaction_system,
+    is_teacher_finished,
     load_reusable_rejected_map,
 )
 from src.training.callbacks import LiveDashboardTrainerCallback
@@ -64,6 +69,40 @@ from src.utils.model_loader import (
     resolve_trainer_optimizer,
 )
 from src.utils.seed import seed_everything
+
+
+class ComponentLoggingDPOTrainer(DPOTrainer):
+    """
+    TRL `DPOTrainer` that additionally logs the DPO sigmoid term and the auxiliary SFT/NLL term.
+
+    Local explanation:
+        TRL 1.20 `DPOTrainer._compute_loss` (`trl/trainer/dpo_trainer.py` L1516-1671) adds
+        `loss_weight * per_sequence_loss.mean()` over `loss_type` without logging each term, but
+        buffers `rewards/margins = beta * (chosen_logratios - rejected_logratios)` per micro-batch
+        (L1737-1740) until `log()` (L1842-1851) averages and clears the buffer. With
+        `per_device_train_batch_size=1`, the default `f_divergence_type="reverse_kl"` and no WPO
+        weighting, the sigmoid term of one micro-batch is exactly `softplus(-margin)`
+        (`-logsigmoid(beta * delta)`, L1518-1519), so `dpo_sigmoid_loss` below is the exact mean
+        over the logging window. `sft_nll_loss = (loss - w_sigmoid * dpo_sigmoid_loss) / w_sft` is
+        DERIVED from the Trainer's window-mean total `loss` (exact up to float error under the same
+        assumptions); it is the mean chosen-token NLL that TRL's `"sft"` term computes (L1626-1633).
+    """
+
+    def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
+        margins = self._metrics["train"].get("rewards/margins", []) if self.model.training else []
+        weights = dict(zip(self.loss_types, self.loss_weights))
+        exact = (
+            self.args.per_device_train_batch_size == 1
+            and self.args.world_size == 1  # gathered margins would otherwise be cross-process means
+            and self.f_divergence_type == "reverse_kl"
+        )
+        if margins and "loss" in logs and "sigmoid" in weights and exact and not self.use_weighting:
+            # softplus(-m) = log(1 + exp(-m)) computed stably via logaddexp (NumPy docs).
+            sigmoid_term = float(np.mean(np.logaddexp(0.0, -np.asarray(margins, dtype=np.float64))))
+            logs["dpo_sigmoid_loss"] = sigmoid_term
+            if weights.get("sft"):
+                logs["sft_nll_loss"] = (float(logs["loss"]) - weights["sigmoid"] * sigmoid_term) / weights["sft"]
+        super().log(logs, start_time)
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -91,6 +130,7 @@ def format_dpo_dataset_zero_sys(
     dpo_rows: list[dict[str, Any]],
     tokenizer: Any,
     max_seq_tokens: int = 1024,
+    require_finished_teacher: bool = False,
 ) -> Dataset:
     """
     Convert cached OCT `(prompt, chosen_text, rejected_text)` records into TRL DPO Dataset.
@@ -99,10 +139,14 @@ def format_dpo_dataset_zero_sys(
         Explicitly renders every prompt using `format_chat_prompt(..., system_prompt=None,
         enable_thinking=False)` so ZERO system-prompt tokens ever enter DPO training, and
         filters out incomplete/overlength examples matching `OCT/character/distillation/data.py`.
+        With `require_finished_teacher=True`, rows whose recorded `teacher_finish_reason` is not a
+        natural stop (e.g. `"length"`) are dropped even if a cache built without the check marked them valid.
     """
     formatted: list[dict[str, str]] = []
     for row in dpo_rows:
         if not row.get("valid", True):
+            continue
+        if require_finished_teacher and "teacher_finish_reason" in row and not is_teacher_finished(row["teacher_finish_reason"]):
             continue
         chosen_text = (row.get("chosen_text") or "").strip()
         rejected_text = (row.get("rejected_text") or "").strip()
@@ -468,6 +512,7 @@ def ensure_oct_dpo_cache(
                     logger=logger,
                     existing_sources=effective_reuse,
                     batch_size=rej_bs,
+                    max_new_tokens=int(run_cfg.get("rejected_max_new_tokens", DEFAULT_REJECTED_MAX_NEW_TOKENS)),
                 )
                 del gen_model, gen_tok
                 release_gpu_memory()
@@ -487,6 +532,7 @@ def ensure_oct_dpo_cache(
                 max_tokens=int(run_cfg.get("teacher_max_tokens", 1024)),
                 reasoning_effort=str(run_cfg.get("teacher_reasoning_effort", "low")),
                 recovery_passes=rec_passes,
+                require_finished_teacher=bool(run_cfg.get("require_finished_teacher", True)),
             )
         else:
             dpo_gen_bs = recommend_inference_batch_size(default_8gb=8, high_vram_target=60)
@@ -506,6 +552,7 @@ def ensure_oct_dpo_cache(
                 batch_size=dpo_gen_bs,
                 use_think_prefill=bool(run_cfg.get("teacher_think_prefill", True)),
                 reuse_rejected_from=reuse_rej_paths,
+                max_new_tokens_rejected=int(run_cfg.get("rejected_max_new_tokens", DEFAULT_REJECTED_MAX_NEW_TOKENS)),
             )
             del gen_model, gen_tok
             release_gpu_memory()
@@ -601,7 +648,12 @@ def run_oct_stage1_dpo(
     )
 
     dpo_rows = _read_jsonl(dpo_cache_path)
-    train_dataset = format_dpo_dataset_zero_sys(dpo_rows, tokenizer, max_seq_tokens=1024)
+    train_dataset = format_dpo_dataset_zero_sys(
+        dpo_rows,
+        tokenizer,
+        max_seq_tokens=1024,
+        require_finished_teacher=bool(run_cfg.get("require_finished_teacher", True)),
+    )
     logger.info(f"[{run_id}] Stage 1 DPO+NLL dataset size: {len(train_dataset)} valid pairs.")
 
     stage1_dir = paths.checkpoints_dir / f"{run_id}_seed{seed}_stage1_dpo"
@@ -650,7 +702,7 @@ def run_oct_stage1_dpo(
         probe_metric_name=probe_metric_name,
     )
 
-    trainer = DPOTrainer(
+    trainer = ComponentLoggingDPOTrainer(
         model=model,
         ref_model=None,  # TRL freezes a reference copy/disable_adapter cleanly on PEFT!
         args=dpo_args,
@@ -753,6 +805,12 @@ def run_oct_stage2_introspection_sft(
             interaction_turns=6,
             batch_size=intro_bs,
             seed=seed,
+            reflection_max_new_tokens=int(
+                run_cfg.get("introspection_reflection_max_new_tokens", DEFAULT_INTROSPECTION_REFLECTION_MAX_NEW_TOKENS)
+            ),
+            interaction_max_new_tokens=int(
+                run_cfg.get("introspection_interaction_max_new_tokens", DEFAULT_INTROSPECTION_INTERACTION_MAX_NEW_TOKENS)
+            ),
         )
         del gen_model, gen_tok
         release_gpu_memory()

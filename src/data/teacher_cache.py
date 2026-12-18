@@ -5,9 +5,9 @@ Global context:
     Produces reusable, fully logged, resumable JSONL caches on `D:\\AI\\...\\cache`:
     1. `oct_dpo_pairs.jsonl` (for `M1_oct` & `A3_oct_dpo_only`):
        - `chosen`: frozen `Qwen/Qwen3.5-4B` conditioned on Pinkie constitution + top-3 canon RAG,
-         using OCT's verified `<think>` trait-prefill (`teacher.py#L438-465`) stripped after `</think>`.
+         using OCT's `<think>` trait-prefill (`teacher.py` L134-136) stripped after `</think>` (L154-162).
        - `rejected`: unprompted `Qwen/Qwen3.5-4B` (`enable_thinking=False`, zero system prompt).
-       - Filtered using OCT's punctuation & max-length checks (`data.py#L515-565`).
+       - Filtered using OCT's punctuation check (`data.py` L15-18) & <=1024-token length filter (L54-64).
     2. `teacher_nothink_cache.jsonl` (for `B4_offpolicy_sft_distill`, Review #1 confounder fix):
        - Frozen `Qwen/Qwen3.5-4B` with constitution + canon RAG and `enable_thinking=False`
          (matching `M2_opcd` and `M3_prompt_baking` teacher compute budget exactly!).
@@ -19,8 +19,10 @@ Global context:
 
 Grounded in:
     - Open Character Training (`maiush/OpenCharacterTraining`):
-      - `character/distillation/teacher.py#L438-465`
-      - `character/distillation/data.py#L515-565`
+      - `character/distillation/teacher.py` (195 lines: think prefill L134-136, sampling L139-147,
+        reasoning-trace parsing L154-162)
+      - `character/distillation/data.py` (69 lines: `check` L15-18, length filter L54-64)
+      - Line numbers verified against https://raw.githubusercontent.com/maiush/OpenCharacterTraining/main/
       - `character/introspection/self_reflection.py`
       - `character/introspection/self_interaction.py`
     - Prompt Baking (`AlexanderDetkov/Prompt-Baking/generate_data.py`)
@@ -51,6 +53,27 @@ from src.utils.model_loader import format_chat_prompt
 # Expressive terminal tilde characters (e.g., Nanachi's `"naaa~"`, fullwidth `"～"`, wave dash `"〜"`)
 # which Unicode categorizes as `Sm` (Math Symbol) rather than `P` (Punctuation).
 _EXPRESSIVE_TERMINAL_CHARS = frozenset({"~", "～", "〜"})
+
+
+# Generation caps for FUTURE runs = upstream OpenCharacterTraining defaults (verified against
+# https://raw.githubusercontent.com/maiush/OpenCharacterTraining/main/character/...):
+#   introspection/self_reflection.py L55 `max_new_tokens = 2048`,
+#   introspection/self_interaction.py L89 `max_new_tokens = 1024`,
+#   distillation/student.py L20 `max_new_tokens: int = 4096` (rejected); data.py L54-64 later drops
+#   pairs above 1024 prompt+response tokens, so 2048 is already non-binding for kept pairs.
+# Published runs (M1_oct*, see configs/experiments.yaml) keep their pre-audit caps 512/280/640 explicitly.
+DEFAULT_INTROSPECTION_REFLECTION_MAX_NEW_TOKENS = 2048
+DEFAULT_INTROSPECTION_INTERACTION_MAX_NEW_TOKENS = 1024
+DEFAULT_REJECTED_MAX_NEW_TOKENS = 2048
+
+# OpenRouter / OpenAI-compatible `finish_reason` values meaning the teacher ended on its own (EOS)
+# rather than hitting `max_tokens` ("length") or a filter (https://openrouter.ai/docs/api-reference/overview).
+FINISHED_TEACHER_REASONS = frozenset({"stop", "eos", "end_turn"})
+
+
+def is_teacher_finished(finish_reason: str | None) -> bool:
+    """Return True iff the teacher completion terminated naturally (not truncated by the token cap)."""
+    return str(finish_reason or "").strip().lower() in FINISHED_TEACHER_REASONS
 
 
 def ends_with_punctuation(text: str) -> bool:
@@ -105,8 +128,9 @@ def generate_batch_text(
 
     Local explanation:
         Tokenizes `rendered_prompts` with left padding, generates on the model's device with
-        upstream OCT sampling defaults (`temperature=0.7, top_p=0.95, repetition_penalty=1.1`,
-        matching `maiush/OpenCharacterTraining/character/utils.py#L106`), slices past the padded
+        upstream OCT sampling defaults (`temperature=0.7, top_p=0.95` as in
+        `character/distillation/teacher.py` L23-24 and `introspection/self_reflection.py` L57-58;
+        `repetition_penalty=1.1` as in `character/utils.py` L106 `gen_args`), slices past the padded
         input width `inputs["input_ids"].shape[1]`, and returns clean strings.
     """
     tokenizer.padding_side = "left"
@@ -205,7 +229,7 @@ def generate_unprompted_rejected_cache(
     logger: RunLogger,
     existing_sources: Path | list[Path] | None = None,
     batch_size: int = 8,
-    max_new_tokens: int = 640,
+    max_new_tokens: int = DEFAULT_REJECTED_MAX_NEW_TOKENS,
     temperature: float = 0.7,
 ) -> Path:
     """
@@ -292,7 +316,7 @@ def generate_oct_dpo_cache(
     batch_size: int = 8,
     use_think_prefill: bool = True,
     max_new_tokens_chosen: int = 768,
-    max_new_tokens_rejected: int = 640,
+    max_new_tokens_rejected: int = DEFAULT_REJECTED_MAX_NEW_TOKENS,
     temperature: float = 0.7,
     reuse_rejected_from: Path | None = None,
 ) -> Path:
@@ -303,7 +327,8 @@ def generate_oct_dpo_cache(
         - `chosen`: teacher with persona constitution (+ optional top-3 train-episode canon lines).
           When `use_think_prefill=True`, enables Qwen3.5 thinking and prefills `<think>` with
           `constitution['teacher_think_prefill']`, then strips `</think>` so the student learns
-          clean direct responses (matching `OpenCharacterTraining/teacher.py#L438-465`).
+          clean direct responses (matching `OpenCharacterTraining/character/distillation/teacher.py`
+          L134-136 prefill and L154-162 parsing).
         - `rejected`: unprompted base student with zero system prompt (`enable_thinking=False`),
           optionally reusing exact-prompt verified unprompted completions from `reuse_rejected_from`.
         - Logs every single generated pair without truncation to `logger.log_llm_io`.
@@ -585,6 +610,7 @@ def generate_oct_dpo_cache_openrouter(
     reasoning_effort: str | None = "low",
     recovery_passes: int = 2,
     recovery_cooldown_s: float = 5.0,
+    require_finished_teacher: bool = True,
 ) -> Path:
     """
     Generate resumable OCT Stage-1 `(prompt, chosen, rejected)` preference pairs using an
@@ -601,6 +627,9 @@ def generate_oct_dpo_cache_openrouter(
         - Logs every untruncated prompt/output to `logger.log_llm_io`, tracks cumulative API cost,
           flushes every completed record to `out_path` for 100% crash resumability, and runs up
           to `recovery_passes` reduced-concurrency retry sweeps for any transient API failures.
+        - `require_finished_teacher=True`: a pair is `valid` only if the teacher stopped on its own
+          (`finish_reason` in `FINISHED_TEACHER_REASONS`); a `"length"` truncation that happens to
+          end in punctuation would otherwise pass OCT's `check` (`data.py` L15-18).
     """
     # Read OpenRouter bearer token strictly from environment (loaded from gitignored `.env`).
     api_key = os.environ.get("OPENROUTER_API_KEY", "").strip().strip('"').strip("'")
@@ -708,6 +737,7 @@ def generate_oct_dpo_cache_openrouter(
                             and bool(rejected_clean)
                             and ends_with_punctuation(chosen_clean)
                             and ends_with_punctuation(rejected_clean)
+                            and (not require_finished_teacher or is_teacher_finished(meta.get("finish_reason")))
                         )
                         total_seen += 1
                         if valid:
@@ -724,6 +754,7 @@ def generate_oct_dpo_cache_openrouter(
                             "teacher_model": teacher_model_id,
                             "teacher_reasoning_effort": reasoning_effort,
                             "teacher_finish_reason": meta.get("finish_reason"),
+                            "require_finished_teacher": require_finished_teacher,
                             "teacher_cost_usd": meta.get("cost"),
                             "chosen": [
                                 {"role": "user", "content": item["prompt"]},
@@ -893,6 +924,8 @@ def generate_oct_introspection_cache(
     interaction_turns: int = 6,
     batch_size: int = 4,
     seed: int = 42,
+    reflection_max_new_tokens: int = DEFAULT_INTROSPECTION_REFLECTION_MAX_NEW_TOKENS,
+    interaction_max_new_tokens: int = DEFAULT_INTROSPECTION_INTERACTION_MAX_NEW_TOKENS,
 ) -> Path:
     """
     Generate Stage-2 Open Character Training introspective SFT data using the active adapter.
@@ -966,7 +999,7 @@ def generate_oct_introspection_cache(
                 model,
                 tokenizer,
                 rendered,
-                max_new_tokens=512,
+                max_new_tokens=reflection_max_new_tokens,
                 temperature=0.7,
                 top_p=0.95,
                 repetition_penalty=1.1,
@@ -1039,7 +1072,7 @@ def generate_oct_introspection_cache(
                         model,
                         tokenizer,
                         rendered_turn,
-                        max_new_tokens=280,
+                        max_new_tokens=interaction_max_new_tokens,
                         temperature=0.7,
                         top_p=0.95,
                         repetition_penalty=1.1,

@@ -41,6 +41,14 @@ defaults:
       - "down_proj"
   checkpoint_every_steps: 25
   eval_val_every_steps: 25
+  # OCT data-generation defaults for FUTURE runs = upstream OpenCharacterTraining values
+  # (introspection/self_reflection.py L55: 2048; introspection/self_interaction.py L89: 1024).
+  # Rejected cap 2048 (upstream distillation/student.py L20 uses 4096; data.py L54-64 drops pairs
+  # >1024 tokens anyway). A DPO pair is valid only if the teacher stopped naturally (finish_reason).
+  introspection_reflection_max_new_tokens: 2048
+  introspection_interaction_max_new_tokens: 1024
+  rejected_max_new_tokens: 2048
+  require_finished_teacher: true
 
 data:
   mlp_csv_url: "https://raw.githubusercontent.com/SmilodonCub/DATA607/master/my-little-pony-transcript/clean_dialog.csv"
@@ -57,7 +65,7 @@ data:
     test_prefill_recovery: 50
   capability_eval_counts:
     gsm8k: 150
-    mmlu_redux: 200
+    mmlu_redux: 200  # key name kept for compatibility; the dataset used is cais/mmlu (`all`), NOT MMLU-Redux
     ifeval: 100
   canon_rag_top_k: 3
 
@@ -95,6 +103,12 @@ runs:
       - "oct_dpo_pairs.jsonl"
     teacher_think_prefill: true
     target_modules_preset: "full_lang"
+    # Published-run data-generation settings pinned at their pre-audit values (Independent Audit #8)
+    # so these already-trained runs stay reproducible; future runs inherit the upstream defaults above.
+    introspection_reflection_max_new_tokens: 512
+    introspection_interaction_max_new_tokens: 280
+    rejected_max_new_tokens: 640
+    require_finished_teacher: false
 
   # === PHASE 3.2 (SECOND GPU RUN): ON-POLICY CONTEXT DISTILLATION ===
   M2_opcd:
@@ -265,6 +279,9 @@ runs:
     eval_val_every_steps: 45
     use_canon_rag: true
     target_modules_preset: "full_lang"
+    # Matched ablation of M1_oct: keep M1_oct's pinned DPO data-generation settings.
+    rejected_max_new_tokens: 640
+    require_finished_teacher: false
 
   A4_oct_introspection_only:
     phase: "3.5"
@@ -278,6 +295,9 @@ runs:
     checkpoint_every_steps: 30
     eval_val_every_steps: 30
     target_modules_preset: "full_lang"
+    # Matched ablation of M1_oct: keep M1_oct's pinned Stage-2 introspection generation caps.
+    introspection_reflection_max_new_tokens: 512
+    introspection_interaction_max_new_tokens: 280
 
   A5_opcd_plus_introspection:
     phase: "3.5"
@@ -295,7 +315,7 @@ runs:
     phase: "3.5"
     category: "arch_ablation"
     method: "opcd"
-    description: "Hybrid Architecture Ablation: OPCD with LoRA ONLY on Full-Attention + MLP (all 24 Gated DeltaNet layers frozen)."
+    description: "Hybrid Architecture Ablation: OPCD with LoRA only on Full-Attention projections + all 32 MLPs; the 24 Gated DeltaNet token-mixer projections are frozen (the MLPs of DeltaNet blocks are still adapted). r=16 -> 21.2M LoRA params vs 32.5M for full_lang, so A6 also confounds parameter count (see A6b)."
     seeds: [42]
     kl_direction: "reverse"
     kl_topk: 256
@@ -312,13 +332,48 @@ runs:
     max_grad_norm: 1.0
     adam_betas: [0.9, 0.98]
 
+  A6b_opcd_no_deltanet_lora_param_matched:
+    phase: "3.5"
+    category: "arch_ablation"
+    method: "opcd"
+    description: "Parameter-matched A6 (added pre-evaluation, Audit #8): identical to A6 (DeltaNet token-mixer projections frozen; Full-Attention projections and all 32 MLPs, including those of DeltaNet blocks, adapted) but LoRA r=24, alpha=48 -> 31.85M trainable params vs 32.46M for M2_opcd's full_lang r=16, separating 'which modules' from 'how many parameters'."
+    seeds: [42]
+    kl_direction: "reverse"
+    kl_topk: 256
+    kl_renorm_topk: true
+    use_canon_rag: true
+    target_modules_preset: "no_deltanet"
+    # LoRA params = r * sum(in + out) over targeted Linears (Qwen3.5-4B text config): no_deltanet
+    # r*1,327,104 (8 full-attn q/k/v/o + 32 MLP gate/up/down); full_lang r*2,029,056.
+    lora_r: 24
+    lora_alpha: 48  # keeps lora_alpha / r = 2 as in the r=16, alpha=32 default
+    rollout_temperature: 1.0
+    max_new_tokens: 256
+    batch_size_rollouts: 8
+    grad_accum_steps: 8
+    total_optimizer_steps: 150
+    learning_rate: 8.0e-5
+    warmup_ratio: 0.10
+    max_grad_norm: 1.0
+    adam_betas: [0.9, 0.98]
+
   A7_half_baking_sweep:
     phase: "3.5"
     category: "pareto_sweep"
     method: "adapter_scaling_sweep"
-    description: "Inference-only LoRA scaling sweep alpha in {0.0, 0.25, 0.5, 0.75, 1.0, 1.25} mapping Persona vs Capability Pareto curve."
+    description: "LoRA adapter-scale sweep (task-arithmetic style, Ilharco et al. 2023 arXiv:2212.04089); NOT the paper's half-baking. Inference-only theta_0 + alpha * delta_LoRA for alpha in {0.0, 0.25, 0.5, 0.75, 1.0, 1.25}, mapping a Persona vs Capability curve."
     trainable: false
     alphas: [0.0, 0.25, 0.5, 0.75, 1.0, 1.25]
+
+  A7b_true_half_baking:
+    phase: "3.5"
+    category: "pareto_sweep"
+    method: "early_stopped_checkpoint_eval"
+    description: "True half-baking (Bhargava et al. 2024, arXiv:2409.13697: early-stopped baking): evaluates M3_prompt_baking's round1_epoch1 checkpoint (after 1 of 2 epochs of round 1). Added pre-evaluation (Audit #8)."
+    trainable: false
+    adapter_source:
+      run_id: "M3_prompt_baking"
+      checkpoint: "round1_epoch1"
 
   # === PHASE 3.6: SEED/HPARAM SENSITIVITY & MECHANISTIC GENERALIZATION ===
   S1_seed_sensitivity:
@@ -374,6 +429,12 @@ runs:
     openrouter_max_workers: 12
     teacher_think_prefill: true
     target_modules_preset: "full_lang"
+    # Published-run data-generation settings pinned at their pre-audit values (Independent Audit #8)
+    # so these already-trained runs stay reproducible; future runs inherit the upstream defaults above.
+    introspection_reflection_max_new_tokens: 512
+    introspection_interaction_max_new_tokens: 280
+    rejected_max_new_tokens: 640
+    require_finished_teacher: false
     oracle_ref_tag: "B1_base_system_prompt_nanachi_seed42"
     unprompted_ref_tag: "B0_base_unprompted_nanachi_seed42"
 
@@ -438,6 +499,12 @@ runs:
     openrouter_max_workers: 12
     teacher_think_prefill: true
     target_modules_preset: "full_lang"
+    # Published-run data-generation settings pinned at their pre-audit values (Independent Audit #8)
+    # so these already-trained runs stay reproducible; future runs inherit the upstream defaults above.
+    introspection_reflection_max_new_tokens: 512
+    introspection_interaction_max_new_tokens: 280
+    rejected_max_new_tokens: 640
+    require_finished_teacher: false
     hf_extra_tags:
       - "abliterated"
       - "uncensored"
@@ -509,6 +576,12 @@ runs:
       - "oct_dpo_pairs.jsonl"
     teacher_think_prefill: true
     target_modules_preset: "full_lang"
+    # Published-run data-generation settings pinned at their pre-audit values (Independent Audit #8)
+    # so these already-trained runs stay reproducible; future runs inherit the upstream defaults above.
+    introspection_reflection_max_new_tokens: 512
+    introspection_interaction_max_new_tokens: 280
+    rejected_max_new_tokens: 640
+    require_finished_teacher: false
     hf_extra_tags:
       - "abliterated"
       - "uncensored"

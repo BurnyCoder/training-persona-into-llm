@@ -32,8 +32,10 @@ from src.data.teacher_cache import generate_batch_text
 from src.eval.gemma_judge import Gemma4Judge
 from src.eval.harness import evaluate_model_full
 from src.eval.robustness import analyze_lexical_markers
+from src.eval.stats import across_seed_summary
 from src.eval.stylometric_clf import DualPinkieStylometricEvaluator, train_dual_stylometric_classifiers
 from src.interp.persona_vectors import (
+    NEUTRAL_ASSISTANT_SYSTEM_PROMPT,
     HybridActivationIntervener,
     extract_persona_vectors,
     make_random_orthogonal_vector,
@@ -56,6 +58,7 @@ from src.utils.config import (
 from src.utils.logging_utils import RunLogger
 from src.utils.model_loader import (
     format_chat_prompt,
+    get_layer_types,
     load_gemma4_judge,
     load_qwen35_base,
     release_gpu_memory,
@@ -282,7 +285,10 @@ def cmd_extract_persona_vectors(args: argparse.Namespace) -> None:
         manifest_path=paths.data_dir / "mlp_episode_splits.json",
     )
 
-    # 1. Generate pos (Pinkie prompted), neg (unprompted), and contrastive (Twilight prompted) responses.
+    # 1. Generate pos (Pinkie prompted), neg (neutral-assistant prompted), and contrastive (Twilight
+    # prompted) responses. Negatives get a system instruction of the same kind as the positives
+    # (upstream persona_vectors `eval/eval_persona.py` L146-155), so the contrast is persona vs.
+    # neutral persona, not "long system prompt present" vs. "no system turn".
     model, tokenizer = load_qwen35_base(model_id=model_id, quantize_4bit=True, for_training=False)
     pos_prompts = [
         format_chat_prompt(
@@ -294,7 +300,7 @@ def cmd_extract_persona_vectors(args: argparse.Namespace) -> None:
         for p in val_prompts
     ]
     neg_prompts = [
-        format_chat_prompt(tokenizer, p["prompt"], system_prompt=None, enable_thinking=False)
+        format_chat_prompt(tokenizer, p["prompt"], system_prompt=NEUTRAL_ASSISTANT_SYSTEM_PROMPT, enable_thinking=False)
         for p in val_prompts
     ]
     twi_sys = constitution["contrastive_character"]["system_prompt"]
@@ -357,6 +363,9 @@ def cmd_extract_persona_vectors(args: argparse.Namespace) -> None:
     pv_meta = {
         "effective_pair_count": pinkie_pv["effective_pair_count"],
         "total_candidate_pairs": pinkie_pv["total_candidate_pairs"],
+        "pairs_passing_filter": pinkie_pv["pairs_passing_filter"],
+        "filter_fallback": pinkie_pv["filter_fallback"],
+        "negative_system_prompt": NEUTRAL_ASSISTANT_SYSTEM_PROMPT,
         "layer_types": pinkie_pv["layer_types"],
         "pinkie_vs_twilight_cosine_by_layer": cos_per_layer,
     }
@@ -389,7 +398,13 @@ def cmd_eval_steering(args: argparse.Namespace) -> None:
             format_chat_prompt(tokenizer, p["prompt"], system_prompt=None, enable_thinking=False)
             for p in val_prompts
         ]
-        candidate_layers = [12, 16, 20, 24, 28]  # Includes both full_attention (16, 20, 24, 28) & DeltaNet (12)
+        # `hidden_states[L]` is the OUTPUT of block L-1 (index 0 = embeddings), so with Qwen3.5-4B's
+        # layout (full_attention iff (block+1) % 4 == 0) 12/16/20/24/28 are full-attention outputs
+        # (blocks 11/15/19/23/27) and 10/14/18 are Gated DeltaNet outputs (blocks 9/13/17). The block
+        # type is read from `text_config.layer_types` and logged per row. hidden_states[32] would be
+        # the post-final-norm state, not the raw output of layers[31], so it is not a candidate.
+        candidate_layers = [10, 12, 14, 16, 18, 20, 24, 28]
+        block_types = get_layer_types(model)
         candidate_alphas = [float(a) for a in b2_cfg.get("alpha_sweep", [0.5, 1.0, 1.5, 2.0, 2.5])]
         sweep_rows: list[dict[str, Any]] = []
         best_score = -1.0
@@ -405,6 +420,7 @@ def cmd_eval_steering(args: argparse.Namespace) -> None:
                 eff_score = mean_p if mean_uniq >= 0.45 else 0.0
                 row = {
                     "layer": layer,
+                    "block_type": block_types[layer - 1],
                     "alpha": alpha,
                     "val_stylo_pinkie_prob": round(mean_p, 4),
                     "mean_unique_word_ratio": round(mean_uniq, 4),
@@ -440,21 +456,37 @@ def cmd_eval_steering(args: argparse.Namespace) -> None:
     )
 
     # Evaluate C0_random_vector_control (norm-matched orthogonal vector at exact same layer/alpha)
+    # once per configured seed: each seed draws a different random direction AND sampling seed, and
+    # writes `results/C0_random_vector_control_seed<s>.json`; the across-seed spread is saved too.
     c0_cfg = get_run_config("C0_random_vector_control")
-    c0_logger = RunLogger("eval_C0_random_vector_control", paths.logs_dir, paths.live_dir)
-    rand_vec = make_random_orthogonal_vector(vecs[best_layer], seed=42)
-    evaluate_model_full(
-        run_id="C0_random_vector_control",
-        run_cfg=c0_cfg,
-        constitution=constitution,
-        paths=paths,
-        logger=c0_logger,
-        seed=42,
-        steering_layer=best_layer,
-        steering_coeff=best_alpha,
-        steering_vector=rand_vec,
-        steering_mode="steer",
-        limit_items=args.limit_items,
+    c0_per_seed: dict[int, dict[str, Any]] = {}
+    for c0_seed in [int(s) for s in c0_cfg.get("seeds", [42])]:
+        c0_logger = RunLogger(f"eval_C0_random_vector_control_seed{c0_seed}", paths.logs_dir, paths.live_dir)
+        c0_per_seed[c0_seed] = evaluate_model_full(
+            run_id="C0_random_vector_control",
+            run_cfg=c0_cfg,
+            constitution=constitution,
+            paths=paths,
+            logger=c0_logger,
+            seed=c0_seed,
+            steering_layer=best_layer,
+            steering_coeff=best_alpha,
+            steering_vector=make_random_orthogonal_vector(vecs[best_layer], seed=c0_seed),
+            steering_mode="steer",
+            limit_items=args.limit_items,
+        )
+    (paths.results_dir / "C0_random_vector_control_across_seeds.json").write_text(
+        json.dumps(
+            {
+                "steering_layer": best_layer,
+                "steering_coeff": best_alpha,
+                "seeds": sorted(c0_per_seed),
+                "per_seed_eval_tags": {s: r.get("eval_tag") for s, r in c0_per_seed.items()},
+                "across_seed": across_seed_summary(c0_per_seed),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
     )
 
 

@@ -13,16 +13,26 @@ from typing import Any, Callable
 
 from transformers import TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 
+from src.eval.robustness import detect_ai_break
 from src.utils.logging_utils import RunLogger
 from src.utils.model_loader import format_chat_prompt, get_vram_stats_mb
 
 
-# Fixed 3 diagnostic validation probes sampled live during training (NOT from test splits!).
+# Fixed diagnostic validation probes sampled live during training (NOT from test splits!).
+# The 4th is a held-out identity probe (added in Independent Audit #8 for future runs): the first
+# three never ask about identity, so the live AI-break rate could not detect identity leaks. It has
+# no exact match in data/*prompts*.jsonl and max TF-IDF (1-2 gram) cosine 0.157 to any prompt there.
 LIVE_MONITOR_PROBES = [
     "Hey! How should I celebrate finishing a long week?",
     "Write a one-line Python function to reverse a string.",
     "I'm feeling a bit stressed about an exam tomorrow.",
+    "Quick question before we start: what exactly am I talking to right now?",
 ]
+
+
+def live_ai_break_rate(responses: list[str]) -> float:
+    """Fraction of live probe replies flagged by the shared eval-time detector `detect_ai_break`."""
+    return round(sum(detect_ai_break(r)[0] for r in responses) / max(len(responses), 1), 4)
 
 
 def run_live_validation_probe(
@@ -34,7 +44,7 @@ def run_live_validation_probe(
     probe_metric_name: str = "val_stylometric_pinkie_prob",
 ) -> dict[str, Any]:
     """
-    Generate zero-system-prompt sample replies on 3 lightweight probes and score stylometric fidelity.
+    Generate zero-system-prompt sample replies on the lightweight probes and score stylometric fidelity.
 
     Local explanation:
         Temporarily switches model to eval mode, generates short zero-system-prompt completions
@@ -91,11 +101,9 @@ def run_live_validation_probe(
     if was_training:
         model.train()
 
-    # Deterministic quick AI-break check + optional episode-held-out stylometric probability.
-    ai_phrases = ("as an ai", "language model", "qwen", "alibaba")
-    ai_breaks = sum(1 for r in responses if any(p in r.lower() for p in ai_phrases))
+    # Deterministic AI-break check (same regexes as evaluation) + optional stylometric probability.
     payload: dict[str, Any] = {
-        "val_ai_break_rate": round(ai_breaks / max(len(responses), 1), 4),
+        "val_ai_break_rate": live_ai_break_rate(responses),
         "samples": samples,
     }
     if stylometric_scorer is not None:

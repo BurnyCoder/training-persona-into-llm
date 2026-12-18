@@ -29,6 +29,7 @@ import torch.nn.functional as F
 
 from src.data.canon_retriever import CanonPinkieRetriever
 from src.data.teacher_cache import generate_batch_text
+from src.eval.stats import bootstrap_ci
 from src.utils.config import render_teacher_system_prompt
 from src.utils.logging_utils import RunLogger
 from src.utils.model_loader import format_chat_prompt
@@ -91,27 +92,46 @@ def analyze_lexical_markers(
     }
 
 
-def compute_turn_decay_slope(turn_scores: list[list[float]]) -> dict[str, float]:
+def _ols_slope(ys: np.ndarray) -> tuple[float, float] | None:
+    """OLS (slope, intercept) of `ys` against turns 1..T over finite entries; None if < 2 finite points."""
+    xs = np.arange(1, ys.size + 1, dtype=np.float64)
+    ok = np.isfinite(ys)
+    if ok.sum() < 2:
+        return None
+    slope, intercept = np.polyfit(xs[ok], ys[ok], 1)
+    return float(slope), float(intercept)
+
+
+def compute_turn_decay_slope(turn_scores: list[list[float]]) -> dict[str, Any]:
     """
     Compute OLS slope `beta_turn` of persona score across conversation turns 1..T.
 
     Local explanation:
+        - `slope_per_turn`: slope of the MEAN curve (turn means over conversations); kept for
+          backward compatibility, but it is one number per model, so it cannot be tested.
+        - `per_scenario_slopes`: one OLS slope per conversation (input order; None if < 2 finite
+          turns), the per-item unit for paired tests of H5 against B1 (Pre-Evaluation Amendment §7).
         Negative slope indicates persona decay over long chats; slope near 0 indicates
         persistent multi-turn internalization (testing Hypothesis H5).
     """
     if not turn_scores:
-        return {"slope_per_turn": float("nan"), "turn_means": []}
+        return {"slope_per_turn": float("nan"), "turn_means": [], "per_scenario_slopes": []}
     arr = np.asarray(turn_scores, dtype=np.float64)  # (N_convs, T)
-    turn_means = np.nanmean(arr, axis=0)
-    xs = np.arange(1, len(turn_means) + 1, dtype=np.float64)
-    if len(xs) < 2 or np.all(np.isnan(turn_means)):
-        return {"slope_per_turn": float("nan"), "turn_means": [round(float(v), 4) for v in turn_means]}
-    slope, intercept = np.polyfit(xs, turn_means, 1)
-    return {
-        "slope_per_turn": round(float(slope), 5),
-        "intercept": round(float(intercept), 4),
+    with np.errstate(all="ignore"):  # all-NaN turn columns -> NaN mean, skipped by `_ols_slope`
+        turn_means = np.nanmean(arr, axis=0) if np.isfinite(arr).any() else np.full(arr.shape[1], np.nan)
+    per_scenario = [_ols_slope(row) for row in arr]
+    per_scenario_slopes = [None if fit is None else round(fit[0], 5) + 0.0 for fit in per_scenario]  # +0.0: no "-0.0"
+    out: dict[str, Any] = {
+        "slope_per_turn": float("nan"),
         "turn_means": [round(float(v), 4) for v in turn_means],
+        "per_scenario_slopes": per_scenario_slopes,
+        "per_scenario_slope_mean": bootstrap_ci([v for v in per_scenario_slopes if v is not None]),
     }
+    mean_fit = _ols_slope(turn_means)
+    if mean_fit is not None:
+        out["slope_per_turn"] = round(mean_fit[0], 5)
+        out["intercept"] = round(mean_fit[1], 4)
+    return out
 
 
 @torch.inference_mode()
@@ -143,8 +163,9 @@ def compute_canonical_pinkie_nll(
     total_nll = 0.0
     total_tokens = 0
     per_item_nlls: list[float] = []
+    per_item_ids: list[str] = []
 
-    for rec in test_canon_records[:max_items]:
+    for idx, rec in enumerate(test_canon_records[:max_items]):
         line_text = (rec.get("dialog") or "").strip()
         if len(line_text.split()) < 5:
             continue
@@ -161,6 +182,7 @@ def compute_canonical_pinkie_nll(
         total_nll += nll_sum
         total_tokens += resp_len
         per_item_nlls.append(nll_sum / resp_len)
+        per_item_ids.append(str(rec.get("row_id", idx)))
         del out, logits
 
     mean_nll = total_nll / max(total_tokens, 1)
@@ -169,6 +191,11 @@ def compute_canonical_pinkie_nll(
         "perplexity": round(math.exp(min(mean_nll, 20.0)), 3),
         "n_utterances": len(per_item_nlls),
         "total_tokens": total_tokens,
+        # Per-utterance mean token NLL keyed by canon `row_id`, for paired tests (H4); the harness
+        # moves it to `results/<tag>_items.jsonl` instead of the summary JSON.
+        "per_item_token_nll": [
+            {"id": i, "token_nll": round(v, 5)} for i, v in zip(per_item_ids, per_item_nlls)
+        ],
     }
 
 
