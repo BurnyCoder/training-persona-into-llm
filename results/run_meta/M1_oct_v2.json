@@ -1,0 +1,34 @@
+{
+  "label": "M1_oct_v2",
+  "config_run_id": "M1_oct",
+  "telemetry_file": "results/live/M1_oct_seed42.jsonl",
+  "training_logs": [
+    {
+      "log_file": "logs/M1_oct_seed42_20261214_013435.log",
+      "log_start": "20261214_013435",
+      "filename_prefix": null,
+      "stage1_valid_pairs": 676
+    },
+    {
+      "log_file": "logs/M1_oct_seed42_20261214_015828.log",
+      "log_start": "20261214_015828",
+      "filename_prefix": null,
+      "stage2_trajectories": [
+        180,
+        180
+      ]
+    }
+  ],
+  "runpod": {
+    "gpu_id": "NVIDIA A100-SXM4-80GB",
+    "cost_per_hr": 2.19,
+    "elapsed_minutes": 43.5,
+    "estimated_gpu_cost_usd": 1.588,
+    "pod_deleted_verified": true,
+    "matched_prompts": 1197,
+    "total_prompts": 1200,
+    "valid_dpo_pairs": 702,
+    "dpo_cache_name": "oct_dpo_pairs_pinkie_qwen4.jsonl"
+  },
+  "hardware_note": "NVIDIA A100-SXM4-80GB"
+}

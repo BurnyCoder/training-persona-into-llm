@@ -1,0 +1,36 @@
+{
+  "label": "M1_oct_v1",
+  "config_run_id": "M1_oct",
+  "telemetry_file": "results/live/_archive_M1_oct_v1_seed42.jsonl",
+  "training_logs": [
+    {
+      "log_file": "logs/M1_oct_seed42_20261212_065912.log",
+      "log_start": "20261212_065912",
+      "filename_prefix": null,
+      "stage2_trajectories": [
+        179,
+        180
+      ]
+    },
+    {
+      "log_file": "logs/M1_oct_seed42_20261212_074915.log",
+      "log_start": "20261212_074915",
+      "filename_prefix": null,
+      "stage1_valid_pairs": 724,
+      "stage2_trajectories": [
+        179,
+        180
+      ]
+    },
+    {
+      "log_file": "logs/M1_oct_seed42_20261212_092539.log",
+      "log_start": "20261212_092539",
+      "filename_prefix": null,
+      "stage2_trajectories": [
+        179,
+        180
+      ]
+    }
+  ],
+  "hardware_note": "local workstation (GPU model not machine-recorded in artifacts)"
+}

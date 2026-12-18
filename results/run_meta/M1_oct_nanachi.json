@@ -1,0 +1,29 @@
+{
+  "label": "M1_oct_nanachi",
+  "config_run_id": "M1_oct_nanachi",
+  "telemetry_file": "results/live/M1_oct_nanachi_seed42.jsonl",
+  "training_logs": [
+    {
+      "log_file": "logs/h100_M1_oct_nanachi_seed42_20261213_230504.log",
+      "log_start": "20261213_230504",
+      "filename_prefix": "h100",
+      "stage1_valid_pairs": 610
+    },
+    {
+      "log_file": "logs/h100_M1_oct_nanachi_seed42_20261213_234107.log",
+      "log_start": "20261213_234107",
+      "filename_prefix": "h100",
+      "stage2_trajectories": [
+        180,
+        180
+      ]
+    },
+    {
+      "log_file": "logs/M1_oct_nanachi_seed42_20261213_223721.log",
+      "log_start": "20261213_223721",
+      "filename_prefix": null,
+      "stage1_valid_pairs": 610
+    }
+  ],
+  "hardware_note": "H100 (inferred from log filename prefix 'h100_'; no RunPod summary retained)"
+}
