@@ -23,6 +23,7 @@ This document captures core architectural invariants, paths, and quality checks 
 7. **Git & Publishing Hygiene:**
    - Use feature branches, PRs, and clean merges per functional unit.
    - Push to GitHub and upload model adapters to Hugging Face collection `BurnyCoder/llm-personas-6b1c247371b3962897e6536a` after every trained/evaluated model.
+   - After a newly published run, re-export its training data with `uv run python -m src.pipeline publish-data` (dataset `BurnyCoder/persona-oct-qwen35-4b-training-data`; add the run to `PUBLISHED_RUNS` in `src/data/dataset_export.py`). The command refuses to publish if the `used_in_stage1` counts differ from the training logs.
 8. **Claims & Evidence:**
    - Every headline claim states its evidence type (training telemetry, live probe, chat-log spot check, CPU re-analysis, formal evaluation) and carries a 95% CI (Clopper–Pearson for counts, bootstrap for means). No claim of improvement without a matched baseline on the same prompts (e.g. AI-break rates need `B0` on the same probes).
    - Run/version labels (e.g. Pinkie `M1_oct` v1 vs v2) come from config, run metadata or timestamps, never from which files happen to exist.

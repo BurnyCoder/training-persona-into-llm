@@ -70,6 +70,9 @@ DEFAULT_REJECTED_MAX_NEW_TOKENS = 2048
 # rather than hitting `max_tokens` ("length") or a filter (https://openrouter.ai/docs/api-reference/overview).
 FINISHED_TEACHER_REASONS = frozenset({"stop", "eos", "end_turn"})
 
+CANON_RAG_TOP_K = 3
+"""Transcript lines retrieved per prompt for the teacher's canon RAG block (`canon_rag_top_k` in configs/experiments.yaml)."""
+
 
 def is_teacher_finished(finish_reason: str | None) -> bool:
     """Return True iff the teacher completion terminated naturally (not truncated by the token cap)."""
@@ -359,7 +362,7 @@ def generate_oct_dpo_cache(
             # 1. Build teacher prompts (with constitution + optional top-3 canonical lines).
             teacher_prompts: list[str] = []
             for item in batch:
-                canon_lines = retriever.retrieve(item["prompt"], top_k=3) if retriever else None
+                canon_lines = retriever.retrieve(item["prompt"], top_k=CANON_RAG_TOP_K) if retriever else None
                 sys_prompt = render_teacher_system_prompt(constitution, canon_lines=canon_lines)
                 rendered = format_chat_prompt(
                     tokenizer,
@@ -433,7 +436,7 @@ def generate_oct_dpo_cache(
                                 item["prompt"],
                                 system_prompt=render_teacher_system_prompt(
                                     constitution,
-                                    canon_lines=retriever.retrieve(item["prompt"], top_k=3) if retriever else None,
+                                    canon_lines=retriever.retrieve(item["prompt"], top_k=CANON_RAG_TOP_K) if retriever else None,
                                 ),
                                 enable_thinking=False,
                                 add_generation_prompt=True,
@@ -664,7 +667,7 @@ def generate_oct_dpo_cache_openrouter(
     # Pre-build per-item teacher system prompts deterministically on the main thread (Canon RAG is read-only).
     task_by_id: dict[str, tuple[dict[str, Any], str, str]] = {}
     for item in pending:
-        canon_lines = retriever.retrieve(item["prompt"], top_k=3) if retriever else None
+        canon_lines = retriever.retrieve(item["prompt"], top_k=CANON_RAG_TOP_K) if retriever else None
         sys_p = render_teacher_system_prompt(constitution, canon_lines=canon_lines)
         rej_txt = reusable_rejected[item["prompt"].strip()]
         task_by_id[str(item["id"])] = (item, sys_p, rej_txt)
@@ -840,7 +843,7 @@ def generate_single_teacher_cache(
             rendered_prompts: list[str] = []
             sys_prompts: list[str] = []
             for item in batch:
-                canon = retriever.retrieve(item["prompt"], top_k=3) if retriever else None
+                canon = retriever.retrieve(item["prompt"], top_k=CANON_RAG_TOP_K) if retriever else None
                 sys_p = render_teacher_system_prompt(constitution, canon_lines=canon)
                 sys_prompts.append(sys_p)
                 rendered_prompts.append(
