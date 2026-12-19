@@ -84,7 +84,7 @@ Before launching, we audited **113** Hugging Face repositories for `Qwen3.5-4B` 
 
 ## 5. Artifacts, Cloud Billing Verification, & Postponed Evaluations
 
-- **Hugging Face Repo:** [`https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42) (linked in collection [`BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a`](https://huggingface.co/collections/BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a)).
+- **Hugging Face Repo:** [`https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42) (linked in collection [`BurnyCoder/llm-personas-6b1c247371b3962897e6536a`](https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a)).
 - **Local Checkpoints (`D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\`):**
   - Final Stage 2 Adapter: `M1_oct_nanachi_abliterated_seed42\final_adapter` (`61.99 MiB` `adapter_model.safetensors`, `base_model_name_or_path = DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`).
   - Stage 1 Adapter: `M1_oct_nanachi_abliterated_seed42_stage1_dpo\final_adapter` (`61.99 MiB`).

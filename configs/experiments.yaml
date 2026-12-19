@@ -1,5 +1,5 @@
 # Master Experimental Matrix Configuration
-# Single source of truth referenced by src/pipeline.py, reports/preregistration.md, and reports/planned-runs.md.
+# Single source of truth referenced by src/pipeline.py, reports/preregistration.md, and reports/runs.md.
 # Ordered per user directive: M1_oct (Open Character Training) trains FIRST in Phase 3.1, followed by M2_opcd (On-Policy Context Distillation) in Phase 3.2!
 
 defaults:
@@ -474,7 +474,7 @@ runs:
     # KL=0.0217 on harmless_alpaca, MMLU 74.16 vs 74.38 base, verified eos='<|im_end|>').
     student_model_id: "DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark"
     method: "oct"
-    description: "Open Character Training (Maiya et al. 2025) replicated for Nanachi on abliterated Qwen3.5-4B (HauhauCS Aggressive BF16 safetensors; 99.5% HarmBench ASR, KL=0.0217): identical Pure Constitutional Stage 1 DPO+0.5xNLL (controlled pair-matched reuse of oct_dpo_pairs_nanachi.jsonl, beta=0.1, lr=1.5e-4, 2 ep, eff_bs=8) + Stage 2 Introspective SFT (on-policy abliterated essays & self-chats, lr=1.0e-4, 3 ep, eff_bs=8, save_steps=20, loop-sanitized assistant-only loss)."
+    description: "Open Character Training (Maiya et al. 2025) replicated for Nanachi on abliterated Qwen3.5-4B (DreamFast BF16 conversion of the HauhauCS Aggressive GGUF; ASR/KL figures are third-party, from its model card): Pure Constitutional Stage 1 DPO+0.5xNLL on the same pairs as M1_oct_nanachi (oct_dpo_pairs_nanachi.jsonl) but in a different batch order (audit #8, K5), beta=0.1, lr=1.5e-4, 2 ep, eff_bs=8) + Stage 2 Introspective SFT (on-policy abliterated essays & self-chats, lr=1.0e-4, 3 ep, eff_bs=8, save_steps=20, loop-sanitized assistant-only loss)."
     seeds: [42]
     dpo_beta: 0.1
     nll_loss_coef: 0.5
@@ -548,7 +548,7 @@ runs:
     # (HauhauCS Aggressive: 99.5% HarmBench ASR, KL=0.0217 on harmless_alpaca, MMLU 74.16 vs 74.38 base, eos='<|im_end|>').
     student_model_id: "DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark"
     method: "oct"
-    description: "Open Character Training (Maiya et al. 2025) replicated for Pinkie Pie on abliterated Qwen3.5-4B (HauhauCS Aggressive BF16 safetensors; 99.5% HarmBench ASR, KL=0.0217): identical Stage 1 Constitutional DPO+0.5xNLL (controlled pair-matched reuse of OpenRouter qwen/qwen4-35b-a3b oct_dpo_pairs_pinkie_qwen4.jsonl with top-3 Canon RAG, beta=0.1, lr=1.5e-4, 2 ep, eff_bs=8) + Stage 2 Introspective SFT (fresh on-policy abliterated essays & Mirror-Pool self-chats, lr=1.0e-4, 3 ep, eff_bs=8, save_steps=20, loop-sanitized assistant-only loss)."
+    description: "Open Character Training (Maiya et al. 2025) replicated for Pinkie Pie on abliterated Qwen3.5-4B (DreamFast BF16 conversion of the HauhauCS Aggressive GGUF; ASR/KL figures are third-party, from its model card): Stage 1 Constitutional DPO+0.5xNLL on the same pairs and batch order as M1_oct v2 (OpenRouter qwen/qwen4-35b-a3b oct_dpo_pairs_pinkie_qwen4.jsonl with top-3 Canon RAG, beta=0.1, lr=1.5e-4, 2 ep, eff_bs=8) + Stage 2 Introspective SFT (fresh on-policy abliterated essays & Mirror-Pool self-chats, lr=1.0e-4, 3 ep, eff_bs=8, save_steps=20, loop-sanitized assistant-only loss)."
     seeds: [42]
     dpo_beta: 0.1
     nll_loss_coef: 0.5

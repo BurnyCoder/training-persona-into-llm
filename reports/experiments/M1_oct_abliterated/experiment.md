@@ -79,7 +79,7 @@ We trained a parallel **Pinkie Pie** (*My Little Pony: Friendship is Magic*) Ope
 
 ## 5. Artifacts, Cloud Billing Verification, & Postponed Evaluations
 
-- **Hugging Face Repo:** [`https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42`](https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42) (linked in collection [`BurnyCoder/llm-personas-6b1c247371b3962897e6536a`](https://huggingface.co/collections/BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a) alongside `M1_oct`, `M1_oct_nanachi`, and `M1_oct_nanachi_abliterated`).
+- **Hugging Face Repo:** [`https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42`](https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42) (linked in collection [`BurnyCoder/llm-personas-6b1c247371b3962897e6536a`](https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a) alongside `M1_oct`, `M1_oct_nanachi`, and `M1_oct_nanachi_abliterated`).
 - **Local Checkpoints (`D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\`):**
   - Final Stage 2 Adapter: `M1_oct_abliterated_seed42\final_adapter` (`61.99 MiB` `adapter_model.safetensors`, `base_model_name_or_path = DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`).
   - Stage 1 Adapter: `M1_oct_abliterated_seed42_stage1_dpo\final_adapter` (`61.99 MiB`).

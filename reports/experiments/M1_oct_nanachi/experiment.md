@@ -81,7 +81,7 @@ We replicated our Pinkie Pie Open Character Training pipeline on a second, sharp
 ---
 
 ## 5. Artifacts, Compute Accounting, & Postponed Formal Evaluations
-- **Hugging Face Repo:** [`https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42) (added to collection [`BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a`](https://huggingface.co/collections/BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a)).
+- **Hugging Face Repo:** [`https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42) (added to collection [`BurnyCoder/llm-personas-6b1c247371b3962897e6536a`](https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a)).
 - **Local Checkpoints (`D:\AI\training-pinkie-pie-persona-into-llm\checkpoints\`):**
   - Final Stage 2 Adapter: `M1_oct_nanachi_seed42\final_adapter` (`62 MB` `adapter_model.safetensors`) — active in local Chat Studio (`/chat`).
   - Stage 1 Adapter: `M1_oct_nanachi_seed42_stage1_dpo\final_adapter` (`62 MB`) — also selectable in `/chat` for Stage 1 vs. Stage 2 comparison.

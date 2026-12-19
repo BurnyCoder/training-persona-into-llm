@@ -677,7 +677,12 @@ def cmd_publish_hf(args: argparse.Namespace) -> None:
     )
     eval_path = paths.results_dir / f"{args.run_id}_seed{seed}.json"
     eval_summary = json.loads(eval_path.read_text(encoding="utf-8")) if eval_path.exists() else None
-    url = publish_adapter_to_hf(adapter_dir, args.run_id, seed, run_cfg, eval_summary, constitution=constitution)
+    audit_path = paths.results_dir / "audit_cpu_analysis.json"
+    audit = json.loads(audit_path.read_text(encoding="utf-8")) if audit_path.exists() else None
+    url = publish_adapter_to_hf(
+        adapter_dir, args.run_id, seed, run_cfg, eval_summary,
+        constitution=constitution, audit=audit, card_only=args.card_only,
+    )
     print(f"Published adapter -> {url}")
 
 
@@ -963,6 +968,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_hf.add_argument("--run-id", required=True)
     p_hf.add_argument("--seed", type=int, default=42)
     p_hf.add_argument("--adapter-path", type=str, default=None)
+    p_hf.add_argument("--card-only", action="store_true", help="Regenerate and upload only the README.md model card")
     p_hf.set_defaults(func=cmd_publish_hf)
 
     p_rep = sub.add_parser("build-reports")
