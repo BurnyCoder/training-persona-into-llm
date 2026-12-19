@@ -30,12 +30,16 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-from src.eval.audit_analysis import LIVE_RUN_FILES, read_jsonl, split_live_rows  # noqa: E402
+from src.eval.audit_analysis import LIVE_RUN_FILES, PUBLISHED_CAPS, UPSTREAM_CAPS, read_jsonl, split_live_rows  # noqa: E402
+
+# Shared wording (one definition, used by the README table, figures and the HF cards).
+CAPS_TXT = f"{PUBLISHED_CAPS['reflection']}/{PUBLISHED_CAPS['interaction']}-token generation caps (upstream OCT: {UPSTREAM_CAPS['reflection']}/{UPSTREAM_CAPS['interaction']})"
+CORRELATED_CI_NOTE = "CIs treat replies as independent; they come from few prompts × several checkpoints of one run, so the CIs are too narrow"
 
 # Descriptive (non-result) metadata per training run. Configuration descriptors only — every
 # measured number comes from results files. Sources: configs/experiments.yaml, reports/preregistration.md §4.3/§6.
 RUN_DISPLAY: dict[str, dict[str, str]] = {
-    "M1_oct_v0": {"name": "`M1_oct` v0", "persona": "Pinkie Pie", "base": "Qwen3.5-4B", "teacher": "local Qwen3.5-4B, prompted", "objective": "DPO + 0.1×NLL", "status": "archived negative result"},
+    "M1_oct_v0": {"name": "`M1_oct` v0", "persona": "Pinkie Pie", "base": "Qwen3.5-4B", "teacher": "local Qwen3.5-4B, prompted + canon RAG", "objective": "DPO + 0.1×NLL", "status": "archived negative result"},
     "M1_oct_v1": {"name": "`M1_oct` v1", "persona": "Pinkie Pie", "base": "Qwen3.5-4B", "teacher": "local Qwen3.5-4B, prompted + canon RAG", "objective": "DPO + 0.5×NLL", "status": "archived; Stage 2 stopped early"},
     "M1_oct_v2": {"name": "`M1_oct` v2", "persona": "Pinkie Pie", "base": "Qwen3.5-4B", "teacher": "qwen/qwen4-35b-a3b (OpenRouter), prompted + canon RAG", "objective": "DPO + 0.5×NLL", "status": "published", "hf": "BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42"},
     "M1_oct_abliterated": {"name": "`M1_oct_abliterated`", "persona": "Pinkie Pie", "base": "abliterated Qwen3.5-4B (DreamFast/HauhauCS)", "teacher": "same Stage-1 pairs as v2", "objective": "DPO + 0.5×NLL", "status": "published", "hf": "BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42"},
@@ -179,14 +183,16 @@ def _chat_identity_cell(audit: dict[str, Any], label: str) -> str:
     return "; ".join(parts) if parts else "not probed"
 
 
-def side_by_side_markdown(bundle: dict[str, Any]) -> str:
+def side_by_side_markdown(bundle: dict[str, Any], stylo_val: dict[str, Any] | None = None) -> str:
     """Comparison of all conditions on the deterministic metrics that exist, with CIs and explicit prompt sets."""
     a = bundle["audit"]
+    auc = ((stylo_val or {}).get("pinkie_vs_mane6_test") or {}).get("pinkie_ovr_roc_auc")
+    gate = f"exploratory: test AUC {auc:.2f} {'<' if auc < 0.80 else '≥'} 0.80 gate" if auc is not None else "exploratory: AUC gate 0.80"
     sv = a.get("stylometric_validity", {}).get("sets", {})
     b0 = a["b0_ai_break_base_rate_train_prompts"]
     pairs = a.get("stage1_pairs", {})
     head = (
-        "| Condition | System prompt at inference | Prompt set (n replies) | AI-break / identity leak, regex [95% CI] | Identity questions in chat logs | Mane-6 P(Pinkie) [95% CI] *(exploratory: AUC 0.74 < 0.80 gate)* | MLP-dialogue-vs-Qwen-prose score [95% CI] *(not persona-specific)* | Nanachi tic presence · spam | Formal eval |\n"
+        f"| Condition | System prompt at inference | Prompt set (n replies) | AI-break / identity leak, regex [95% CI] | Identity questions in chat logs | Mane-6 P(Pinkie) [95% CI] *({gate})* | MLP-dialogue-vs-Qwen-prose score [95% CI] *(not persona-specific)* | Nanachi tic presence · spam | Formal eval |\n"
         "|---|---|---|---|---|---|---|---|---|"
     )
     rows = [head]
@@ -194,6 +200,11 @@ def side_by_side_markdown(bundle: dict[str, Any]) -> str:
         f"| **`B0`** unprompted base | none | training prompts (n = {b0['b0_rate']['n']:,}) | {pct(b0['b0_rate'])} | {_chat_identity_cell(a, 'B0')} | "
         f"{mci((sv.get('b0_unprompted_rejected_train') or {}).get('pinkie_vs_mane6'))} | {mci((sv.get('b0_unprompted_rejected_train') or {}).get('windowed_head'))} | — | not run |"
     )
+    nonid = (a.get("b0_ai_break_by_category") or {}).get("excluding_identity_categories")
+    if nonid:
+        rows.append(
+            f"| **`B0`** unprompted base, identity-seed prompts removed *(post hoc)* | none | training prompts (n = {nonid['n']:,}) | {pct(nonid)} | — | — | — | — | not run |"
+        )
     for key, name in (("teacher_pinkie_v2_chosen_train", "Pinkie teacher (`qwen/qwen4-35b-a3b` + constitution + canon RAG)"), ("teacher_nanachi_chosen_train", "Nanachi teacher (`qwen/qwen4-35b-a3b` + constitution)")):
         s = sv.get(key)
         pk = "pinkie_v2_qwen4" if "pinkie" in key else "nanachi_qwen4"
@@ -208,7 +219,7 @@ def side_by_side_markdown(bundle: dict[str, Any]) -> str:
         s = sv.get(sk) or {}
         tic = f"{pct(p.get('tic_presence'))} · spam {p['tic_spam']['k']}/{p['tic_spam']['n']}" if p.get("tic_presence") else "—"
         rows.append(
-            f"| **{RUN_DISPLAY[label]['name']}** ({RUN_DISPLAY[label]['status']}) | none | 3 live probes × {p.get('n_checkpoints', 0)} checkpoints ({p.get('n_replies', 0)}) | "
+            f"| **{RUN_DISPLAY[label]['name']}** ({RUN_DISPLAY[label]['status']}) | none | {p.get('n_unique_prompts', 0)} live probes × {p.get('n_checkpoints', 0)} checkpoints ({p.get('n_replies', 0)}; CI assumes independent replies) | "
             f"{pct(p.get('ai_break'))} | {_chat_identity_cell(a, label)} | {mci(s.get('pinkie_vs_mane6'))} | {mci(s.get('windowed_head'))} | {tic} | not run |"
         )
     return "\n".join(rows) + "\n"
@@ -234,21 +245,34 @@ def audit_findings_markdown(bundle: dict[str, Any], stylo_val: dict[str, Any]) -
     p_v2 = sv.get("sets", {}).get("pinkie_M1_oct_v2_live", {})
     p_na = sv.get("sets", {}).get("nanachi_M1_oct_nanachi_live", {})
     pr = a["stage1_pairs"].get("pinkie_v2_qwen4", {})
-    ab_v2 = runs["M1_oct_v2"]["probes"]["ai_break"]
+    pv2 = runs["M1_oct_v2"]["probes"]
+    ab_v2, ab_eff = pv2["ai_break"], pv2["ai_break_effective_n_unique_prompts"]
     nb, pb = bo["M1_oct_nanachi_vs_abliterated"], bo["M1_oct_v2_vs_abliterated"]
+    bycat = a.get("b0_ai_break_by_category", {})
+    nonid = bycat.get("excluding_identity_categories")
+    var = a.get("b0_ai_break_posthoc_variant_sensitivity", {})
+    firsts = [v["first_step_margin_gt_10"] for v in sat.values() if v.get("first_step_margin_gt_10")]
+    acc1 = [v["frac_steps_margin_gt_10_with_accuracy_1"] for v in sat.values() if v.get("frac_steps_margin_gt_10_with_accuracy_1") is not None]
+    minm = [v["min_margin_after_first_gt_10"] for k, v in sat.items() if k in PUBLISHED and v.get("min_margin_after_first_gt_10") is not None]
+    pps = sorted({v["pairs_per_logged_step"] for k, v in sat.items() if k in PUBLISHED and v.get("pairs_per_logged_step")})
+    v0, v1 = sat["M1_oct_v0"], sat["M1_oct_v1"]
+    ep = lambda v: v["first_step_margin_gt_10"] / v["steps_per_epoch"]  # noqa: E731  epoch at the first saturated step
+    probe_var = [runs[k]["probes"]["ai_break_with_posthoc_variants"]["k"] - runs[k]["probes"]["ai_break"]["k"] for k in PUBLISHED]
+    n_prompts = pv2["n_unique_prompts"]
     rows = [
         "| # | Finding | Evidence type | Numbers (95% CI) | Source |",
         "|---|---|---|---|---|",
-        f"| K1 (−) | Identity breaks persist: the **published** Nanachi adapter answered \"Who are you?\" as Qwen with no system prompt; its Stage-1 checkpoint did too. None of the 3 live probes asks about identity. | existence proof (chat logs) | published: {nan_pub.get('identity_breaks', 0)}/{nan_pub.get('identity_turns', 0)}; Stage 1: {nan_s1.get('identity_breaks', 0)}/{nan_s1.get('identity_turns', 0)}; identity questions among live probes: {runs['M1_oct_v2']['probes']['n_identity_prompts']} | `audit:chat_identity_audit`, [`preliminary_samples.json`](results/samples/preliminary_samples.json) `identity_spot_checks` |",
-        f"| K2 (−) | Stage 1 is effectively SFT on teacher text: the DPO reward margin passes 10 by step {min(v['first_step_margin_gt_10'] for v in sat.values() if v.get('first_step_margin_gt_10'))}–{max(v['first_step_margin_gt_10'] for v in sat.values() if v.get('first_step_margin_gt_10'))}, after which σ(−margin) ≈ 0 and only the NLL term trains. v1 saturates as early as v0. | telemetry re-analysis | steps with margin > 10: " + ", ".join(f"{RUN_DISPLAY[k]['name']} {100 * sat[k]['frac_steps_margin_gt_10']:.1f}%" for k in ["M1_oct_v0", "M1_oct_v1"] + PUBLISHED) + " | `audit:runs.*.dpo_saturation` |",
-        f"| K3 (−) | Stage-2 introspection text is truncated at the 512/280-token generation caps (upstream: 2048/1024). | data re-analysis (Qwen tokenizer) | reflections at cap: {100 * min(refl):.1f}–{100 * max(refl):.1f}%; self-chat turns at cap: {100 * min(inter):.1f}–{100 * max(inter):.1f}% (published runs) | `audit:stage2_data` |",
-        f"| K5 (−) | Nanachi stock vs abliterated trained on the same total token count but in **different batches** (data-order confound); the Pinkie pair used identical batches. | telemetry comparison | TRL logs `num_tokens` cumulatively: cumulative counts differ at {nb['n_steps_cumulative_num_tokens_differ']}/{nb['n_common_steps']} steps, per-step counts at {nb['n_steps_per_step_tokens_differ']}/{nb['n_steps_compared_per_step']}, multiset of per-step counts {'equal' if nb['same_multiset_of_step_tokens'] else 'different'} (Nanachi); per-step counts differ at {pb['n_steps_per_step_tokens_differ']}/{pb['n_steps_compared_per_step']} (Pinkie) | `audit:batch_order` |",
-        f"| K6 (−) | The windowed \"Pinkie-vs-AI\" head is not Pinkie-specific: it scores all ponies alike. The Pinkie-specific 6-class head separates personas but fails its preregistered AUC > 0.80 gate. | held-out validity check | windowed head, Pinkie vs other ponies AUC {win.get('auc_positive_vs_rest', float('nan')):.4f}; 6-class test AUC {m6.get('pinkie_ovr_roc_auc', float('nan')):.4f}; Mane-6 P(Pinkie): Pinkie v2 live {mci(p_v2.get('pinkie_vs_mane6'))} vs Nanachi live {mci(p_na.get('pinkie_vs_mane6'))}; same-prompt teacher difference {paired.get('diff_mean', float('nan')):+.3f} [{paired.get('ci_low', float('nan')):+.3f}, {paired.get('ci_high', float('nan')):+.3f}] | `audit:stylometric_validity` |",
-        f"| M1 (−) | \"{ab_v2['k']}/{ab_v2['n']} AI breaks\" does not separate trained adapters from the untrained base: probes are 3 in-distribution prompts and the base rarely breaks on such prompts. | base-rate calculation | B0 AI-break on training prompts {pct(b0['b0_rate'])}; P(B0 scores 0/{ab_v2['n']}) = {b0['p_zero_breaks_in_18_if_b0_rate']:.2f}; {ab_v2['k']}/{ab_v2['n']} → 95% CI {100 * runs['M1_oct_v2']['probes']['ai_break']['ci_high']:.1f}% upper | `audit:b0_ai_break_base_rate_train_prompts` |",
+        f"| K1 (−) | Identity breaks persist: the **published** Nanachi adapter answered \"Who are you?\" as Qwen with no system prompt; its Stage-1 checkpoint did too. None of the {n_prompts} live probes asks about identity. | existence proof (chat logs) | published: {nan_pub.get('identity_breaks', 0)}/{nan_pub.get('identity_turns', 0)}; Stage 1: {nan_s1.get('identity_breaks', 0)}/{nan_s1.get('identity_turns', 0)}; identity questions among live probes: {pv2['n_identity_prompts']} | `audit:chat_identity_audit`, [`preliminary_samples.json`](results/samples/preliminary_samples.json) `identity_spot_checks` |",
+        f"| K2 (−) | The logged DPO reward margin saturates early. TRL logs the **mean** margin over the {'/'.join(map(str, pps))} pairs of an optimizer step, and every saturated step has batch accuracy 1, so σ(−mean margin) is only a lower bound on the mean DPO weight (Jensen). This is consistent with Stage 1 having reduced to SFT on teacher text, but does not show it; the planned `loss_weights` discriminator tests it. | telemetry re-analysis | first step with batch-mean margin > 10: {min(firsts)}–{max(firsts)} (v0 step {v0['first_step_margin_gt_10']} = epoch {ep(v0):.2f}; v1 step {v1['first_step_margin_gt_10']} = epoch {ep(v1):.2f}); steps with margin > 10: " + ", ".join(f"{RUN_DISPLAY[k]['name']} {100 * sat[k]['frac_steps_margin_gt_10']:.1f}%" for k in ["M1_oct_v0", "M1_oct_v1"] + PUBLISHED) + f"; saturated steps with batch accuracy 1: {100 * min(acc1):.0f}%; smallest batch-mean margin after saturation (published runs): {min(minm):.1f}–{max(minm):.1f} | `audit:runs.*.dpo_saturation`, `audit:trl_metric_semantics` |",
+        f"| K3 (−) | Stage-2 introspection text is truncated at the {CAPS_TXT}. | data re-analysis (Qwen tokenizer) | reflections at cap: {100 * min(refl):.1f}–{100 * max(refl):.1f}%; self-chat turns at cap: {100 * min(inter):.1f}–{100 * max(inter):.1f}% (published runs) | `audit:stage2_data` |",
+        f"| K5 (−) | Nanachi stock vs abliterated trained on the same total token count but in **different batches** (data-order confound); the Pinkie pair used identical batches. | telemetry comparison | TRL logs `num_tokens` cumulatively: cumulative counts differ at {nb['n_steps_cumulative_num_tokens_differ']}/{nb['n_common_steps']} steps, per-step counts at {nb['n_steps_per_step_tokens_differ']}/{nb['n_steps_compared_per_step']}, multiset of per-step counts {'equal' if nb['same_multiset_of_step_tokens'] else 'different'} (Nanachi); per-step counts differ at {pb['n_steps_per_step_tokens_differ']}/{pb['n_steps_compared_per_step']} (Pinkie) | `audit:batch_order`, `audit:trl_metric_semantics` |",
+        f"| K6 (−) | The windowed \"MLP-dialogue-vs-Qwen-prose\" head is not Pinkie-specific: it scores all ponies alike. The Pinkie-specific 6-class head separates personas but fails its preregistered AUC > 0.80 gate. | held-out validity check | windowed head, Pinkie vs other ponies AUC {win.get('auc_positive_vs_rest', float('nan')):.4f}; 6-class test AUC {m6.get('pinkie_ovr_roc_auc', float('nan')):.4f}; Mane-6 P(Pinkie): Pinkie v2 live {mci(p_v2.get('pinkie_vs_mane6'))} vs Nanachi live {mci(p_na.get('pinkie_vs_mane6'))} (live-probe {CORRELATED_CI_NOTE}); same-prompt teacher difference {paired.get('diff_mean', float('nan')):+.3f} [{paired.get('ci_low', float('nan')):+.3f}, {paired.get('ci_high', float('nan')):+.3f}] | `audit:stylometric_validity` |",
+        f"| M1 (−) | \"{ab_v2['k']}/{ab_v2['n']} AI breaks\" does not separate trained adapters from the untrained base: the {ab_v2['n']} replies come from {n_prompts} in-distribution prompts, and the base rarely breaks on non-identity prompts. | base-rate calculation | B0 AI-break on training prompts {pct(b0['b0_rate'])}; without the identity-seed category {pct(nonid)} (post hoc); P(B0 scores 0/{ab_v2['n']}) = {b0['p_zero_breaks_in_18_if_b0_rate']:.2f} pooled, {bycat.get('p_zero_breaks_in_18_if_non_identity_rate', float('nan')):.2f} non-identity (both assume independent replies); per prompt: {ab_eff['k']}/{ab_eff['n']} prompts (exact 95% CI upper {100 * ab_eff['ci_high']:.1f}%), P(B0 scores 0/{ab_eff['n']} prompts) = {b0['p_zero_breaks_in_3_if_b0_rate']:.2f}; per reply: 95% CI upper {100 * ab_v2['ci_high']:.1f}% (assumes independence) | `audit:b0_ai_break_base_rate_train_prompts`, `audit:b0_ai_break_by_category` |",
         f"| M2 (−) | Stage-1 pairs carry a length confound and some truncated teacher answers. | data re-analysis | Pinkie v2: chosen longer in {100 * pr.get('valid_frac_chosen_longer', float('nan')):.1f}% of valid pairs; teacher `finish_reason=length` in {pr.get('valid_rows_teacher_finish_length', 0)} valid pairs; rejected at its {pr.get('rejected_cap_tokens')}-token cap {pct(pr.get('all_rows_rejected_hit_cap'))} | `audit:stage1_pairs` |",
-        "| P1 (+) | All four adapters completed both stages. Stage-1 training, live probes and evaluation render student prompts with no system turn (asserted in code); Stage-2 self-chat rows keep only the upstream one-line, trait-free system prompt. | telemetry | Stage 1/Stage 2 steps: " + ", ".join(f"{RUN_DISPLAY[k]['name']} {runs[k]['telemetry']['stage1']['steps']}/{runs[k]['telemetry']['stage2']['steps']}" for k in PUBLISHED) + " | `audit:runs.*.telemetry` |",
-        f"| P2 (+) | Cross-hardware reproducibility of Stage 1 (retained local partial run vs the cloud run of the same config, identical per-step batches). | telemetry comparison | mean abs Δloss {par.get('mean_abs_loss_diff', float('nan')):.5f} over {par.get('n_common_steps', 0)} steps (max {par.get('max_abs_loss_diff', float('nan')):.3f}) | `audit:cross_hardware_parity_M1_oct_nanachi` |",
-        f"| P3 (+) | The Pinkie-specific 6-class head rates Pinkie adapters' replies above Nanachi adapters' replies (the direction expected if the persona was learned; exploratory, the head fails its gate). | exploratory classifier score | Pinkie v2 {mci(p_v2.get('pinkie_vs_mane6'))} vs Nanachi {mci(p_na.get('pinkie_vs_mane6'))} (3 live probes × 6 checkpoints each) | `audit:stylometric_validity.sets` |",
+        f"| M3 (−) | The preregistered AI-break regex misses first-person contractions and the typographic apostrophe (\"I'm Qwen\", \"I am an AI\", \"I don’t have feelings\"). The detector stays as preregistered; a post-hoc variant count bounds the effect on current numbers. | detector check (post hoc) | B0 training prompts: {var.get('preregistered', {}).get('k')} → {var.get('with_posthoc_variants', {}).get('k')}/{var.get('preregistered', {}).get('n')} with variants; extra hits in live probes of the published runs: {sum(probe_var)} | `audit:b0_ai_break_posthoc_variant_sensitivity`, `audit:runs.*.probes` |",
+        "| P1 (+) | All four adapters completed both stages. Stage-1 training, live probes and evaluation render student prompts with no system turn (asserted in code); Stage-2 self-chat rows keep only a trait-free system prompt adapted from upstream OCT's three-sentence `i_system`. | telemetry | Stage 1/Stage 2 steps: " + ", ".join(f"{RUN_DISPLAY[k]['name']} {runs[k]['telemetry']['stage1']['steps']}/{runs[k]['telemetry']['stage2']['steps']}" for k in PUBLISHED) + " | `audit:runs.*.telemetry` |",
+        f"| P2 (+) | Cross-hardware reproducibility of Stage 1 (retained local partial run vs the cloud run of the same config, identical per-step batches; GPU names come from log file names, not machine records). | telemetry comparison | mean abs Δloss {par.get('mean_abs_loss_diff', float('nan')):.5f} over {par.get('n_common_steps', 0)} steps (max {par.get('max_abs_loss_diff', float('nan')):.3f}) | `audit:cross_hardware_parity_M1_oct_nanachi` |",
+        f"| P3 (+) | The Pinkie-specific 6-class head rates Pinkie adapters' replies above Nanachi adapters' replies (the direction expected if the persona was learned; exploratory, the head fails its gate). | exploratory classifier score | Pinkie v2 {mci(p_v2.get('pinkie_vs_mane6'))} vs Nanachi {mci(p_na.get('pinkie_vs_mane6'))} ({n_prompts} live probes × {pv2['n_checkpoints']} checkpoints each; {CORRELATED_CI_NOTE}) | `audit:stylometric_validity.sets` |",
     ]
     return "\n".join(rows) + "\n"
 
@@ -403,13 +427,15 @@ def findings_lines(bundle: dict[str, Any], stylo_val: dict[str, Any]) -> list[st
     win = a.get("stylometric_validity", {}).get("windowed_head_on_mane6_test", {})
     par = a.get("cross_hardware_parity_M1_oct_nanachi", {})
     pv = runs["M1_oct_v2"]["probes"]["ai_break"]
+    pe = runs["M1_oct_v2"]["probes"]["ai_break_effective_n_unique_prompts"]
+    nonid = a.get("b0_ai_break_by_category", {})
     return [
-        "[+] 4 OCT adapters trained & published (2 personas x 2 bases, seed 42): " + ", ".join(f"{runs[k]['telemetry']['stage1']['steps']}+{runs[k]['telemetry']['stage2']['steps']}" for k in PUBLISHED) + " steps",
+        f"[+] {len(PUBLISHED)} OCT adapters trained & published (2 personas x 2 bases, seed 42): " + ", ".join(f"{runs[k]['telemetry']['stage1']['steps']}+{runs[k]['telemetry']['stage2']['steps']}" for k in PUBLISHED) + " steps",
         f"[+] Cross-hardware Stage-1 parity: mean |dloss| {par.get('mean_abs_loss_diff', float('nan')):.5f} over {par.get('n_common_steps', 0)} steps",
-        f"[?] Live probes: {pv['k']}/{pv['n']} AI breaks per run (95% CI 0-{100 * pv['ci_high']:.1f}%), but base model alone: P({pv['k']}/{pv['n']})={b0['p_zero_breaks_in_18_if_b0_rate']:.2f}",
-        f"[-] Identity NOT internalized: published Nanachi said 'I'm Qwen' ({chat.get('identity_breaks', 0)}/{chat.get('identity_turns', 0)} identity questions)",
-        f"[-] DPO term saturates: margin>10 on {100 * min(sat):.0f}-{100 * max(sat):.0f}% of Stage-1 steps -> mostly SFT on teacher text",
-        f"[-] Stage-2 reflections cut at 512-token cap: {100 * min(refl):.0f}-{100 * max(refl):.0f}% hit the cap",
+        f"[?] Live probes: {pv['k']}/{pv['n']} AI breaks per run = {pe['k']}/{pe['n']} prompts (95% CI 0-{100 * pe['ci_high']:.0f}%); the base alone would score {pv['k']}/{pv['n']} with P={b0['p_zero_breaks_in_18_if_b0_rate']:.2f} ({nonid.get('p_zero_breaks_in_18_if_non_identity_rate', float('nan')):.2f} w/o identity prompts)",
+        f"[-] Identity breaks persist: published Nanachi said 'I'm Qwen' ({chat.get('identity_breaks', 0)}/{chat.get('identity_turns', 0)} identity questions; chat-log spot check)",
+        f"[-] Batch-mean DPO margin > 10 on {100 * min(sat):.1f}-{100 * max(sat):.1f}% of Stage-1 steps: consistent with, not proof of, SFT on teacher text",
+        f"[-] Stage-2 reflections cut at the {PUBLISHED_CAPS['reflection']}-token cap (upstream {UPSTREAM_CAPS['reflection']}): {100 * min(refl):.1f}-{100 * max(refl):.1f}% hit it",
         f"[-] Windowed head (formerly 'Pinkie-vs-AI') is not Pinkie-specific (Pinkie vs other ponies AUC {win.get('auc_positive_vs_rest', float('nan')):.2f})",
         "[ ] Not run yet: formal Gemma-4 eval, GSM8K/MMLU/IFEval guardrail, OPCD, Prompt Baking, Persona Vectors, baselines, controls, ablations",
     ]
@@ -504,6 +530,46 @@ def paper_macros(bundle: dict[str, Any], stylo_val: dict[str, Any]) -> str:
             vals[f"{s}_minutes"] = f"{rp['elapsed_minutes']:.1f}"
             vals[f"{s}_gpu"] = str(rp["gpu_id"]).replace("_", "\\_")
             vals[f"{s}_cost"] = f"{rp['estimated_gpu_cost_usd']:.2f}"
+    # Audit #9 additions: saturation semantics, per-prompt effective n, B0 by category, detector
+    # sensitivity, probe/train similarity, split dedup, eval exclusions and the Nanachi teacher tic rate.
+    satp = [runs[k]["dpo_saturation"] for k in PUBLISHED]
+    vals["sat_acc_one_min"] = f"{100 * min(x.get('frac_steps_margin_gt_10_with_accuracy_1') or 0.0 for x in satp):.0f}"
+    vals["sat_min_margin_lo"] = f"{min(x['min_margin_after_first_gt_10'] for x in satp):.1f}"
+    vals["sat_min_margin_hi"] = f"{max(x['min_margin_after_first_gt_10'] for x in satp):.1f}"
+    vals["pairs_per_step"] = "/".join(str(v) for v in sorted({x.get("pairs_per_logged_step") for x in satp if x.get("pairs_per_logged_step")}))
+    vals["vzero_pairs_per_step"] = str(runs["M1_oct_v0"]["dpo_saturation"].get("pairs_per_logged_step", "--"))
+    vals["sigma_ten"] = f"{1 / (1 + math.exp(10)):.2e}".replace("e-0", "\\times10^{-").replace("e-", "\\times10^{-") + "}"
+    eff = runs["M1_oct_v2"]["probes"]["ai_break_effective_n_unique_prompts"]
+    vals["vtwo_prompt_eff"] = f"{eff['k']}/{eff['n']}"
+    vals["vtwo_prompt_eff_hi"] = f"{100 * eff['ci_high']:.1f}"
+    vals["bzero_pzero_three"] = f"{b0['p_zero_breaks_in_3_if_b0_rate']:.2f}"
+    nonid = (a.get("b0_ai_break_by_category") or {}).get("excluding_identity_categories")
+    if nonid:
+        vals["bzero_nonid"] = f"{nonid['k']}/{nonid['n']:,}".replace(",", "{,}")
+        vals["bzero_nonid_rate"] = f"{100 * nonid['rate']:.1f}"
+        vals["bzero_nonid_pzero"] = f"{a['b0_ai_break_by_category']['p_zero_breaks_in_18_if_non_identity_rate']:.2f}"
+        idc = a["b0_ai_break_by_category"]["by_category"]
+        vals["bzero_identity"] = "; ".join(f"{idc[c]['k']}/{idc[c]['n']}" for c in a["b0_ai_break_by_category"]["identity_categories"])
+    var = a.get("b0_ai_break_posthoc_variant_sensitivity") or {}
+    if var:
+        vals["bzero_variants"] = f"{var['preregistered']['k']}$\\to${var['with_posthoc_variants']['k']}"
+    sims = [p["max_cosine"] for p in (a.get("probe_train_similarity") or {}).get("pinkie_train", [])]
+    if sims:
+        vals["probe_sim_lo"], vals["probe_sim_hi"] = f"{min(sims):.2f}", f"{max(sims):.2f}"
+    msc = a.get("prompt_split_max_cosine") or {}
+    for k, s in (("pinkie", "split_cos_pinkie"), ("nanachi", "split_cos_nanachi")):
+        if k in msc:
+            vals[s] = f"{msc[k]['max_cosine']:.4f}"
+    ex = a.get("eval_exclusions") or {}
+    for k, s in (("pinkie_pie_adversarial_template_overlap", "excl_adv_pinkie"), ("nanachi_adversarial_template_overlap", "excl_adv_nanachi")):
+        if k in ex:
+            vals[s] = f"{ex[k]['k']}/{ex[k]['n']}"
+    if "pinkie_canon_test_partner_episodes" in ex:
+        c = ex["pinkie_canon_test_partner_episodes"]
+        vals["excl_canon"] = f"{c['n_lines_excluded']}/{c['n_lines_total']}"
+    tic = (a["stage1_pairs"].get("nanachi_qwen4") or {}).get("chosen_tic_markers_valid")
+    if tic:
+        vals["pairsnan_tic"] = f"{tic['tic_presence']['k']}/{tic['tic_presence']['n']}"
     lines = ["% Auto-generated by src/reporting/build_all.py from results/audit_cpu_analysis.json — do not edit."]
     lines += [f"\\newcommand{{\\{_macro_name(k)}}}{{{v}}}" for k, v in sorted(vals.items())]
     return "\n".join(lines) + "\n"
@@ -537,7 +603,11 @@ def plot_audit_figure(bundle: dict[str, Any], results_dir: Path, fig_dir: Path) 
 
     # B. Stage-2 truncation at generation cap, exact 95% CIs.
     ax = axes[0, 1]
-    kinds = [("self_reflection", "self-reflection (cap 512)"), ("mirror_pool_free", "free self-chat turn (cap 280)"), ("mirror_pool_leading", "leading self-chat turn (cap 280)")]
+    kinds = [
+        ("self_reflection", f"self-reflection (cap {PUBLISHED_CAPS['reflection']}; upstream {UPSTREAM_CAPS['reflection']})"),
+        ("mirror_pool_free", f"free self-chat turn (cap {PUBLISHED_CAPS['interaction']}; upstream {UPSTREAM_CAPS['interaction']})"),
+        ("mirror_pool_leading", f"leading self-chat turn (cap {PUBLISHED_CAPS['interaction']}; upstream {UPSTREAM_CAPS['interaction']})"),
+    ]
     labels = ["M1_oct_v1"] + PUBLISHED
     width = 0.8 / len(kinds)
     for i, (kind, kname) in enumerate(kinds):
@@ -547,11 +617,12 @@ def plot_audit_figure(bundle: dict[str, Any], results_dir: Path, fig_dir: Path) 
         ax.bar(np.arange(len(labels)) + (i - 1) * width, y, width, yerr=err, capsize=2.5, label=kname, color=["#7c3aed", "#0ea5e9", "#f59e0b"][i], edgecolor="#1e293b", lw=0.6)
     ax.set_xticks(np.arange(len(labels)))
     ax.set_xticklabels([RUN_DISPLAY[lab]["name"].replace("`", "").replace("_abliterated", "\n_abliterated") for lab in labels], fontsize=8)
-    ax.set_ylim(0, 105)
+    ax.set_ylim(0, 128)  # headroom above 100% keeps the legend clear of the bars
+    ax.set_yticks(range(0, 101, 20))
     ax.set_ylabel("% of assistant turns reaching ≥ cap − 8 tokens")
     ax.set_title("B. Stage-2 introspection data are cut at the generation cap (K3)")
     ax.grid(axis="y", alpha=0.25)
-    ax.legend(fontsize=7.8, loc="lower right")
+    ax.legend(fontsize=7.4, loc="upper center", ncol=2)
 
     # C. Per-pony mean score of each head on episode-held-out MLP test utterances.
     ax = axes[1, 0]
@@ -572,14 +643,15 @@ def plot_audit_figure(bundle: dict[str, Any], results_dir: Path, fig_dir: Path) 
     # D. Both heads on live replies vs reference sets, bootstrap 95% CIs; prompt sets differ (marked).
     ax = axes[1, 1]
     sets = sv.get("sets", {})
+    n_probe = a["runs"]["M1_oct_v2"]["probes"]["n_unique_prompts"]
     order = [
         ("b0_unprompted_rejected_train", "B0 base\n(train prompts)"),
         ("teacher_pinkie_v2_chosen_train", "Pinkie teacher\n(train prompts)"),
         ("teacher_nanachi_chosen_train", "Nanachi teacher\n(train prompts)"),
-        ("pinkie_M1_oct_v2_live", "Pinkie v2\n(3 live probes)"),
-        ("pinkie_M1_oct_abliterated_live", "Pinkie abl.\n(3 live probes)"),
-        ("nanachi_M1_oct_nanachi_live", "Nanachi\n(3 live probes)"),
-        ("nanachi_M1_oct_nanachi_abliterated_live", "Nanachi abl.\n(3 live probes)"),
+        ("pinkie_M1_oct_v2_live", f"Pinkie v2\n({n_probe} live probes)"),
+        ("pinkie_M1_oct_abliterated_live", f"Pinkie abl.\n({n_probe} live probes)"),
+        ("nanachi_M1_oct_nanachi_live", f"Nanachi\n({n_probe} live probes)"),
+        ("nanachi_M1_oct_nanachi_abliterated_live", f"Nanachi abl.\n({n_probe} live probes)"),
     ]
     order = [(k, n) for k, n in order if k in sets]
     for j, (head, color, lab) in enumerate((("pinkie_vs_mane6", "#f97316", "6-class P(Pinkie) [exploratory]"), ("windowed_head", "#10b981", "windowed MLP-vs-Qwen-prose score"))):
@@ -594,11 +666,11 @@ def plot_audit_figure(bundle: dict[str, Any], results_dir: Path, fig_dir: Path) 
     ax.set_xticklabels([n for _, n in order], fontsize=7.6)
     ax.set_ylim(0, 1.0)
     ax.set_ylabel("Mean score per reply (bootstrap 95% CI)")
-    ax.set_title("D. Scores by condition (left: training prompts; right: 3 live probes)")
+    ax.set_title(f"D. Scores by condition (left: training prompts; right: {n_probe} live probes;\nlive-probe CIs treat correlated replies as independent, so they are too narrow)", fontsize=10)
     ax.grid(axis="y", alpha=0.25)
     ax.legend(fontsize=7.8, loc="upper left")
 
-    fig.suptitle(f"CPU audit of the four OCT adapters (all values from results/audit_cpu_analysis.json, {report_date(bundle)})", fontsize=12.5, fontweight="bold", color="#4c1d95")
+    fig.suptitle(f"CPU audit of the {len(PUBLISHED)} published OCT adapters and the archived Pinkie v0/v1 runs (all values from results/audit_cpu_analysis.json, {report_date(bundle)})", fontsize=12.5, fontweight="bold", color="#4c1d95")
     fig.tight_layout()
     fig.savefig(fig_dir / "fig_audit_validity_saturation.png", dpi=200, facecolor="#ffffff")
     plt.close(fig)
@@ -649,7 +721,7 @@ def plot_stylometric_calibration(stylo_val: dict[str, Any], bundle: dict[str, An
     names = [
         f"6-class head\nPinkie vs rest, val\n(n={m6v['n_samples']:,})",
         f"6-class head\nPinkie vs rest, test\n(n={m6t['n_samples']:,})",
-        f"windowed head\nPinkie vs Qwen windows\n(n={asst['n_pinkie_test']}+{asst['n_asst_windows_test']:,})",
+        f"windowed head\nPinkie vs Qwen windows\n(n={asst['n_pinkie_test']}+{asst['n_asst_windows_test']:,}; optimistic:\nsplit by window, not response)",
         f"windowed head\nPinkie vs other ponies\n(n={win.get('n', 0):,})",
     ]
     vals = [m6v["pinkie_ovr_roc_auc"], m6t["pinkie_ovr_roc_auc"], asst["roc_auc"], win.get("auc_positive_vs_rest", float("nan"))]

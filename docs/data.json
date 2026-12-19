@@ -2179,10 +2179,10 @@
   "findings_lines": [
     "[+] 4 OCT adapters trained & published (2 personas x 2 bases, seed 42): 170+69, 170+69, 154+69, 154+69 steps",
     "[+] Cross-hardware Stage-1 parity: mean |dloss| 0.00165 over 127 steps",
-    "[?] Live probes: 0/18 AI breaks per run (95% CI 0-18.5%), but base model alone: P(0/18)=0.63",
-    "[-] Identity NOT internalized: published Nanachi said 'I'm Qwen' (1/1 identity questions)",
-    "[-] DPO term saturates: margin>10 on 94-95% of Stage-1 steps -> mostly SFT on teacher text",
-    "[-] Stage-2 reflections cut at 512-token cap: 98-99% hit the cap",
+    "[?] Live probes: 0/18 AI breaks per run = 0/3 prompts (95% CI 0-71%); the base alone would score 0/18 with P=0.63 (0.68 w/o identity prompts)",
+    "[-] Identity breaks persist: published Nanachi said 'I'm Qwen' (1/1 identity questions; chat-log spot check)",
+    "[-] Batch-mean DPO margin > 10 on 94.2-95.3% of Stage-1 steps: consistent with, not proof of, SFT on teacher text",
+    "[-] Stage-2 reflections cut at the 512-token cap (upstream 2048): 97.5-99.2% hit it",
     "[-] Windowed head (formerly 'Pinkie-vs-AI') is not Pinkie-specific (Pinkie vs other ponies AUC 0.55)",
     "[ ] Not run yet: formal Gemma-4 eval, GSM8K/MMLU/IFEval guardrail, OPCD, Prompt Baking, Persona Vectors, baselines, controls, ablations"
   ],
@@ -7354,54 +7354,6 @@
         "allocated_mb": 4421.2,
         "reserved_mb": 5834.0,
         "max_allocated_mb": 5552.4
-      },
-      {
-        "timestamp": "2026-12-12T09:13:52.934233Z",
-        "run_id": "M1_oct_seed42",
-        "step": 1,
-        "stage": "oct_stage2_introspection_sft",
-        "loss": 1.2697445154190063,
-        "grad_norm": 1.4375,
-        "learning_rate": 0.0,
-        "entropy": 1.2323716282844543,
-        "mean_token_accuracy": 0.6214005798101425,
-        "num_tokens": 9197.0,
-        "epoch": 0.0446927374301676,
-        "allocated_mb": 6725.2,
-        "reserved_mb": 8370.0,
-        "max_allocated_mb": 7987.5
-      },
-      {
-        "timestamp": "2026-12-12T09:18:14.558421Z",
-        "run_id": "M1_oct_seed42",
-        "step": 2,
-        "stage": "oct_stage2_introspection_sft",
-        "loss": 1.2588894367218018,
-        "grad_norm": 1.65625,
-        "learning_rate": 1.4285714285714285e-05,
-        "entropy": 1.1994199305772781,
-        "mean_token_accuracy": 0.6228625103831291,
-        "num_tokens": 15555.0,
-        "epoch": 0.0893854748603352,
-        "allocated_mb": 6725.1,
-        "reserved_mb": 8376.0,
-        "max_allocated_mb": 8016.9
-      },
-      {
-        "timestamp": "2026-12-12T09:22:40.653863Z",
-        "run_id": "M1_oct_seed42",
-        "step": 3,
-        "stage": "oct_stage2_introspection_sft",
-        "loss": 1.2791495323181152,
-        "grad_norm": 1.484375,
-        "learning_rate": 2.857142857142857e-05,
-        "entropy": 1.284397378563881,
-        "mean_token_accuracy": 0.6084464192390442,
-        "num_tokens": 22880.0,
-        "epoch": 0.1340782122905028,
-        "allocated_mb": 6725.2,
-        "reserved_mb": 8376.0,
-        "max_allocated_mb": 8016.9
       },
       {
         "timestamp": "2026-12-12T09:28:52.163615Z",
@@ -28236,5 +28188,61 @@
         "max_allocated_mb": 13866.3
       }
     ]
+  },
+  "published_adapters": [
+    "M1_oct_v2",
+    "M1_oct_abliterated",
+    "M1_oct_nanachi",
+    "M1_oct_nanachi_abliterated"
+  ],
+  "curve_info": {
+    "_archive_M1_oct_v0_seed42": {
+      "run": "M1_oct_v0",
+      "name": "M1_oct v0",
+      "objective": "DPO + 0.1×NLL",
+      "status": "archived negative result",
+      "published": false,
+      "pairs_per_logged_step": 32
+    },
+    "_archive_M1_oct_v1_seed42": {
+      "run": "M1_oct_v1",
+      "name": "M1_oct v1",
+      "objective": "DPO + 0.5×NLL",
+      "status": "archived; Stage 2 stopped early",
+      "published": false,
+      "pairs_per_logged_step": 8
+    },
+    "M1_oct_seed42": {
+      "run": "M1_oct_v2",
+      "name": "M1_oct v2",
+      "objective": "DPO + 0.5×NLL",
+      "status": "published",
+      "published": true,
+      "pairs_per_logged_step": 8
+    },
+    "M1_oct_abliterated_seed42": {
+      "run": "M1_oct_abliterated",
+      "name": "M1_oct_abliterated",
+      "objective": "DPO + 0.5×NLL",
+      "status": "published",
+      "published": true,
+      "pairs_per_logged_step": 8
+    },
+    "M1_oct_nanachi_seed42": {
+      "run": "M1_oct_nanachi",
+      "name": "M1_oct_nanachi",
+      "objective": "DPO + 0.5×NLL",
+      "status": "published",
+      "published": true,
+      "pairs_per_logged_step": 8
+    },
+    "M1_oct_nanachi_abliterated_seed42": {
+      "run": "M1_oct_nanachi_abliterated",
+      "name": "M1_oct_nanachi_abliterated",
+      "objective": "DPO + 0.5×NLL",
+      "status": "published",
+      "published": true,
+      "pairs_per_logged_step": 8
+    }
   }
 }
