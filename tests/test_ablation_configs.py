@@ -49,3 +49,20 @@ def test_a7_is_labelled_adapter_scaling_and_a7b_evaluates_round1_epoch1() -> Non
     assert a7b["adapter_source"] == {"run_id": "M3_prompt_baking", "checkpoint": "round1_epoch1"}
     with pytest.raises(ValueError, match="round1_epoch1"):  # never silently evaluates the base model
         evaluate_model_full("A7b_true_half_baking", a7b, {}, paths=None, logger=None, adapter_path=None)
+
+
+def test_a3_dpo_only_uses_m1_oct_stage1_data_and_teacher() -> None:
+    """
+    A3 (Stage 1 only) must reuse M1_oct's Stage-1 pair cache, teacher and optimizer settings.
+
+    Audit #9: A3 had no `dpo_cache_filename` or teacher keys, so `oct.py` would have fallen back to
+    the archived v1 local-teacher cache (`teacher_backend` default "local") instead of the v2 data.
+    """
+    m1, a3 = get_run_config("M1_oct"), get_run_config("A3_oct_dpo_only")
+    keys = (
+        "dpo_cache_filename", "reuse_rejected_filenames", "teacher_backend", "teacher_openrouter_model",
+        "teacher_reasoning_effort", "teacher_max_tokens", "teacher_think_prefill", "use_canon_rag",
+        "dpo_beta", "nll_loss_coef", "learning_rate", "warmup_ratio", "adam_betas", "dpo_epochs",
+        "effective_batch_size", "rejected_max_new_tokens", "require_finished_teacher", "target_modules_preset",
+    )
+    assert {k: a3.get(k) for k in keys} == {k: m1.get(k) for k in keys}

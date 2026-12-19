@@ -669,3 +669,23 @@ def test_chat_engine_unlimited_response_length_and_context_resolution(
     # 4. Terminal Chat REPL CLI defaults to unlimited (`--max-new-tokens` = None).
     cli_args = build_pipeline_parser().parse_args(["chat"])
     assert cli_args.max_new_tokens is None
+
+
+def test_list_runs_reports_only_eval_summaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    `/api/runs` must not list the CPU audit or other non-evaluation JSON as leaderboard rows.
+
+    Audit #9 found `audit_cpu_analysis.json` shown as an evaluation row in the monitor dashboard.
+    """
+    import src.dashboard.server as server_mod
+
+    paths = _make_runtime_paths(tmp_path)
+    (paths.results_dir / "audit_cpu_analysis.json").write_text(json.dumps({"runs": {}}), encoding="utf-8")
+    (paths.results_dir / "dataset_manifest.json").write_text(json.dumps({"files": []}), encoding="utf-8")
+    (paths.results_dir / "M1_oct_seed42.json").write_text(json.dumps({"eval_tag": "M1_oct_seed42"}), encoding="utf-8")
+    (paths.live_dir / "M1_oct_seed42.jsonl").write_text(json.dumps({"stage": "oct_stage1_dpo", "step": 1, "loss": 1.0}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(server_mod, "load_env_and_paths", lambda create_storage_dirs=False: paths)
+
+    body = json.loads(list_runs().body)
+    assert [e["eval_tag"] for e in body["eval_summaries"]] == ["M1_oct_seed42"]
+    assert list(body["live_runs"]) == ["M1_oct_seed42"]
