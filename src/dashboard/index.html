@@ -52,12 +52,12 @@
   <main>
     <div class="kpis" id="kpiRow"></div>
     <div class="grid-2">
-      <div class="card"><h2>Training Loss / KL Divergence</h2><canvas id="lossChart"></canvas></div>
-      <div class="card"><h2 id="accChartTitle">Validation Persona Marker &amp; AI-Break Rate</h2><canvas id="accChart"></canvas></div>
+      <div class="card"><h2 id="lossChartTitle">Training Loss / KL Divergence (current stage)</h2><canvas id="lossChart"></canvas></div>
+      <div class="card"><h2 id="accChartTitle">Live-Probe Persona Marker &amp; AI-Break Rate</h2><canvas id="accChart"></canvas></div>
     </div>
     <div class="card">
       <h2 id="samplesTitle">Latest Zero-System-Prompt Live Persona Samples</h2>
-      <div id="samplesBox">Waiting for first validation probe...</div>
+      <div id="samplesBox">Waiting for the first live probe...</div>
     </div>
     <div class="card">
       <h2>Completed Evaluation Leaderboard (results/*.json)</h2>
@@ -71,29 +71,27 @@
   </main>
   <script>
     let lossChart, accChart, selectedRun = null;
-    function mkChart(ctx, datasets) {
+    // Loss and VRAM have different units, so VRAM gets its own right-hand axis (y1).
+    function mkChart(ctx, datasets, yTitle, y1Title) {
+      const axis = (title, pos) => ({ position: pos, beginAtZero: true, title: { display: !!title, text: title, color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: pos === 'left' ? '#2e2249' : 'transparent' } });
+      const scales = { x: { title: { display: true, text: 'optimizer step', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }, y: axis(yTitle, 'left') };
+      if (y1Title) scales.y1 = axis(y1Title, 'right');
       return new Chart(ctx, {
         type: 'line',
         data: { labels: [], datasets },
-        options: {
-          responsive: true,
-          animation: false,
-          scales: {
-            x: { ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
-            y: { beginAtZero: true, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
-          },
-          plugins: { legend: { labels: { color: '#f8fafc' } } }
-        }
+        options: { responsive: true, animation: false, scales, plugins: { legend: { labels: { color: '#f8fafc' } } } }
       });
     }
     lossChart = mkChart(document.getElementById('lossChart'), [
-      { label: 'Loss / KL', data: [], borderColor: '#ff5ca8', tension: 0.2 },
-      { label: 'VRAM Allocated (GB)', data: [], borderColor: '#38bdf8', tension: 0.2 }
-    ]);
+      { label: 'Loss / KL', data: [], borderColor: '#ff5ca8', tension: 0.2, yAxisID: 'y' },
+      { label: 'VRAM allocated (GiB)', data: [], borderColor: '#38bdf8', tension: 0.2, yAxisID: 'y1' }
+    ], 'loss', 'GiB');
     accChart = mkChart(document.getElementById('accChart'), [
-      { label: 'Val Stylometric P(Pinkie)', data: [], borderColor: '#34d399', tension: 0.2 },
-      { label: 'Val AI-Break Rate', data: [], borderColor: '#facc15', tension: 0.2 }
-    ]);
+      { label: 'Live-probe stylometric P(Pinkie)', data: [], borderColor: '#34d399', tension: 0.2 },
+      { label: 'Live-probe AI-break rate', data: [], borderColor: '#facc15', tension: 0.2 }
+    ], 'rate / probability');
+    // Telemetry key of the persona marker: `val_<persona>_tic_rate` for lexical personas (src/pipeline.py).
+    const markerOf = (p, isNanachi) => isNanachi ? p.val_nanachi_tic_rate : p.val_stylometric_pinkie_prob;
 
     async function refresh() {
       try {
@@ -111,34 +109,40 @@
         if (selectedRun && runs[selectedRun]) {
           const isNanachi = selectedRun.toLowerCase().includes('nanachi');
           const personaLabel = isNanachi ? 'Nanachi' : 'Pinkie Pie';
-          const markerLabel = isNanachi ? 'Val Nanachi Tic Rate' : 'Val Stylometric P(Pinkie)';
-          document.getElementById('accChartTitle').textContent = `Validation ${personaLabel} Marker & AI-Break Rate`;
+          const markerLabel = isNanachi ? 'Live-probe Nanachi tic rate' : 'Live-probe stylometric P(Pinkie)';
+          document.getElementById('accChartTitle').textContent = `Live-Probe ${personaLabel} Marker & AI-Break Rate`;
           document.getElementById('samplesTitle').textContent = `Latest Zero-System-Prompt Live ${personaLabel} Samples`;
           accChart.data.datasets[0].label = markerLabel;
 
-          const pts = runs[selectedRun];
-          const last = pts[pts.length - 1] || {};
+          const all = runs[selectedRun];
+          const last = all[all.length - 1] || {};
+          // Plot only the stage that is running now (stages restart their step count) and keep the last row
+          // logged for each step (a resumed run re-logs steps).
+          const byStep = new Map();
+          all.filter(p => p.stage === last.stage && p.step != null).forEach(p => byStep.set(p.step, p));
+          const pts = [...byStep.values()].sort((a, b) => a.step - b.step);
+          document.getElementById('lossChartTitle').textContent = `Training Loss / KL (${last.stage || 'current stage'})`;
           const lossVal = last.kl_loss ?? last.forward_kl ?? last.loss ?? '—';
-          const lastMarker = isNanachi ? last.val_lexical_tic_rate : last.val_stylometric_pinkie_prob;
+          const lastMarker = markerOf(last, isNanachi);
           document.getElementById('kpiRow').innerHTML = `
             <div class="kpi"><div class="label">Latest Step</div><div class="val">${last.step ?? '—'}</div></div>
             <div class="kpi"><div class="label">Latest Loss / KL</div><div class="val">${typeof lossVal === 'number' ? lossVal.toFixed(4) : lossVal}</div></div>
-            <div class="kpi"><div class="label">VRAM Allocated</div><div class="val">${last.allocated_mb ? (last.allocated_mb/1024).toFixed(2)+' GB' : '—'}</div></div>
+            <div class="kpi"><div class="label">VRAM Allocated</div><div class="val">${last.allocated_mb ? (last.allocated_mb/1024).toFixed(2)+' GiB' : '—'}</div></div>
             <div class="kpi"><div class="label">${markerLabel}</div><div class="val">${lastMarker != null ? (isNanachi ? (lastMarker*100).toFixed(1)+'%' : lastMarker) : '—'}</div></div>
-            <div class="kpi"><div class="label">Val AI-Break Rate</div><div class="val">${last.val_ai_break_rate != null ? (last.val_ai_break_rate*100).toFixed(1)+'%' : '—'}</div></div>
+            <div class="kpi"><div class="label">Live-probe AI-break rate</div><div class="val">${last.val_ai_break_rate != null ? (last.val_ai_break_rate*100).toFixed(1)+'%' : '—'}</div></div>
           `;
           lossChart.data.labels = pts.map(p => p.step);
           lossChart.data.datasets[0].data = pts.map(p => p.kl_loss ?? p.forward_kl ?? p.loss ?? null);
           lossChart.data.datasets[1].data = pts.map(p => p.allocated_mb ? p.allocated_mb / 1024 : null);
           lossChart.update();
 
-          const probed = pts.filter(p => p.val_stylometric_pinkie_prob != null || p.val_lexical_tic_rate != null || p.val_ai_break_rate != null);
+          const probed = pts.filter(p => markerOf(p, isNanachi) != null || p.val_ai_break_rate != null);
           accChart.data.labels = probed.map(p => p.step);
-          accChart.data.datasets[0].data = probed.map(p => (isNanachi ? p.val_lexical_tic_rate : p.val_stylometric_pinkie_prob) ?? null);
+          accChart.data.datasets[0].data = probed.map(p => markerOf(p, isNanachi) ?? null);
           accChart.data.datasets[1].data = probed.map(p => p.val_ai_break_rate ?? null);
           accChart.update();
 
-          const withSamples = [...pts].reverse().find(p => Array.isArray(p.samples) && p.samples.length);
+          const withSamples = [...all].reverse().find(p => Array.isArray(p.samples) && p.samples.length);
           if (withSamples) {
             document.getElementById('samplesBox').innerHTML = withSamples.samples.map(s =>
               `<div class="sample"><div class="prompt">User (Zero System Prompt): ${s.prompt}</div><div>${s.response}</div></div>`

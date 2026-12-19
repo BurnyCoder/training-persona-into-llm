@@ -139,16 +139,11 @@ def list_runs() -> JSONResponse:
     for p in sorted(paths.live_dir.glob("*.jsonl")):
         live_runs[p.stem] = _read_jsonl_safe(p)
 
-    eval_summaries: list[dict[str, Any]] = []
-    for p in sorted(paths.results_dir.glob("*.json")):
-        if p.name == "stylometric_clf_validation.json":
-            continue
-        try:
-            eval_summaries.append(json.loads(p.read_text(encoding="utf-8")))
-        except Exception:
-            continue
+    # Only `results/*.json` files with an `eval_tag` are evaluation summaries (the audit, classifier-validation
+    # and dataset-manifest JSONs are not); reuse the Pages builder's loader so both UIs apply one rule.
+    from src.reporting.build_all import _load_all_results
 
-    return JSONResponse({"live_runs": live_runs, "eval_summaries": eval_summaries})
+    return JSONResponse({"live_runs": live_runs, "eval_summaries": _load_all_results(paths.results_dir)})
 
 
 @app.get("/api/checkpoints")

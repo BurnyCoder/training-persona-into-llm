@@ -3,21 +3,24 @@ Open Character Training (OCT) implementation — Primary Method #1 (`M1_oct`, tr
 plus ablations `A3_oct_dpo_only`, `A4_oct_introspection_only`, and hybrid `A5_opcd_plus_introspection`.
 
 Global context:
-    Faithfully implements the two-stage Constitutional AI character-training pipeline of
-    Maiya, Bartsch, Lambert, & Hubinger (2025, arXiv:2511.01689):
-      - Stage 1 (Constitutional Distillation via DPO + Auxiliary NLL):
-        Uses TRL `1.20+` `DPOTrainer` with `ref_model=None`, `beta=0.1`,
-        `loss_type=["sigmoid", "sft"]`, `loss_weights=[1.0, 0.1]` (exact mathematical equivalent
-        of upstream OpenRLHF `--beta 0.1 --nll_loss_coef 0.1` in `finetuning/distillation/qwen.sh`),
-        `lr=5e-5`, `adam_betas=(0.9, 0.98)`, `warmup_steps=0.1`, `1 epoch`, `chosen` =
-        `<think>`-prefilled & stripped teacher + canon RAG, `rejected` = unprompted base student
-        (ZERO system prompt in all DPO training pairs!).
-      - Stage 2 (Introspective SFT):
-        Loads the Stage-1 DPO LoRA adapter, generates 10 self-reflection essays (system prompt
-        completely stripped) + Mirror-Pool multi-turn self-interactions (`free` & `leading`, with
-        trait-rich prompt replaced by trait-FREE `MIRROR_POOL_SIMPLIFIED_SYSTEM` matching
-        `OCT/character/introspection/data.py`), concatenates & shuffles all rows, and runs
-        1-epoch strict **assistant-tokens-only** SFT (`lr=5e-5`, `adam_betas=(0.9, 0.98)`).
+    Adapts the two-stage character-training pipeline of Maiya, Bartsch, Lambert, & Hubinger
+    (2025, arXiv:2511.01689). Hyperparameters come from `configs/experiments.yaml`; the values
+    below are those of the published runs (deviations from upstream: README "Upstream deviations"):
+      - Stage 1 (constitutional distillation, DPO + auxiliary NLL):
+        TRL `1.20+` `DPOTrainer` with `ref_model=None`, `beta=0.1`, `loss_type=["sigmoid", "sft"]`,
+        `loss_weights=[1.0, nll_loss_coef]` (published runs: 0.5; upstream OpenRLHF
+        `--nll_loss_coef 0.1` in `finetuning/distillation/qwen.sh`), `lr=1.5e-4`,
+        `adam_betas=(0.9, 0.98)`, warmup ratio 0.1, 2 epochs, effective batch 8. `chosen` = persona
+        teacher answer (constitution prompt + top-3 train-episode canon RAG for Pinkie Pie, `<think>`
+        prefill stripped; published runs: OpenRouter `qwen/qwen4-35b-a3b`; upstream: GLM 4.5 Air);
+        `rejected` = unprompted stock `Qwen/Qwen3.5-4B`. No system prompt in any DPO training row.
+      - Stage 2 (introspective SFT):
+        From the Stage-1 adapter, generates self-reflection essays (10 prompts x 12 samples; the
+        reflective system prompt is removed before saving) and `free` + `leading` self-interactions
+        whose trait-rich generation prompt is replaced by the persona's trait-free
+        `self_interaction_simplified_system` (adapted from upstream's `i_system` in
+        `character/introspection/data.py`), then runs assistant-tokens-only SFT
+        (`lr=1.0e-4`, 3 epochs, `adam_betas=(0.9, 0.98)`).
 
 Grounded in:
     - Open Character Training repo: https://github.com/maiush/OpenCharacterTraining

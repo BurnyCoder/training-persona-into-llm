@@ -364,19 +364,26 @@ def attach_qwen35_lora(
     lora_dropout: float = 0.05,
 ) -> PeftModel:
     """
-    Attach QLoRA adapters strictly to `language_model` linear projections (excluding `visual`).
+    Attach QLoRA adapters to the decoder's linear projections, never to the vision tower.
 
     Local explanation:
-        Constructs a regex targeting ONLY modules under `language_model` whose leaf name is in
-        `target_modules`, guaranteeing zero LoRA parameters inside `visual` while adapting all
-        32 hybrid layers (24 Gated DeltaNet + 8 Full-Attention + 32 MLPs) unless ablated in A6.
+        Two paths, chosen by which module names exist on the loaded model:
+        - multimodal checkpoint layout (`model.language_model.layers.N...`): an anchored regex keeps
+          LoRA inside `language_model`;
+        - text-only layout (`model.layers.N...`): the production path, because `Qwen/Qwen3.5-4B` is
+          loaded as a text-only `AutoModelForCausalLM` (AGENTS.md invariant 5); `target_modules` is
+          passed as a leaf-name list with `exclude_modules` for any vision/`lm_head` modules.
+        Either way all 32 decoder blocks are adapted (24 Gated DeltaNet + 8 full-attention mixers and
+        32 MLPs) unless the target list is ablated (A6/A6b), and the final assert checks that no vision
+        parameter is trainable. PEFT `LoraConfig.target_modules` accepts a regex string or a list:
+        https://huggingface.co/docs/peft/package_reference/lora
     """
     # Build anchored regex matching only leaf names under `language_model` (never `visual`).
     leaf_pattern = "|".join(re.escape(m) for m in target_modules)
     target_regex = rf"^model\.language_model\.layers\.\d+\..*\.({leaf_pattern})$"
 
-    # Verify the regex actually matches modules on this model; fall back to plain list + exclude_modules
-    # for non-multimodal test models where layers live at `model.layers`.
+    # Use the regex only if it matches (multimodal layout); otherwise use the leaf-name list with
+    # exclude_modules, which is the path the text-only production model takes.
     matched_names = [
         name for name, _ in model.named_modules() if re.match(target_regex, name)
     ]

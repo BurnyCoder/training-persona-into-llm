@@ -75,7 +75,7 @@
         <a class="badge" href="https://github.com/BurnyCoder/training-persona-into-llm/blob/main/docs/audit.md">Audit summary</a>
         <a class="badge" href="https://github.com/BurnyCoder/training-persona-into-llm/blob/main/reports/paper.pdf">Preliminary paper</a>
         <span class="badge">Author: Libor "Burny" Burian (Hypercurious Lab)</span>
-        <span class="badge" id="countBadge">Loading results/data.json...</span>
+        <span class="badge" id="countBadge">Loading docs/data.json...</span>
       </div>
     </div>
   </header>
@@ -91,7 +91,7 @@
 
     <div class="card">
       <h2>1. Evaluation Leaderboard (Auto-Regenerated from <code>results/*.json</code>)</h2>
-      <p class="desc">All trained models and unprompted baselines are evaluated with <strong>ZERO system prompt</strong> (<code>enable_thinking=False</code>). Capability guardrail: <code>Delta_cap &gt;= -5.0 pp</code> relative to <code>B0_base_unprompted</code> (amended before evaluation: decided on the lower bound of a paired-bootstrap 95% CI). Non-LLM marker: 6-class P(Pinkie) for Pinkie runs (exploratory; the head failed its AUC gate) or the tic rate for Nanachi runs.</p>
+      <p class="desc">All trained models and unprompted baselines will be evaluated with <strong>ZERO system prompt</strong> (<code>enable_thinking=False</code>). Capability guardrail: <code>Delta_cap &gt;= -5.0 pp</code> relative to <code>B0_base_unprompted</code>. Two verdicts are reported: the preregistered one on the point estimate, and (added before evaluation, <a href="https://github.com/BurnyCoder/training-persona-into-llm/blob/main/reports/preregistration.md">preregistration §7</a>) one on the lower bound of a paired-bootstrap 95% CI. Non-LLM marker: 6-class P(Pinkie) for Pinkie runs (exploratory; the head failed its AUC gate) or the tic rate for Nanachi runs.</p>
       <table id="leaderTable">
         <thead>
           <tr>
@@ -114,7 +114,7 @@
     <div class="grid-2">
       <div class="card">
         <h2>2. Persona vs. Capability Pareto Frontier</h2>
-        <p class="desc">Higher right = stronger Pinkie Pie persona without sacrificing math, factual knowledge, or instruction following.</p>
+        <p class="desc">Up and to the right = higher judge rubric score at higher capability (GSM8K, MMLU, IFEval). Runs missing either value are not plotted.</p>
         <canvas id="paretoChart"></canvas>
       </div>
       <div class="card">
@@ -131,8 +131,8 @@
         <canvas id="layerChart"></canvas>
       </div>
       <div class="card">
-        <h2>5a. Stage 1 Loss (DPO + 0.5&times;NLL)</h2>
-        <p class="desc">Per-step loss from <code>results/live/*.jsonl</code> (<code>_archive_*</code> = superseded v0/v1 runs). Stage 1 and Stage 2 optimize different objectives, so they are drawn on separate axes.</p>
+        <h2>5a. Stage 1 Loss (DPO + NLL)</h2>
+        <p class="desc">Per-step loss from <code>results/live/*.jsonl</code> (<code>_archive_*</code> = superseded v0/v1 runs). Published runs: <span id="pubObjective"></span>. Where an archived run differs (v0), the legend gives its objective and pairs per optimizer step; such a curve is not directly comparable. Stage 1 and Stage 2 optimize different objectives, so they are drawn on separate axes.</p>
         <canvas id="trainChart"></canvas>
       </div>
     </div>
@@ -145,7 +145,7 @@
       </div>
       <div class="card">
         <h2>5c. Stage 1 DPO Reward Margin (TRL <code>rewards/margins</code>)</h2>
-        <p class="desc">Above a margin of 10 (dashed) the DPO gradient weight &sigma;(&minus;margin) is below 4.6&times;10<sup>&minus;5</sup>, so the update comes almost only from the NLL term (finding K2).</p>
+        <p class="desc">TRL logs the <em>mean</em> margin over the pairs of each optimizer step; per-pair margins are not logged. Above a mean margin of 10 (dashed), &sigma;(&minus;margin) &lt; <span id="sigmaTen"></span>, but because every such step has batch accuracy 1 this is only a lower bound on the mean per-pair DPO weight. The curve is consistent with, but does not show, an update dominated by the NLL term (finding K2; <a href="https://arxiv.org/abs/2305.18290">Rafailov et al. 2023</a>, &sect;4).</p>
         <canvas id="marginChart"></canvas>
       </div>
     </div>
@@ -163,7 +163,7 @@
   </main>
 
   <footer>
-    Libor "Burny" Burian · Hypercurious Lab · All metrics regenerated programmatically from <code>results/*.json</code> (zero hand-typed numbers).
+    Libor "Burny" Burian · Hypercurious Lab · All result numbers on this page are read from <code>docs/data.json</code>, which <code>src/reporting/build_all.py</code> regenerates from <code>results/</code>.
   </footer>
 
   <script>
@@ -186,7 +186,10 @@
       document.getElementById('countBadge').textContent = `${results.length} Evaluated Models · ${liveNames.length} Live Training Curves`;
 
       // Status banner and findings (all numbers from docs/data.json).
-      const nAdapters = Object.keys(bundle.run_meta || {}).filter(k => !k.includes('_v0') && !k.includes('_v1')).length;
+      const nAdapters = (bundle.published_adapters || []).length;
+      const pubInfo = Object.values(bundle.curve_info || {}).find(c => c.published) || {};
+      document.getElementById('pubObjective').textContent = pubInfo.objective ? `${pubInfo.objective}, ${pubInfo.pairs_per_logged_step} pairs per optimizer step` : '?';
+      document.getElementById('sigmaTen').textContent = (1 / (1 + Math.exp(10))).toExponential(2);
       document.getElementById('statusBanner').innerHTML = `<div class="empty-note"><strong>Status (${bundle.report_date || '?'}) — preliminary.</strong> ${nAdapters} OCT adapters trained and published; ${results.length} formal evaluations completed. Sections 1–4 and 6 fill automatically once evaluations exist; Sections 0 and 5 show training telemetry and the CPU audit.</div>`;
       document.getElementById('findingsList').innerHTML = (bundle.findings_lines || []).map(l => {
         const cls = l.startsWith('[+]') ? 'pos' : l.startsWith('[-]') ? 'neg' : 'neutral';
@@ -200,22 +203,32 @@
           x: { type: 'linear', title: { display: true, text: xTitle, color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
           y: { beginAtZero: true, title: { display: true, text: yTitle, color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
         },
-        plugins: { legend: { labels: { color: '#f8fafc' } } }
+        plugins: { legend: { labels: { color: '#f8fafc', boxWidth: 12, font: { size: 10 } } } }
       });
+      // Legend label from curve metadata, not from file names. The Stage-1 objective and pairs per step are
+      // spelled out only where they differ from the published runs (the archived v0).
+      const info = bundle.curve_info || {};
+      const pub = Object.values(info).find(c => c.published) || {};
+      const curveLabel = (n, stage) => {
+        const c = info[n];
+        if (!c) return n;
+        const differs = stage === 'oct_stage1_dpo' && (c.objective !== pub.objective || c.pairs_per_logged_step !== pub.pairs_per_logged_step);
+        return `${c.name}${c.published ? '' : ' (archived)'}${differs ? `: ${c.objective}, ${c.pairs_per_logged_step} pairs/step` : ''}`;
+      };
       const series = (stage, key) => liveNames.map((n, i) => ({
-        label: n,
+        label: curveLabel(n, stage),
         data: live[n].filter(p => p.stage === stage && p[key] != null).map(p => ({ x: p.step, y: p[key] })),
         borderColor: PALETTE[i % PALETTE.length],
         pointRadius: 0,
         tension: 0.2
       })).filter(d => d.data.length);
       if (liveNames.length) {
-        new Chart(document.getElementById('trainChart'), { type: 'line', data: { datasets: series('oct_stage1_dpo', 'loss') }, options: axisOpts('Stage-1 optimizer step', 'DPO + 0.5×NLL loss') });
+        new Chart(document.getElementById('trainChart'), { type: 'line', data: { datasets: series('oct_stage1_dpo', 'loss') }, options: axisOpts('Stage-1 optimizer step', 'DPO + NLL loss') });
         new Chart(document.getElementById('sftChart'), { type: 'line', data: { datasets: series('oct_stage2_introspection_sft', 'loss') }, options: axisOpts('Stage-2 optimizer step', 'SFT cross-entropy') });
         const margins = series('oct_stage1_dpo', 'rewards/margins');
         const maxStep = Math.max(1, ...margins.flatMap(d => d.data.map(p => p.x)));
         margins.push({ label: 'margin = 10', data: [{ x: 0, y: 10 }, { x: maxStep, y: 10 }], borderColor: '#94a3b8', borderDash: [6, 4], pointRadius: 0 });
-        new Chart(document.getElementById('marginChart'), { type: 'line', data: { datasets: margins }, options: axisOpts('Stage-1 optimizer step', 'reward margin (β·Δ)') });
+        new Chart(document.getElementById('marginChart'), { type: 'line', data: { datasets: margins }, options: axisOpts('Stage-1 optimizer step', 'batch-mean reward margin (β·Δ)') });
       }
 
       if (!results.length) {
@@ -249,9 +262,9 @@
       new Chart(document.getElementById('paretoChart'), {
         type: 'scatter',
         data: {
-          datasets: results.map((r, i) => ({
+          datasets: results.filter(r => r.capabilities?.mean_capability_pct != null && r.rubric_general?.rubric_mean_5dim?.mean != null).map((r, i) => ({
             label: r.eval_tag,
-            data: [{ x: r.capabilities?.mean_capability_pct ?? 0, y: r.rubric_general?.rubric_mean_5dim?.mean ?? 0 }],
+            data: [{ x: r.capabilities.mean_capability_pct, y: r.rubric_general.rubric_mean_5dim.mean }],
             backgroundColor: PALETTE[i % PALETTE.length],
             pointRadius: 8
           }))
@@ -259,7 +272,7 @@
         options: {
           scales: {
             x: { min: 0, max: 100, title: { display: true, text: 'Capability Avg (%)', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
-            y: { min: 0, max: 5, title: { display: true, text: 'Gemma-4 Rubric (1-5)', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
+            y: { min: 1, max: 5, title: { display: true, text: 'Gemma-4 Rubric (1-5)', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
           },
           plugins: { legend: { labels: { color: '#f8fafc' } } }
         }
@@ -280,8 +293,8 @@
         },
         options: {
           scales: {
-            y: { min: 0, max: 5, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
-            x: { ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
+            y: { min: 1, max: 5, title: { display: true, text: 'judge voice score (1-5)', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
+            x: { title: { display: true, text: 'conversation turn', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
           },
           plugins: { legend: { labels: { color: '#f8fafc' } } }
         }
@@ -304,8 +317,8 @@
           },
           options: {
             scales: {
-              y: { ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
-              x: { ticks: { color: '#cbd5e1', maxRotation: 60 }, grid: { color: '#2e2249' } }
+              y: { title: { display: true, text: 'mean cosine with persona vector', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
+              x: { title: { display: true, text: 'hidden-state layer (* = full attention)', color: '#cbd5e1' }, ticks: { color: '#cbd5e1', maxRotation: 60 }, grid: { color: '#2e2249' } }
             },
             plugins: { legend: { labels: { color: '#f8fafc' } } }
           }
