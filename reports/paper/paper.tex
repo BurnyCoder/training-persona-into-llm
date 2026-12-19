@@ -373,7 +373,7 @@ OCT ran end to end on a hybrid Gated-DeltaNet model at small cost per run and mo
 \item the OPCD, Prompt Baking and steering arms of the matrix.
 \end{enumerate}
 
-\paragraph{Reproducibility.} Code, configs, results, figures and this paper's numbers: \url{https://github.com/BurnyCoder/training-persona-into-llm}. Adapters: Hugging Face collection \url{https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a}. Every number in this paper is a macro generated from \code{results/} by the command \texttt{uv run python -m src.reporting.build\_all}. The full audit is \href{https://github.com/BurnyCoder/training-persona-into-llm/blob/main/reports/reviews/review-08-independent-full-audit.md}{\nolinkurl{reports/reviews/review-08-independent-full-audit.md}}.
+\paragraph{Reproducibility.} Code, configs, results, figures and this paper's numbers: \url{https://github.com/BurnyCoder/training-persona-into-llm}. Adapters: Hugging Face collection \url{https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a}. Every number in this paper is a macro generated from \code{results/} by the command \texttt{uv run python -m src.reporting.build\_all}. The full audit is \href{https://github.com/BurnyCoder/training-persona-into-llm/blob/main/reports/reviews/review-08-independent-full-audit.md}{\nolinkurl{reports/reviews/review-08-independent-full-audit.md}}. Training data (the Stage-1 pairs and Stage-2 introspection rows of the four runs, with a flag marking the pairs Stage~1 used): \url{https://huggingface.co/datasets/BurnyCoder/persona-oct-qwen35-4b-training-data}.
 
 % ------------------------------------------------------------------------------------------
 \begin{thebibliography}{99}\small

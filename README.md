@@ -1,7 +1,7 @@
 # Training Fictional Personas Into an LLM (Zero System Prompt): Pinkie Pie & Nanachi
 
 <!-- BEGIN AUTO:status -->
-> **Status (2026-12-19) — preliminary.** 4 Open Character Training (OCT) LoRA adapters (2 personas × 2 base models, seed 42) are trained and [published on Hugging Face](https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a). **No preregistered evaluation has been run yet**: hypotheses H1–H6 are untested, and OPCD, Prompt Baking, Persona Vectors, all baselines, controls and ablations are planned but not run. The evidence so far is training telemetry, 3 fixed live-probe prompts at 6 checkpoints per run, chat-log spot checks, and a CPU-only re-analysis ([review-08](reports/reviews/review-08-independent-full-audit.md)). 117 CPU unit-test functions · 8 adversarial self-reviews.
+> **Status (2026-12-19) — preliminary.** 4 Open Character Training (OCT) LoRA adapters (2 personas × 2 base models, seed 42) are trained and [published on Hugging Face](https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a). **No preregistered evaluation has been run yet**: hypotheses H1–H6 are untested, and OPCD, Prompt Baking, Persona Vectors, all baselines, controls and ablations are planned but not run. The evidence so far is training telemetry, 3 fixed live-probe prompts at 6 checkpoints per run, chat-log spot checks, and a CPU-only re-analysis ([review-08](reports/reviews/review-08-independent-full-audit.md)). 122 CPU unit-test functions · 8 adversarial self-reviews.
 <!-- END AUTO:status -->
 
 [![GitHub Repo](https://img.shields.io/badge/GitHub-BurnyCoder%2Ftraining--persona--into--llm-blue)](https://github.com/BurnyCoder/training-persona-into-llm)
@@ -15,6 +15,7 @@
 [![Unit Tests](https://img.shields.io/badge/Tests-CPU%20suite-brightgreen)](tests/)
 [![Interactive Explorer](https://img.shields.io/badge/GitHub%20Pages-Interactive%20Explorer-ff5ca8)](https://burnycoder.github.io/training-persona-into-llm/)
 [![Preliminary Paper](https://img.shields.io/badge/Paper-preliminary%20PDF-red)](reports/paper.pdf)
+[![Training Data](https://img.shields.io/badge/HF%20Dataset-OCT%20training%20data-yellow)](https://huggingface.co/datasets/BurnyCoder/persona-oct-qwen35-4b-training-data)
 
 ---
 
@@ -402,6 +403,8 @@ All phases run through one CLI wrapper ([`src/pipeline.py`](src/pipeline.py)), w
 
 ## Installation, Setup, Chat Studio, & Reproducibility
 
+**Training data without new API calls:** the Stage-1 pairs and Stage-2 introspection rows of the four published runs are on Hugging Face as [`BurnyCoder/persona-oct-qwen35-4b-training-data`](https://huggingface.co/datasets/BurnyCoder/persona-oct-qwen35-4b-training-data). Copy its files into the cache folder under their source names (listed in the dataset's `manifest.json`), or rebuild the export from your own cache with `uv run python -m src.pipeline publish-data --dry-run`.
+
 ### Prerequisites
 - Python `3.12` via [`uv`](https://docs.astral.sh/uv/), and **~15 GB of free disk** for the Chat Studio (`Qwen/Qwen3.5-4B` + adapters) or **~55–65 GB** for full reproduction (adding `google/gemma-4-E4B-it`, `google/gemma-4-E2B-it`, the abliterated base, datasets and checkpoints; locations set in `.env`). All model and adapter repos used (`Qwen/Qwen3.5-4B`, `DreamFast/...`, `google/gemma-4-E4B-it`, `BurnyCoder/...`) are public, so **no Hugging Face account or token is needed** to chat, train or evaluate.
 - **CPU-only mode** (unit tests, `audit-cpu`, `extract-samples`, `build_all`, figures/GIFs, `docs/index.html`): any Windows, Linux or macOS machine with Python 3.12 + `uv`; no GPU needed.
@@ -527,7 +530,7 @@ Use `./scripts/arch_rocm.sh <command>` on **Arch Linux (`bash`/`zsh`/`fish`)** o
 - [ ] **Phase 3.4:** `M3_prompt_baking` (+ Pursuit), `C1`, `B3`, `B4`
 - [ ] **Phase 3.5–3.6:** ablations `A1`–`A7`, `A6b`, `A7b`; sensitivity `S1` (seeds 137, 2026), `S2`; `G1`
 - [ ] **Larger capability benchmarks (GPU; preregistration §7 recommendation, not adopted yet):** full GSM8K test set (1,319), log-likelihood MMLU scoring and official IFEval (541 prompts), so the ±5 pp guardrail has enough power
-- [ ] **Data release (needs approval):** publish the Stage-1 pair and Stage-2 introspection caches as a Hugging Face dataset so training inputs can be downloaded
+- [x] **Data release (approved and published 2026-12-19):** the Stage-1 pairs and Stage-2 introspection rows of the four published runs are the Hugging Face dataset [`BurnyCoder/persona-oct-qwen35-4b-training-data`](https://huggingface.co/datasets/BurnyCoder/persona-oct-qwen35-4b-training-data) (CC BY-SA 3.0, with a `used_in_stage1` flag computed by the training filter; counts in [`results/dataset_manifest.json`](results/dataset_manifest.json))
 - [ ] **Known small issues:** gradient accumulation in `prompt_baking.py` counts length-filtered examples; a 1-step warmup gives lr = 0 on the first update; the stylometric validation set still includes two-part-episode partners; `A3` falls back to the local-teacher cache, so it is not data-matched to `M1_oct` v2
 
 ---
