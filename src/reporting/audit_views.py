@@ -112,7 +112,7 @@ def status_markdown(bundle: dict[str, Any], repo_counts: dict[str, Any], hf_coll
         "all baselines, controls and ablations are planned but not run. The evidence so far is training telemetry, "
         f"{pr['n_unique_prompts']} fixed live-probe prompts at {pr['n_checkpoints']} checkpoints per run, chat-log spot checks, and a CPU-only "
         "re-analysis ([review-08](reports/reviews/review-08-independent-full-audit.md)). "
-        f"{repo_counts.get('n_tests', 0)} CPU unit tests · {repo_counts.get('n_reviews', 0)} adversarial self-reviews.\n"
+        f"{repo_counts.get('n_tests', 0)} CPU unit-test functions · {repo_counts.get('n_reviews', 0)} adversarial self-reviews.\n"
     )
 
 

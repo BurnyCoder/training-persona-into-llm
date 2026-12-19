@@ -1782,10 +1782,20 @@
     }
   },
   "repo_counts": {
-    "n_tests": 107,
+    "n_tests": 110,
     "n_reviews": 8
   },
   "report_date": "2026-12-18",
+  "findings_lines": [
+    "[+] 4 OCT adapters trained & published (2 personas x 2 bases, seed 42): 170+69, 170+69, 154+69, 154+69 steps",
+    "[+] Cross-hardware Stage-1 parity: mean |dloss| 0.00165 over 127 steps",
+    "[?] Live probes: 0/18 AI breaks per run (95% CI 0-18.5%), but base model alone: P(0/18)=0.63",
+    "[-] Identity NOT internalized: published Nanachi said 'I'm Qwen' (1/1 identity questions)",
+    "[-] DPO term saturates: margin>10 on 94-95% of Stage-1 steps -> mostly SFT on teacher text",
+    "[-] Stage-2 reflections cut at 512-token cap: 98-99% hit the cap",
+    "[-] 'Pinkie-vs-AI' classifier is not Pinkie-specific (Pinkie vs other ponies AUC 0.55)",
+    "[ ] Not run yet: formal Gemma-4 eval, GSM8K/MMLU/IFEval guardrail, OPCD, Prompt Baking, Persona Vectors, baselines, controls, ablations"
+  ],
   "live_curves": {
     "_archive_M1_oct_v0_seed42": [
       {

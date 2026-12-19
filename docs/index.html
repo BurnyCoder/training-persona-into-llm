@@ -27,11 +27,12 @@
     .subtitle { color: #fce7f3; max-width: 900px; font-size: 1.05rem; margin: 0 0 14px 0; }
     .badges { display: flex; flex-wrap: wrap; gap: 10px; }
     .badge { background: rgba(15,10,26,0.55); border: 1px solid rgba(255,255,255,0.28); padding: 5px 12px; border-radius: 999px; font-size: 0.85rem; color: #fff; text-decoration: none; }
-    main { padding: 28px 24px; display: grid; gap: 24px; }
+    main { padding: 28px 24px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
     .card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 22px; }
     .card h2 { margin: 0 0 8px 0; color: var(--pink); font-size: 1.25rem; }
     .card p.desc { margin: 0 0 16px 0; color: var(--muted); font-size: 0.92rem; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 22px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr)); gap: 22px; }
+    .grid-2 > .card { min-width: 0; }
     table { width: 100%; border-collapse: collapse; font-size: 0.9rem; overflow-x: auto; display: block; }
     th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
     th { color: var(--cyan); cursor: pointer; background: var(--surface2); }
@@ -47,6 +48,11 @@
     .empty-note { color: var(--gold); background: rgba(250,204,21,0.1); border: 1px solid var(--gold); padding: 14px; border-radius: 12px; }
     footer { text-align: center; padding: 24px; color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--border); }
     a { color: var(--cyan); }
+    .findings { list-style: none; padding-left: 0; margin: 0; }
+    .findings li { padding: 6px 10px; margin: 4px 0; border-radius: 6px; background: #1e1533; font-size: 0.92rem; }
+    .findings li.pos { border-left: 4px solid #34d399; }
+    .findings li.neg { border-left: 4px solid #f87171; }
+    .findings li.neutral { border-left: 4px solid #94a3b8; }
   </style>
 </head>
 <body>
@@ -54,15 +60,20 @@
     <div class="wrap">
       <h1>System-Prompt-Free Persona Internalization in Qwen3.5-4B (Pinkie Pie &amp; Nanachi)</h1>
       <p class="subtitle">
-        Controlled comparative study of <strong>Open Character Training (OCT)</strong>, <strong>On-Policy Context Distillation (OPCD)</strong>,
-        <strong>Prompt Baking</strong>, and <strong>Persona Vectors</strong> on hybrid Gated DeltaNet + Full-Attention weights across
-        <strong>Pinkie Pie</strong> (<em>MLP:FiM</em>) and <strong>Nanachi</strong> (<em>Made in Abyss</em>, Pure Constitutional OCT),
-        evaluated with independent cross-family <code>google/gemma-4-E4B-it</code> and deterministic GSM8K / MMLU / IFEval benchmarks.
+        <strong>Preliminary.</strong> <strong>Open Character Training (OCT)</strong> has been run for <strong>Pinkie Pie</strong> (<em>MLP:FiM</em>)
+        and <strong>Nanachi</strong> (<em>Made in Abyss</em>, constitution-only) on the stock and an abliterated <code>Qwen/Qwen3.5-4B</code> (seed 42).
+        <strong>On-Policy Context Distillation (OPCD)</strong>, <strong>Prompt Baking</strong>, <strong>Persona Vectors</strong>, all baselines, controls and ablations,
+        and the planned cross-family <code>google/gemma-4-E4B-it</code> judge with GSM8K / MMLU (<code>cais/mmlu</code>) / IFEval-style guardrails are <strong>not run yet</strong>.
       </p>
       <div class="badges">
         <a class="badge" href="https://github.com/BurnyCoder/training-persona-into-llm">GitHub Repository</a>
         <a class="badge" href="https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a">Hugging Face Collection</a>
-        <a class="badge" href="https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42">Nanachi HF Adapter</a>
+        <a class="badge" href="https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42">Pinkie Pie adapter</a>
+        <a class="badge" href="https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42">Pinkie Pie abliterated adapter</a>
+        <a class="badge" href="https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42">Nanachi adapter</a>
+        <a class="badge" href="https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-abliterated-seed42">Nanachi abliterated adapter</a>
+        <a class="badge" href="https://github.com/BurnyCoder/training-persona-into-llm/blob/main/docs/audit.md">Audit summary</a>
+        <a class="badge" href="https://github.com/BurnyCoder/training-persona-into-llm/blob/main/reports/paper.pdf">Preliminary paper</a>
         <span class="badge">Author: Libor "Burny" Burian (Hypercurious Lab)</span>
         <span class="badge" id="countBadge">Loading results/data.json...</span>
       </div>
@@ -73,8 +84,14 @@
     <div id="statusBanner"></div>
 
     <div class="card">
+      <h2>0. Findings So Far (Training Telemetry, Live Probes, CPU Re-Analysis)</h2>
+      <p class="desc">Generated by <code>build_all</code> from <code>results/audit_cpu_analysis.json</code>. [+] positive, [-] negative, [?] inconclusive, [ ] not run. Evidence types, exact numbers and 95% CIs: <a href="https://github.com/BurnyCoder/training-persona-into-llm/blob/main/docs/audit.md">docs/audit.md</a>.</p>
+      <ul id="findingsList" class="findings"></ul>
+    </div>
+
+    <div class="card">
       <h2>1. Evaluation Leaderboard (Auto-Regenerated from <code>results/*.json</code>)</h2>
-      <p class="desc">All trained models and unprompted baselines are evaluated with <strong>ZERO system prompt</strong> (<code>enable_thinking=False</code>). Capability Guardrail requires <code>Delta_cap &gt;= -5.0 pp</code> relative to <code>B0_base_unprompted</code>.</p>
+      <p class="desc">All trained models and unprompted baselines are evaluated with <strong>ZERO system prompt</strong> (<code>enable_thinking=False</code>). Capability guardrail: <code>Delta_cap &gt;= -5.0 pp</code> relative to <code>B0_base_unprompted</code> (amended before evaluation: decided on the lower bound of a paired-bootstrap 95% CI). Non-LLM marker: 6-class P(Pinkie) for Pinkie runs (exploratory; the head failed its AUC gate) or the tic rate for Nanachi runs.</p>
       <table id="leaderTable">
         <thead>
           <tr>
@@ -114,9 +131,22 @@
         <canvas id="layerChart"></canvas>
       </div>
       <div class="card">
-        <h2>5. Training Convergence Curves (Live Logs)</h2>
-        <p class="desc">Optimizer step trajectories captured directly from <code>results/live/*.jsonl</code>.</p>
+        <h2>5a. Stage 1 Loss (DPO + 0.5&times;NLL)</h2>
+        <p class="desc">Per-step loss from <code>results/live/*.jsonl</code> (<code>_archive_*</code> = superseded v0/v1 runs). Stage 1 and Stage 2 optimize different objectives, so they are drawn on separate axes.</p>
         <canvas id="trainChart"></canvas>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>5b. Stage 2 Loss (Introspective SFT)</h2>
+        <p class="desc">Assistant-token cross-entropy on self-reflections and self-chats.</p>
+        <canvas id="sftChart"></canvas>
+      </div>
+      <div class="card">
+        <h2>5c. Stage 1 DPO Reward Margin (TRL <code>rewards/margins</code>)</h2>
+        <p class="desc">Above a margin of 10 (dashed) the DPO gradient weight &sigma;(&minus;margin) is below 4.6&times;10<sup>&minus;5</sup>, so the update comes almost only from the NLL term (finding K2).</p>
+        <canvas id="marginChart"></canvas>
       </div>
     </div>
 
@@ -155,31 +185,40 @@
       const liveNames = Object.keys(live);
       document.getElementById('countBadge').textContent = `${results.length} Evaluated Models · ${liveNames.length} Live Training Curves`;
 
-      // Always render Chart 5 (Training Curves from results/live/*.jsonl) even while formal evals are postponed!
+      // Status banner and findings (all numbers from docs/data.json).
+      const nAdapters = Object.keys(bundle.run_meta || {}).filter(k => !k.includes('_v0') && !k.includes('_v1')).length;
+      document.getElementById('statusBanner').innerHTML = `<div class="empty-note"><strong>Status (${bundle.report_date || '?'}) — preliminary.</strong> ${nAdapters} OCT adapters trained and published; ${results.length} formal evaluations completed. Sections 1–4 and 6 fill automatically once evaluations exist; Sections 0 and 5 show training telemetry and the CPU audit.</div>`;
+      document.getElementById('findingsList').innerHTML = (bundle.findings_lines || []).map(l => {
+        const cls = l.startsWith('[+]') ? 'pos' : l.startsWith('[-]') ? 'neg' : 'neutral';
+        return `<li class="${cls}">${l.replace(/</g, '&lt;')}</li>`;
+      }).join('');
+
+      // Charts 5a-5c: one axis per objective (no mixing of DPO+NLL and SFT losses).
+      const axisOpts = (xTitle, yTitle) => ({
+        parsing: false,
+        scales: {
+          x: { type: 'linear', title: { display: true, text: xTitle, color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
+          y: { beginAtZero: true, title: { display: true, text: yTitle, color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
+        },
+        plugins: { legend: { labels: { color: '#f8fafc' } } }
+      });
+      const series = (stage, key) => liveNames.map((n, i) => ({
+        label: n,
+        data: live[n].filter(p => p.stage === stage && p[key] != null).map(p => ({ x: p.step, y: p[key] })),
+        borderColor: PALETTE[i % PALETTE.length],
+        pointRadius: 0,
+        tension: 0.2
+      })).filter(d => d.data.length);
       if (liveNames.length) {
-        new Chart(document.getElementById('trainChart'), {
-          type: 'line',
-          data: {
-            datasets: liveNames.map((n, i) => ({
-              label: n,
-              data: live[n].filter(p => (p.kl_loss ?? p.forward_kl ?? p.loss) != null).map((p, idx) => ({ x: idx + 1, y: p.kl_loss ?? p.forward_kl ?? p.loss })),
-              borderColor: PALETTE[i % PALETTE.length],
-              tension: 0.2
-            }))
-          },
-          options: {
-            parsing: false,
-            scales: {
-              x: { type: 'linear', title: { display: true, text: 'Logged Step (Sequential Stage 1 + Stage 2)', color: '#cbd5e1' }, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } },
-              y: { beginAtZero: true, ticks: { color: '#cbd5e1' }, grid: { color: '#2e2249' } }
-            },
-            plugins: { legend: { labels: { color: '#f8fafc' } } }
-          }
-        });
+        new Chart(document.getElementById('trainChart'), { type: 'line', data: { datasets: series('oct_stage1_dpo', 'loss') }, options: axisOpts('Stage-1 optimizer step', 'DPO + 0.5×NLL loss') });
+        new Chart(document.getElementById('sftChart'), { type: 'line', data: { datasets: series('oct_stage2_introspection_sft', 'loss') }, options: axisOpts('Stage-2 optimizer step', 'SFT cross-entropy') });
+        const margins = series('oct_stage1_dpo', 'rewards/margins');
+        const maxStep = Math.max(1, ...margins.flatMap(d => d.data.map(p => p.x)));
+        margins.push({ label: 'margin = 10', data: [{ x: 0, y: 10 }, { x: maxStep, y: 10 }], borderColor: '#94a3b8', borderDash: [6, 4], pointRadius: 0 });
+        new Chart(document.getElementById('marginChart'), { type: 'line', data: { datasets: margins }, options: axisOpts('Stage-1 optimizer step', 'reward margin (β·Δ)') });
       }
 
       if (!results.length) {
-        document.getElementById('statusBanner').innerHTML = '<div class="empty-note"><strong>Training live curves loaded below!</strong> <code>M1_oct_nanachi</code> (Stage 1 + Stage 2 complete, published on Hugging Face) and <code>M1_oct</code> (Pinkie Pie Stage 1 complete) telemetry are plotted in Section 5. Formal cross-family Gemma-4 held-out evaluations are currently postponed and will populate Sections 1–4 &amp; 6 automatically when run.</div>';
         return;
       }
 
