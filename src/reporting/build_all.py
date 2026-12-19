@@ -30,11 +30,12 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
 import textwrap
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -1623,7 +1624,7 @@ def build_all_reports() -> dict[str, Any]:
         "live_curves": {k: [{kk: vv for kk, vv in pt.items() if kk != "samples"} for pt in pts] for k, pts in live_curves.items()},
     }
     (DOCS_DIR / "data.json").write_text(json.dumps(site_bundle, indent=2, ensure_ascii=False), encoding="utf-8")
-    paper_pdf = compile_paper()
+    paper_pdf = compile_paper(av.report_date(bundle))
     return {
         "paper_pdf": paper_pdf,
         "n_results": len(results),
@@ -1636,18 +1637,22 @@ def build_all_reports() -> dict[str, Any]:
     }
 
 
-def compile_paper() -> str | None:
+def compile_paper(report_date: str) -> str | None:
     """
     Compile reports/paper/paper.tex (which \\input's the generated macros and examples) to reports/paper.pdf.
 
     Runs pdflatex twice so cross-references resolve; returns None when pdflatex is not installed, so
     `build_all` still works on machines without LaTeX (the committed PDF then stays as it was).
+    SOURCE_DATE_EPOCH (https://reproducible-builds.org/specs/source-date-epoch/) + FORCE_SOURCE_DATE (pdfTeX)
+    pin the embedded dates and /ID to the data date, so rebuilding unchanged inputs gives an identical PDF.
     """
     tex = REPORTS_DIR / "paper" / "paper.tex"
     if not (tex.exists() and shutil.which("pdflatex")):
         return None
+    epoch = str(int(datetime.strptime(report_date, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()))
+    env = {**os.environ, "SOURCE_DATE_EPOCH": epoch, "FORCE_SOURCE_DATE": "1"}
     for _ in range(2):
-        subprocess.run(["pdflatex", "-interaction=nonstopmode", "-halt-on-error", tex.name], cwd=tex.parent, check=True, capture_output=True)
+        subprocess.run(["pdflatex", "-interaction=nonstopmode", "-halt-on-error", tex.name], cwd=tex.parent, env=env, check=True, capture_output=True)
     shutil.copyfile(tex.with_suffix(".pdf"), REPORTS_DIR / "paper.pdf")
     return str(REPORTS_DIR / "paper.pdf")
 
