@@ -29,3 +29,9 @@ wandb/
 Thumbs.db
 .vscode/
 .idea/
+
+# LaTeX build products (reports/paper.pdf is the committed output)
+reports/paper/*.aux
+reports/paper/*.log
+reports/paper/*.out
+reports/paper/*.pdf
