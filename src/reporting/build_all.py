@@ -453,7 +453,7 @@ def plot_architecture_diagram(fig_dir: Path, data_manifest: dict[str, Any] | Non
     ax.text(
         7.0,
         6.45,
-        "Student never sees a system prompt; teacher = base with adapter disabled (local) or qwen/qwen4-35b-a3b (OpenRouter)",
+        "Student: no system prompt in Stage 1, probes or eval (Stage-2 self-chats: 1-line trait-free one); teacher = base, adapter off (local) or qwen/qwen4-35b-a3b",
         ha="center",
         va="center",
         fontsize=9.2,
@@ -1446,7 +1446,7 @@ def plot_twitter_and_poster_summaries(
     pills = [
         (0.035, "Base: Qwen/Qwen3.5-4B (24 Gated DeltaNet + 8 full-attention layers), 4-bit NF4 QLoRA", "#1e3a8a", "#38bdf8"),
         (0.535, "Teacher: qwen/qwen4-35b-a3b + persona prompt", "#064e3b", "#34d399"),
-        (0.775, f"{n_tests} unit tests | {n_reviews} self-reviews", "#581c87", "#e879f9"),
+        (0.775, f"{n_tests} unit-test functions | {n_reviews} self-reviews", "#581c87", "#e879f9"),
     ]
     for px, label, fc, ec in pills:
         ax_bg.text(px, 0.788, label, fontsize=7.8, fontweight="bold", color="#f8fafc", va="top", bbox=dict(boxstyle="round,pad=0.33", fc=fc, ec=ec, lw=1.2))
@@ -1493,13 +1493,13 @@ def plot_twitter_and_poster_summaries(
          "#fdf2f8", "#db2777", "#9d174d"),
         (0.351, "2. Methods on hybrid Qwen3.5-4B",
          "• 32 text layers: 24 Gated DeltaNet + 8 full attention.\n"
-         "• Student: 4-bit NF4 QLoRA (r=16, alpha=32), never sees\n"
-         "  a system prompt (asserted in code).\n"
+         "• Student: 4-bit NF4 QLoRA (r=16, alpha=32), no system prompt\n"
+         "  in Stage 1, probes or eval (asserted in code).\n"
          "• Trained: OCT = Stage-1 DPO (beta=0.1) + 0.5xNLL on\n"
          "  teacher-vs-base pairs, then Stage-2 introspective SFT.\n"
          "• Planned: OPCD (on-policy top-k reverse KL), Prompt\n"
          "  Baking (forward KL), Persona Vectors (steering).\n"
-         "• Planned baselines/controls/ablations: B0–B4, C0–C1, A1–A7.",
+         "• Planned baselines/controls/ablations: B0–B4, C0–C1, A1–A7, A6b, A7b.",
          "#eff6ff", "#2563eb", "#1d4ed8"),
         (0.677, "3. Evaluation design & checks",
          "• Judge (planned): google/gemma-4-E4B-it, a different\n"
@@ -1509,7 +1509,7 @@ def plot_twitter_and_poster_summaries(
          "  deduplicated across splits (TF-IDF cosine < 0.80).\n"
          "• Non-LLM checks: regex AI-break, stylometric heads\n"
          "  (one fails its AUC gate, one is not persona-specific).\n"
-         f"• {n_reviews} self-reviews; {n_tests} unit tests.",
+         f"• {n_reviews} self-reviews; {n_tests} unit-test functions.",
          "#f0fdf4", "#16a34a", "#15803d"),
     ]
     for x, title, content, fc, ec, tc in panels:

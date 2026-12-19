@@ -67,7 +67,7 @@ where $\overline{\mathrm{NLL}}$ is the per-token mean NLL on the chosen response
 
 The DPO gradient is $-\beta\,\sigma(-\beta\Delta)\,\nabla_\theta\Delta$ ([Rafailov et al., 2023](https://arxiv.org/abs/2305.18290), §4). TRL logs $\beta\Delta$ as `rewards/margins`. Above a margin of 10, the weight $\sigma(-\beta\Delta) < 4.6\times10^{-5}$. In the published runs that holds at about 94–95% of steps (finding K2), so Stage 1 behaves mostly like off-policy SFT on the teacher's answers.
 
-Stage 2 is assistant-tokens-only SFT on loop-sanitized self-reflections and self-chats. It runs in a fresh process and continues the Stage-1 adapter (upstream instead starts a new LoRA on the merged model). The published runs used generation caps of 512/280 tokens, against 2048/1024 upstream (finding K3); future runs use the upstream caps.
+Stage 2 is assistant-tokens-only SFT on loop-sanitized self-reflections (no system turn) and self-chats (which keep only the upstream one-line, trait-free system prompt, as in OCT's `introspection/data.py`). It runs in a fresh process and continues the Stage-1 adapter (upstream instead starts a new LoRA on the merged model). The published runs used generation caps of 512/280 tokens, against 2048/1024 upstream (finding K3); future runs use the upstream caps.
 
 ---
 
