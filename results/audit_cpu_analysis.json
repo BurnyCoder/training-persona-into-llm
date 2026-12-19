@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-18T21:33:03Z",
+  "generated_at_utc": "2026-12-19T02:21:34Z",
   "generator": "uv run python -m src.pipeline audit-cpu",
   "inputs_note": "results/live/*.jsonl (git), D:/AI cache+data (not in git), logs/ (gitignored)",
   "runs": {

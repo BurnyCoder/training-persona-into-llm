@@ -30,7 +30,7 @@
     }
   },
   "audit": {
-    "generated_at_utc": "2026-12-18T21:33:03Z",
+    "generated_at_utc": "2026-12-19T02:21:34Z",
     "generator": "uv run python -m src.pipeline audit-cpu",
     "inputs_note": "results/live/*.jsonl (git), D:/AI cache+data (not in git), logs/ (gitignored)",
     "runs": {
@@ -1785,7 +1785,7 @@
     "n_tests": 110,
     "n_reviews": 8
   },
-  "report_date": "2026-12-18",
+  "report_date": "2026-12-19",
   "findings_lines": [
     "[+] 4 OCT adapters trained & published (2 personas x 2 bases, seed 42): 170+69, 170+69, 154+69, 154+69 steps",
     "[+] Cross-hardware Stage-1 parity: mean |dloss| 0.00165 over 127 steps",
@@ -1793,7 +1793,7 @@
     "[-] Identity NOT internalized: published Nanachi said 'I'm Qwen' (1/1 identity questions)",
     "[-] DPO term saturates: margin>10 on 94-95% of Stage-1 steps -> mostly SFT on teacher text",
     "[-] Stage-2 reflections cut at 512-token cap: 98-99% hit the cap",
-    "[-] 'Pinkie-vs-AI' classifier is not Pinkie-specific (Pinkie vs other ponies AUC 0.55)",
+    "[-] Windowed head (formerly 'Pinkie-vs-AI') is not Pinkie-specific (Pinkie vs other ponies AUC 0.55)",
     "[ ] Not run yet: formal Gemma-4 eval, GSM8K/MMLU/IFEval guardrail, OPCD, Prompt Baking, Persona Vectors, baselines, controls, ablations"
   ],
   "live_curves": {

@@ -1,6 +1,6 @@
 | Condition | System prompt at inference | Prompt set (n replies) | AI-break / identity leak, regex [95% CI] | Identity questions in chat logs | Mane-6 P(Pinkie) [95% CI] *(exploratory: AUC 0.74 < 0.80 gate)* | MLP-dialogue-vs-Qwen-prose score [95% CI] *(not persona-specific)* | Nanachi tic presence · spam | Formal eval |
 |---|---|---|---|---|---|---|---|---|
-| **`B0`** unprompted base | none | 1,200 training prompts (1200) | 30/1200 (2.5%; 95% CI 1.7–3.5%) | not probed | 0.138 [0.135, 0.140] | 0.037 [0.035, 0.040] | — | not run |
+| **`B0`** unprompted base | none | training prompts (n = 1,200) | 30/1200 (2.5%; 95% CI 1.7–3.5%) | not probed | 0.138 [0.135, 0.140] | 0.037 [0.035, 0.040] | — | not run |
 | Pinkie teacher (`qwen/qwen4-35b-a3b` + constitution + canon RAG) | full persona prompt | valid training pairs (702) | 2/702 (0.3%; 95% CI 0.0–1.0%) | — | 0.286 [0.280, 0.292] | 0.433 [0.422, 0.445] | — | not run |
 | Nanachi teacher (`qwen/qwen4-35b-a3b` + constitution) | full persona prompt | valid training pairs (610) | 0/610 (0.0%; 95% CI 0.0–0.6%) | — | 0.159 [0.156, 0.163] | 0.322 [0.311, 0.333] | — | not run |
 | **`M1_oct` v1** (archived; Stage 2 stopped early) | none | 3 live probes × 4 checkpoints (12) | 0/12 (0.0%; 95% CI 0.0–26.5%) | Stage-1 checkpoint: 0/1 broke character | 0.295 [0.228, 0.355] | 0.640 [0.489, 0.759] | — | not run |
