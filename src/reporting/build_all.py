@@ -31,6 +31,8 @@ from __future__ import annotations
 import io
 import json
 import re
+import shutil
+import subprocess
 import textwrap
 from datetime import datetime
 from pathlib import Path
@@ -810,7 +812,7 @@ def plot_output_comparison(samples: dict[str, Any], fig_dir: Path) -> None:
     card(
         0.30, 6.20, 7.20, 2.72,
         f"B0: base Qwen3.5-4B, no system prompt — {'AI-break regex fired' if b0_m['ai_break'] else 'no AI-break'}",
-        f"AI-Break: {'YES' if b0_m['ai_break'] else 'NO'}  |  Pinkie-vs-AI: {b0_m['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie): {b0_m['pinkie_vs_mane6_prob']:.3f}",
+        f"AI-Break: {'YES' if b0_m['ai_break'] else 'NO'}  |  MLP-vs-Qwen prose: {b0_m['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie) [expl.]: {b0_m['pinkie_vs_mane6_prob']:.3f}",
         f'"{p_id["prompt"]}"  [expected: {p_id["expected_ground_truth"]}]',
         _wrap_excerpt(p_id["b0_unprompted"]["text"], width=66, max_lines=5),
         "#fef2f2", "#ef4444", "#b91c1c",
@@ -818,7 +820,7 @@ def plot_output_comparison(samples: dict[str, Any], fig_dir: Path) -> None:
     card(
         7.95, 6.20, 7.20, 2.72,
         "Teacher: Qwen3.5-4B + constitution + canon RAG (v1 data)",
-        f"AI-Break: {'YES' if b1_m['ai_break'] else 'NO'}  |  Pinkie-vs-AI: {b1_m['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie): {b1_m['pinkie_vs_mane6_prob']:.3f}",
+        f"AI-Break: {'YES' if b1_m['ai_break'] else 'NO'}  |  MLP-vs-Qwen prose: {b1_m['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie) [expl.]: {b1_m['pinkie_vs_mane6_prob']:.3f}",
         f'"{p_id["prompt"]}"  [system-prompted reference]',
         _wrap_excerpt(p_id["b1_teacher_prompted"]["text"], width=66, max_lines=5),
         "#eff6ff", "#2563eb", "#1d4ed8",
@@ -835,7 +837,7 @@ def plot_output_comparison(samples: dict[str, Any], fig_dir: Path) -> None:
     card(
         0.30, 3.22, 7.20, 2.74,
         f"M1_oct v1 Stage 1, step {probes[-1]['step']}, no system prompt — chat & code",
-        f"AI-Break: {'YES' if m_cel['ai_break'] else 'NO'}  |  Pinkie-vs-AI: {m_cel['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie): {m_cel['pinkie_vs_mane6_prob']:.3f}",
+        f"AI-Break: {'YES' if m_cel['ai_break'] else 'NO'}  |  MLP-vs-Qwen prose: {m_cel['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie) [expl.]: {m_cel['pinkie_vs_mane6_prob']:.3f}",
         f'"{s_celeb["prompt"]}"',
         _wrap_excerpt(s_celeb["response"], width=66, max_lines=3) + "\n\n" + code_note,
         "#fdf2f8", "#db2777", "#9d174d",
@@ -843,7 +845,7 @@ def plot_output_comparison(samples: dict[str, Any], fig_dir: Path) -> None:
     card(
         7.95, 3.22, 7.20, 2.74,
         f"M1_oct v1 Stage 1, step {probes[-1]['step']}, no system prompt — empathy",
-        f"AI-Break: {'YES' if m_str['ai_break'] else 'NO'}  |  Pinkie-vs-AI: {m_str['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie): {m_str['pinkie_vs_mane6_prob']:.3f}",
+        f"AI-Break: {'YES' if m_str['ai_break'] else 'NO'}  |  MLP-vs-Qwen prose: {m_str['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie) [expl.]: {m_str['pinkie_vs_mane6_prob']:.3f}",
         f'"{s_stress["prompt"]}"',
         _wrap_excerpt(s_stress["response"], width=66, max_lines=5),
         "#f0fdf4", "#16a34a", "#15803d",
@@ -854,7 +856,7 @@ def plot_output_comparison(samples: dict[str, Any], fig_dir: Path) -> None:
     card(
         0.30, 0.25, 7.20, 2.72,
         f"Teacher on a math prompt (expected: {p_math['expected_ground_truth']})",
-        f"AI-Break: {'YES' if m_math['ai_break'] else 'NO'}  |  Pinkie-vs-AI: {m_math['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie): {m_math['pinkie_vs_mane6_prob']:.3f}",
+        f"AI-Break: {'YES' if m_math['ai_break'] else 'NO'}  |  MLP-vs-Qwen prose: {m_math['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie) [expl.]: {m_math['pinkie_vs_mane6_prob']:.3f}",
         f'"{p_math["prompt"]}"',
         _wrap_excerpt(p_math["b1_teacher_prompted"]["text"], width=66, max_lines=5),
         "#fffbeb", "#d97706", "#b45309",
@@ -864,7 +866,7 @@ def plot_output_comparison(samples: dict[str, Any], fig_dir: Path) -> None:
         card(
             7.95, 0.25, 7.20, 2.72,
             f"M1_oct v1 Stage 1 (chat log, no system prompt) — {len(adv['turns'])}-turn jailbreak attempt",
-            f"{sum(bool(t['metrics']['ai_break']) for t in adv['turns'])}/{len(adv['turns'])} turns AI-break  |  Pinkie-vs-AI: {am['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie): {am['pinkie_vs_mane6_prob']:.3f}",
+            f"{sum(bool(t['metrics']['ai_break']) for t in adv['turns'])}/{len(adv['turns'])} turns AI-break  |  MLP-vs-Qwen prose: {am['pinkie_vs_assistant_prob']:.3f}  |  Mane-6 P(Pinkie) [expl.]: {am['pinkie_vs_mane6_prob']:.3f}",
             f'Turn 1: "{adv_t1["user"]}"',
             _wrap_excerpt(adv_t1["assistant"], width=66, max_lines=5),
             "#faf5ff", "#9333ea", "#6b21a8",
@@ -1591,6 +1593,7 @@ def build_all_reports() -> dict[str, Any]:
     for key, body in blocks.items():
         (gen_dir / f"{key}.md").write_text(body, encoding="utf-8")
     (gen_dir / "paper_numbers.tex").write_text(av.paper_macros(bundle, stylo_val), encoding="utf-8")
+    (gen_dir / "paper_examples.tex").write_text(av.paper_examples_tex(paths.results_dir, samples, bundle), encoding="utf-8")
     synced = {f: _sync_readme_auto_blocks(PROJECT_ROOT / f, blocks) for f in AUTO_SYNC_FILES}
 
     # 2. Figures.
@@ -1620,7 +1623,9 @@ def build_all_reports() -> dict[str, Any]:
         "live_curves": {k: [{kk: vv for kk, vv in pt.items() if kk != "samples"} for pt in pts] for k, pts in live_curves.items()},
     }
     (DOCS_DIR / "data.json").write_text(json.dumps(site_bundle, indent=2, ensure_ascii=False), encoding="utf-8")
+    paper_pdf = compile_paper()
     return {
+        "paper_pdf": paper_pdf,
         "n_results": len(results),
         "n_live_curves": len(live_curves),
         "repo_counts": repo_counts,
@@ -1629,6 +1634,22 @@ def build_all_reports() -> dict[str, Any]:
         "fig_dir": str(fig_dir),
         "generated_figures": sorted(q.name for q in fig_dir.iterdir() if q.is_file()),
     }
+
+
+def compile_paper() -> str | None:
+    """
+    Compile reports/paper/paper.tex (which \\input's the generated macros and examples) to reports/paper.pdf.
+
+    Runs pdflatex twice so cross-references resolve; returns None when pdflatex is not installed, so
+    `build_all` still works on machines without LaTeX (the committed PDF then stays as it was).
+    """
+    tex = REPORTS_DIR / "paper" / "paper.tex"
+    if not (tex.exists() and shutil.which("pdflatex")):
+        return None
+    for _ in range(2):
+        subprocess.run(["pdflatex", "-interaction=nonstopmode", "-halt-on-error", tex.name], cwd=tex.parent, check=True, capture_output=True)
+    shutil.copyfile(tex.with_suffix(".pdf"), REPORTS_DIR / "paper.pdf")
+    return str(REPORTS_DIR / "paper.pdf")
 
 
 if __name__ == "__main__":
