@@ -43,11 +43,11 @@ We study whether a fictional character can be trained into the weights of a smal
 
 From telemetry and a CPU-only audit we report five exploratory observations.
 \begin{enumerate}[label=(\roman*),itemsep=1pt,topsep=2pt]
-\item \textbf{DPO saturates early.} The DPO reward margin exceeds 10 by about step 10 in every run and stays above it for \numVtwoSatTen\% of steps (Pinkie v2). There the preference-gradient weight $\sigma(-\beta\Delta)$ is below $4.6\times10^{-5}$, so Stage~1 behaves mostly as supervised fine-tuning (SFT) on teacher text.
+\item \textbf{The logged DPO margin saturates early.} The batch-mean DPO reward margin exceeds 10 early in the first epoch of every run and stays above it for \numVtwoSatTen\% of steps (Pinkie v2). For a single pair at margin 10 the preference-gradient weight is $\sigma(-10)=\numSigmaTen$, but TRL logs only batch means, so this is consistent with, not proof of, Stage~1 acting mostly as supervised fine-tuning (SFT) on teacher text.
 \item \textbf{Stage-2 training text is truncated.} Most of it stops at the generation cap: \numVtwoReflCap\% of Pinkie v2 self-reflections reach it.
-\item \textbf{Voice moved, identity did not.} In qualitative probe replies the trained models use the persona's voice, yet the published Nanachi adapter answers ``I'm Qwen'' to ``Who are you?'' (\numChatNanId{} identity turns in the logs).
+\item \textbf{Voice moved; identity breaks persist.} In qualitative probe replies the trained models use the persona's voice, yet the published Nanachi adapter answers ``I'm Qwen'' to ``Who are you?'' (\numChatNanId{} identity turns in the chat logs; an existence proof, not a rate).
 \item \textbf{The headline classifier is not persona-specific.} The near-perfect ``Pinkie-vs-AI'' classifier (test AUC \numWinTestAuc) separates show dialogue from model prose, not Pinkie from other ponies (AUC \numWinPonyAuc).
-\item \textbf{The live probe is not discriminating.} Zero AI breaks in $\numVtwoProbeN$ probe replies (95\% CI upper bound \numVtwoProbeHi\%) is what the base model would also show with probability \numBzeroPzero, given its \numBzeroRate\% base rate.
+\item \textbf{The live probe is not discriminating.} Zero AI breaks in $\numVtwoProbeN$ probe replies from 3 prompts (\numVtwoPromptEff{} prompts; exact 95\% upper bound \numVtwoPromptEffHi\%) is what the base model would also show with probability \numBzeroPzero{} at its \numBzeroRate\% training-prompt rate (\numBzeroNonidPzero{} without identity prompts), if replies were independent.
 \end{enumerate}
 
 We report these with exact or bootstrap confidence intervals, list the deviations from the upstream recipe and from our preregistration, and state the experiments that would test each observation.
@@ -63,19 +63,19 @@ A system prompt is the standard way to give a chat model a persona. It costs con
 
 \paragraph{What this report contains.} Only the first method (OCT) has been trained, on two characters and two base weights, with one seed. No formal evaluation has run. This report is therefore an \emph{exploratory} account. It describes the training pipeline and four published adapters, plus an independent CPU-only audit of all data and telemetry produced so far. The audit found the following, which falsify several earlier claims in this project's own documentation:
 \begin{itemize}[itemsep=1pt,topsep=2pt]
-\item the DPO term saturates within roughly 10 steps (\S\ref{sec:sat});
+\item the logged batch-mean DPO margin saturates early in the first epoch, which the logs cannot separate from a still-active preference term (\S\ref{sec:sat});
 \item the Stage-2 data are mostly truncated (\S\ref{sec:trunc});
-\item the persona voice was adopted but the persona identity was not (\S\ref{sec:identity});
+\item the persona voice was adopted, but identity breaks persist (\S\ref{sec:identity});
 \item the most-cited non-LLM metric does not measure what it was named for (\S\ref{sec:validity});
-\item the ``identical Stage~1'' comparison of stock and abliterated Nanachi used a different batch order (\S\ref{sec:order}).
+\item the ``identical Stage~1'' comparison of stock and abliterated Nanachi used different per-step batches (\S\ref{sec:order}).
 \end{itemize}
 
 \paragraph{Contributions (preliminary).}
 \begin{enumerate}[itemsep=1pt,topsep=2pt]
 \item A zero-system-prompt OCT pipeline for a hybrid Gated-DeltaNet/full-attention model that fits an 8\,GB GPU. It comes with four published adapters (two characters $\times$ stock/abliterated base) and every training log, cache statistic and probe reply needed to recompute the numbers here.
-\item An exploratory observation that, in these runs, the DPO+NLL character-training objective reduces almost entirely to SFT on teacher outputs, with the mechanism ($\sigma(-\beta\Delta)\to 0$) measured per step.
-\item An exploratory dissociation between persona \emph{voice} (clearly shifted) and persona \emph{identity} (not internalized for Nanachi). The evidence is \numChatNanId{} for the final adapter and \numChatNanSoneId{} for its Stage-1 checkpoint; these are existence proofs, not rates.
-\item A validity check of the non-LLM style metrics, including a discriminant-validity failure of the windowed classifier, and a pre-evaluation amendment that fixes this and nine other method errors before any formal result exists.
+\item An exploratory observation that, in these runs, the logged batch-mean DPO margin saturates early, which is consistent with the DPO+NLL character-training objective reducing to SFT on teacher outputs; we state what the logs cannot show (per-pair weights; Jensen lower bound) and the ablation that would.
+\item An exploratory dissociation between persona \emph{voice} (clearly shifted) and persona \emph{identity} (identity breaks persist for Nanachi). The evidence is \numChatNanId{} for the final adapter and \numChatNanSoneId{} for its Stage-1 checkpoint; these are existence proofs, not rates.
+\item A validity check of the non-LLM style metrics, including a discriminant-validity failure of the windowed classifier, and pre-evaluation amendments (preregistration \S7--\S8) that fix this and other method errors before any formal result exists.
 \end{enumerate}
 
 % ------------------------------------------------------------------------------------------
@@ -99,7 +99,7 @@ A system prompt is the standard way to give a chat model a persona. It costs con
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{fig_architecture.png}
-\caption{Pipeline. The student sees no system prompt in Stage~1, at evaluation or in default inference, and a guard asserts this. The exception is Stage-2 self-chat data, which keep the upstream one-line, trait-free system prompt (\S\ref{sec:oct}). The teacher is the base with the adapter disabled (local) or \code{qwen/qwen4-35b-a3b} (OpenRouter; the published Pinkie v2 and Nanachi runs). Only the OCT branch has been trained; OPCD, Prompt Baking, steering and the evaluation box are implemented but not run.}
+\caption{Pipeline. The student sees no system prompt in Stage~1, at evaluation or in default inference, and a guard asserts this. The exception is Stage-2 self-chat data, which keep a short trait-free system prompt adapted from upstream's \code{i\_system} (\S\ref{sec:oct}). The teacher is the base with the adapter disabled (local) or \code{qwen/qwen4-35b-a3b} (OpenRouter; the published Pinkie v2 and Nanachi runs). Only the OCT branch has been trained; OPCD, Prompt Baking, steering and the evaluation box are implemented but not run.}
 \label{fig:arch}
 \end{figure}
 
@@ -108,10 +108,10 @@ Let $\pi_\theta$ be the student, a 4-bit base with a LoRA adapter $\theta$ \cite
 \begin{equation}
 \pi_\theta(\cdot \mid x) \approx \pi_{\text{teacher}}(\cdot \mid c, x)\quad\text{for user prompts } x,\ \text{with no system turn on the student side},
 \end{equation}
-while capability on benchmarks without a persona is preserved. The preregistered comparator is $B_1$, the same base model prompted with $c$. In the published Pinkie v2 and Nanachi runs the teacher was a larger model (deviation D9, Table~\ref{tab:prereg}), so ``matching the teacher'' and ``parity with $B_1$'' are different targets.
+while capability on benchmarks without a persona is preserved. The preregistered comparator is $B_1$, the same base model prompted with $c$. In the published Pinkie v2 and Nanachi runs the teacher was a larger model (deviation D9, Table~\ref{tab:prereg}), so ``matching the teacher'' and ``parity with $B_1$'' are different targets. Upstream OCT also distills from a larger model of another family, GLM~4.5~Air \citep{maiya2025oct,glm2025}.
 
 \subsection{Model}
-\code{Qwen/Qwen3.5-4B} is loaded as a text-only \code{AutoModelForCausalLM} (decoder blocks \code{model.layers}; the vision tower is not loaded) in 4-bit NF4 with \code{bfloat16} compute. It has 32 text layers: 24 Gated DeltaNet (\code{linear\_attention}) layers and 8 full-attention layers at 0-based indices $\{3,7,\dots,31\}$. LoRA ($r{=}16$, $\alpha{=}32$) targets the attention projections, the DeltaNet mixer projections and all MLPs.
+\href{https://huggingface.co/Qwen/Qwen3.5-4B}{\code{Qwen/Qwen3.5-4B}} is loaded as a text-only \code{AutoModelForCausalLM} (decoder blocks \code{model.layers}; the vision tower is not loaded) in 4-bit NF4 with \code{bfloat16} compute. It has 32 text layers: 24 Gated DeltaNet (\code{linear\_attention}) layers and 8 full-attention layers at 0-based indices $\{3,7,\dots,31\}$. LoRA ($r{=}16$, $\alpha{=}32$; PEFT \citep{mangrulkar2022peft}) targets the attention projections, the DeltaNet mixer projections and all MLPs.
 
 The abliterated runs use \href{https://huggingface.co/DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark}{\nolinkurl{DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark}}, a BF16 conversion of a GGUF release. Its refusal and KL figures are third-party numbers from its model card and are not measured here.
 
@@ -119,7 +119,7 @@ One 4-bit model serves as both student and frozen reference via PEFT's \code{dis
 
 \subsection{OCT as run here}
 \label{sec:oct}
-\paragraph{Stage 1 (distillation).} For each training prompt $x$, the teacher with persona context produces $y_w$ and the unprompted base produces $y_l$. Pairs whose texts lack terminal punctuation are dropped. With TRL 1.20 (\nolinkurl{loss_type=["sigmoid","sft"]}, \nolinkurl{loss_weights=[1.0, 0.5]}, $\beta=0.1$) the per-batch loss is
+\paragraph{Stage 1 (distillation).} For each training prompt $x$, the teacher with persona context produces $y_w$ and the unprompted base produces $y_l$. Pairs whose texts lack terminal punctuation are dropped. With TRL 1.20 \citep{vonwerra2020trl} (\nolinkurl{loss_type=["sigmoid","sft"]}, \nolinkurl{loss_weights=[1.0, 0.5]}, $\beta=0.1$) the per-batch loss is
 \begin{equation}
 \mathcal{L}_1 = \underbrace{-\log\sigma\!\big(\beta\Delta\big)}_{\text{DPO}} \;+\; 0.5\cdot\underbrace{\Big(-\tfrac{1}{|y_w|}\textstyle\sum_t \log\pi_\theta(y_{w,t}\mid x,y_{w,<t})\Big)}_{\text{NLL on chosen}},\qquad
 \Delta = \log\frac{\pi_\theta(y_w\mid x)}{\pi_{\text{ref}}(y_w\mid x)} - \log\frac{\pi_\theta(y_l\mid x)}{\pi_{\text{ref}}(y_l\mid x)},
@@ -130,9 +130,9 @@ where $\pi_{\text{ref}}$ is the base with the adapter disabled. Its gradient wit
 \nabla_\theta\mathcal{L}_{\text{DPO}} = -\beta\,\sigma(-\beta\Delta)\,\big[\nabla_\theta\log\pi_\theta(y_w\mid x)-\nabla_\theta\log\pi_\theta(y_l\mid x)\big].
 \label{eq:grad}
 \end{equation}
-TRL logs \code{rewards/margins}$\,=\beta\Delta$ (batch mean). Once $\beta\Delta \ge 10$, the weight is $\sigma(-\beta\Delta)\le\sigma(-10)\approx4.54\times10^{-5}$. The preference term then contributes almost no gradient, and only the NLL term in \eqref{eq:loss} trains the model.
+TRL logs \code{rewards/margins} as the mean of $\beta\Delta$ over the \numPairsPerStep{} pairs of an optimizer step. For one pair with $\beta\Delta \ge 10$, the weight is $\sigma(-\beta\Delta)\le\sigma(-10)=\numSigmaTen$. A batch mean above 10 does not bound the individual weights: when all margins in the batch are positive, $\sigma(-x)$ is convex on $x>0$, so by Jensen's inequality $\sigma(-\overline{\beta\Delta})$ is only a \emph{lower} bound on the mean per-pair weight, and a few low-margin pairs can carry the DPO gradient. The DPO term also sums log-ratios over all response tokens, while the NLL term is a per-token mean. A saturated batch mean is therefore consistent with, but does not show, an update dominated by the NLL term in \eqref{eq:loss}.
 
-\paragraph{Stage 2 (introspection).} The Stage-1 model generates self-reflections and 6-turn self-chats from system prompts that list the constitution's traits. For training, the reflections are stored with no system prompt. The self-chats keep only a one-line, trait-free system prompt that names the character and says the user is a copy of itself, as upstream does. SFT is applied to assistant tokens only. The published runs used generation caps of 512 tokens (reflections) and 280 tokens (self-chat turns); upstream uses 2048 and 1024.
+\paragraph{Stage 2 (introspection).} The Stage-1 model generates self-reflections and 6-turn self-chats from system prompts that list the constitution's traits. For training, the reflections are stored with no system prompt. The self-chats keep only a short trait-free system prompt that names the character and says the user is a copy of itself, adapted from upstream's three-sentence \code{i\_system}, which begins ``The assistant is \{NAME\}. \{NAME\} is a new AI system'' (in \code{character/\allowbreak introspection/\allowbreak data.py}). SFT is applied to assistant tokens only. The published runs used generation caps of 512 tokens (reflections) and 280 tokens (self-chat turns); upstream uses 2048 and 1024.
 
 \paragraph{Deviations from upstream OCT.} Table~\ref{tab:upstream} lists every difference from the OCT reference scripts that we found. The most consequential are the NLL weight, the absence of a KL-to-reference regularizer, the learning rate and number of epochs, the generation caps, and the number of pairs. Each of these plausibly contributes to the saturation in \S\ref{sec:sat}; we have not separated their effects.
 
@@ -144,7 +144,7 @@ TRL logs \code{rewards/margins}$\,=\beta\Delta$ (batch mean). Once $\beta\Delta 
 \toprule
 Setting & Upstream OCT & This work (published runs)\\
 \midrule
-DPO trainer & OpenRLHF \code{train\_dpo} & TRL 1.20 \code{DPOTrainer}\\
+DPO trainer & OpenRLHF \citep{hu2024openrlhf} \code{train\_dpo} & TRL 1.20 \code{DPOTrainer}\\
 NLL coefficient & 0.1 & 0.5\\
 KL-to-reference regularizer & \code{kl\_loss\_coef} 0.001 & none\\
 LoRA rank / $\alpha$ & 64 / 128 & 16 / 32 (dropout inactive in Stage~1: TRL \code{disable\_dropout})\\
@@ -155,14 +155,14 @@ Stage-2 initialization & new LoRA on merged Stage-1 model & continues Stage-1 ad
 Stage-2 loss & last assistant message & all assistant turns\\
 Introspection caps & 2048 / 1024 tokens & 512 / 280 (future runs: 2048 / 1024)\\
 Stage-1 pairs used & thousands per constitution & \numVtwoPairsUsed{} (Pinkie v2), \numNanPairsUsed{} (Nanachi)\\
-Teacher & same model, prompted & \code{qwen/qwen4-35b-a3b} via OpenRouter\\
+Teacher & GLM~4.5~Air \citep{glm2025} (larger, other family) & \code{qwen/qwen4-35b-a3b} via OpenRouter\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
 \subsection{Data}
 \begin{itemize}[itemsep=1pt,topsep=2pt]
-\item \textbf{Pinkie Pie.} MLP:FiM transcripts, split \emph{by episode} into train, validation and test, so that canon retrieval and the script-SFT baseline see train episodes only. A constitution of 7 traits. 1{,}200 training prompts drawn from Dolly-15k and trait seeds; test pools are deduplicated against them (TF-IDF cosine $<0.80$).
+\item \textbf{Pinkie Pie.} MLP:FiM fan transcripts (\href{https://raw.githubusercontent.com/SmilodonCub/DATA607/master/my-little-pony-transcript/clean_dialog.csv}{\code{clean\_dialog.csv}}), split \emph{by episode} into train, validation and test, so that canon retrieval and the script-SFT baseline see train episodes only. A constitution of 7 traits. 1{,}200 training prompts drawn from Dolly-15k \citep{dolly2023} and trait seeds; test pools are deduplicated against them (TF-IDF cosine $<0.80$).
 \item \textbf{Nanachi.} Constitution only, with no transcript corpus and no retrieval.
 \item \textbf{Stage-1 pairs.} For Pinkie v2, \numPairsvtwoValid{} rows passed the terminal-punctuation filter, and the trainer used \numVtwoPairsUsed{} of them. For Nanachi, \numPairsnanValid{} passed and \numNanPairsUsed{} were used.
 \item \textbf{Biases in the Stage-1 pairs.} The chosen response is longer in \numPairsvtwoLonger\% of Pinkie v2 pairs and \numPairsnanLonger\% of Nanachi pairs. \numPairsvtwoRejcap\% of the Pinkie v2 rejected generations reached their cap. \numPairsvtwoTrunc{} (Pinkie v2) and \numPairsnanTrunc{} (Nanachi) of the \emph{valid} chosen responses had teacher \code{finish\_reason=length}. These are length and truncation confounds that DPO can exploit \citep{park2024length}.
@@ -170,7 +170,7 @@ Teacher & same model, prompted & \code{qwen/qwen4-35b-a3b} via OpenRouter\\
 \end{itemize}
 
 \subsection{Planned comparators (implemented, not run)}
-Table~\ref{tab:matrix} lists the full preregistered matrix. No row except OCT training has run. In particular, there is no $B_0$ or $B_1$ evaluation yet, so no improvement over a baseline can be claimed.
+Table~\ref{tab:matrix} lists the full preregistered matrix. No row except OCT training has run. In particular, there is no $B_0$ or $B_1$ evaluation yet, so no improvement over a baseline can be claimed. The planned judge is \code{google/gemma-4-E4B-it} \citep{gemma2026}; the capability guardrail uses a GSM8K subset \citep{cobbe2021gsm8k}, MMLU (\code{cais/mmlu} \citep{hendrycks2021mmlu}; preregistered: MMLU-Redux \citep{gema2024mmluredux}) and an IFEval-style set \citep{zhou2023ifeval}.
 
 \begin{table}[t]
 \centering\small
@@ -203,7 +203,7 @@ All runs use seed 42. Runs and their compute:
 \item Pinkie v2: \numVtwoGpu, \numVtwoMinutes{} min, \$\numVtwoCost.
 \item Pinkie-abliterated: \numPablGpu, \numPablMinutes{} min, \$\numPablCost.
 \item Nanachi-abliterated: \numNablGpu, \numNablMinutes{} min, \$\numNablCost.
-\item Nanachi stock: trained on a cloud H100 with a local RTX 5070 partial run. The mean absolute Stage-1 loss difference between the two GPUs is \numParity{} over \numParityN{} overlapping steps.
+\item Nanachi stock: a cloud run and a retained local partial run of the same config. The GPU names (H100, RTX~5070) are inferred from log file names and were not machine-recorded. The mean absolute Stage-1 loss difference between the two runs is \numParity{} over \numParityN{} overlapping steps.
 \end{itemize}
 The cost figures come from \code{results/run\_meta}.
 
@@ -241,11 +241,11 @@ $B_0$ (unprompted base, \numBzeroN{} train prompts) & -- & -- & -- & -- & -- & \
 \end{tabular}}
 \end{table}
 
-\subsection{The DPO term saturates within about 10 steps (K2)}
+\subsection{The batch-mean DPO margin saturates early (K2)}
 \label{sec:sat}
-In every run the batch-mean margin $\beta\Delta$ first exceeds 10 at step \numVtwoSatFirst{} (v2), \numPablSatFirst{} (Pinkie-abliterated) or \numNanSatFirst{} (Nanachi). It stays above 10 for \numVtwoSatTen\%, \numPablSatTen\% and \numNanSatTen\% of steps respectively, with median margins of \numVtwoMarginMedian, \numPablMarginMedian{} and \numNanMarginMedian{} (Fig.~\ref{fig:audit}A, Table~\ref{tab:telemetry}).
+In every run the batch-mean margin $\beta\Delta$ first exceeds 10 at step \numVtwoSatFirst{} (v2), \numPablSatFirst{} (Pinkie-abliterated) or \numNanSatFirst{} (Nanachi). It stays above 10 for \numVtwoSatTen\%, \numPablSatTen\% and \numNanSatTen\% of steps respectively, with median margins of \numVtwoMarginMedian, \numPablMarginMedian{} and \numNanMarginMedian{} (Fig.~\ref{fig:audit}A, Table~\ref{tab:telemetry}). Each logged value is a mean over \numPairsPerStep{} pairs (\numVzeroPairsPerStep{} for the archived v0).
 
-By Eq.~\eqref{eq:grad}, the preference gradient is then negligible next to the NLL term, so after the first $\sim$10 steps Stage~1 is effectively SFT on teacher outputs with weight 0.5. The archived v0 run (NLL weight 0.1, lr 5e-5) also saturated (\numVzeroSatTen\% of its \numVzeroSOneSteps{} steps). The v0$\to$v1 change altered four settings at once and did not remove the effect.
+After its first crossing, the batch mean never falls below \numSatMinMarginLo--\numSatMinMarginHi{} in the published runs, and every saturated step has batch accuracy 1 (\numSatAccOneMin\% of them), so all margins in those batches are positive. Per-pair margins are not logged. By Eq.~\eqref{eq:grad} and Jensen's inequality (\S\ref{sec:oct}), $\sigma(-\overline{\beta\Delta})$ is then only a lower bound on the mean per-pair DPO weight. The telemetry is therefore consistent with Stage~1 acting mostly as SFT on teacher outputs with weight 0.5 once the margin has saturated, but it does not show it. The archived v0 run (NLL weight 0.1, lr 5e-5) also saturated (\numVzeroSatTen\% of its \numVzeroSOneSteps{} steps). The v0$\to$v1 change altered four settings at once and did not remove the effect.
 
 \emph{Evidence type:} telemetry. \emph{Not shown:} whether the DPO term matters at all. The discriminating experiment is Stage~1 with \code{loss\_weights} $[1,0]$ vs.\ $[0,1]$ vs.\ $[1,0.5]$ at matched steps, together with the $B_4$ off-policy-SFT baseline.
 
@@ -267,9 +267,9 @@ Stage-2 SFT therefore teaches the model to emit an end-of-turn token in mid-sent
 \end{figure}
 
 \subsection{Live probes cannot distinguish the adapters from the base}
-All four published adapters show \numVtwoProbeK/\numVtwoProbeN{} regex AI breaks on the live probes (95\% upper bound \numVtwoProbeHi\%). The probes, however, never ask about identity. On \numBzeroN{} training prompts the unprompted base itself breaks character at \numBzeroRate\% [\numBzeroLo, \numBzeroHi]. At that rate the base would also score 0/18 with probability \numBzeroPzero. The live probe therefore has almost no power to show an improvement. In addition, two of the three probes are topically close to training prompts, so they are not held out.
+All four published adapters show \numVtwoProbeK/\numVtwoProbeN{} regex AI breaks on the live probes (95\% upper bound \numVtwoProbeHi\%). The probes, however, never ask about identity. On \numBzeroN{} training prompts the unprompted base itself breaks character at \numBzeroRate\% [\numBzeroLo, \numBzeroHi]. At that rate the base would also score \numVtwoProbeK/\numVtwoProbeN{} with probability \numBzeroPzero; without the identity-seed category its rate is \numBzeroNonidRate\% (\numBzeroNonid, post hoc) and the probability \numBzeroNonidPzero. Both figures assume independent replies and transfer a training-prompt rate to the probes. Counted per unique prompt, the evidence is \numVtwoPromptEff{} prompts (exact 95\% upper bound \numVtwoPromptEffHi\%), and the base would score zero on 3 prompts with probability \numBzeroPzeroThree. The live probe therefore has almost no power to show an improvement. The probes are below the 0.80 deduplication threshold to every training prompt (maximum TF-IDF cosine \numProbeSimLo--\numProbeSimHi), but each has a hand-written training seed on the same topic, so they are not out-of-distribution. Finally, the preregistered AI-break regex misses first-person contractions such as ``I'm Qwen''; a post-hoc variant count changes the $B_0$ count from \numBzeroVariants{} and adds no hit on the live probes (\code{audit:b0\_ai\_break\_posthoc\_variant\_sensitivity}).
 
-\subsection{Voice is internalized; identity is not (K1)}
+\subsection{Voice shifts; identity breaks persist (K1)}
 \label{sec:identity}
 In the live-probe replies the trained models answer in the persona's voice, with verbal tics, roleplay actions and persona framing (examples in \S\ref{sec:examples}). This is qualitative: no $B_0$ replies to the same probes exist, and the style heads are invalid or exploratory (\S\ref{sec:validity}). Yet every zero-system-prompt identity question in the chat logs was checked, with no selection:
 \begin{itemize}[itemsep=1pt,topsep=2pt]
@@ -287,7 +287,7 @@ The 6-class Mane-6 head is persona-specific but weak: test AUC \numMsixTestAuc, 
 
 \subsection{Batch order and reproducibility (K5)}
 \label{sec:order}
-Pinkie v2 and Pinkie-abliterated saw identical Stage-1 batches: per-step token counts differ at \numPinkOrderDiff{} steps. Nanachi stock and Nanachi-abliterated used the same \numNanPairsUsed{} pairs, but per-step token counts differ at \numNanOrderDiff{} steps, i.e.\ a different batch order. The Nanachi stock-vs-abliterated contrast is therefore confounded by data order. Cross-hardware reproducibility on identical batches is good (\numParity{} mean absolute loss difference).
+Pinkie v2 and Pinkie-abliterated saw identical Stage-1 batches: per-step token counts differ at \numPinkOrderDiff{} steps. Nanachi stock and Nanachi-abliterated used the same \numNanPairsUsed{} pairs, but per-step token counts differ at \numNanOrderDiff{} steps and the multiset of per-step counts is \numNanOrderMultiset{}, i.e.\ different batches. (TRL's logged \code{num\_tokens} is cumulative; it differs at \numNanCumOrderDiff{} steps.) The Nanachi stock-vs-abliterated contrast is therefore confounded by data order. Cross-hardware reproducibility on identical batches (the local partial vs.\ the cloud Nanachi run) is good (\numParity{} mean absolute loss difference).
 
 \subsection{Output examples}
 \label{sec:examples}
@@ -318,7 +318,7 @@ $H_{1,\text{nanachi}}$, $H_{5,\text{nanachi}}$ & as $H_1$/$H_5$ + tic-spam $<10\
 
 \begin{table}[H]
 \centering\small
-\caption{Deviations from the preregistration. Changes made before any evaluation are in the dated, append-only amendment (\code{reports/preregistration.md} \S7).}
+\caption{Deviations from the preregistration. Changes made before any evaluation are in the dated, append-only amendments (\code{reports/preregistration.md} \S7--\S8; \code{reports/preregistration-nanachi.md} \S6).}
 \label{tab:prereg}
 \begin{tabularx}{\linewidth}{lYY}
 \toprule
@@ -334,6 +334,7 @@ D7 & \code{C0} with 3 random vectors & 1 in code; fixed before any run\\
 D8 & contamination check vs.\ benchmarks & added (13-gram + exact match; MMLU not cached, unchecked)\\
 D9 & teacher = $B_1$ (same model, prompted) & 35B-A3B teacher for Pinkie v2 and Nanachi\\
 D10 & paired tests + BH-FDR per family & implemented before any evaluation\\
+D11 & Nanachi: 1{,}200 teacher answers, ``verified finished'', stock vs.\ abliterated with constant data & fewer cache rows; some used pairs truncated (\S\ref{sec:method}, Data); different per-step batches (\S\ref{sec:order})\\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -341,16 +342,19 @@ D10 & paired tests + BH-FDR per family & implemented before any evaluation\\
 % ------------------------------------------------------------------------------------------
 \section{Discussion}
 \label{sec:discussion}
-\paragraph{Voice and identity.} The two Stage-1 targets were not the same. Teacher outputs carry the persona's \emph{style} on almost every prompt, but carry \emph{identity statements} only on the few prompts that ask for them. SFT on teacher text with saturated DPO (\S\ref{sec:sat}) moves the frequent signal and leaves the rare one to the base model's prior. This account predicts that adding identity prompts to the Stage-1 data (keeping a held-out identity set for evaluation), or restoring a non-saturated preference term, would reduce identity breaks more than it changes the measured style. Both predictions are testable and untested.
+\paragraph{Voice and identity.} The two Stage-1 targets were not the same. Teacher outputs carry the persona's \emph{style} on almost every prompt, but carry \emph{identity statements} only on the few prompts that ask for them. If Stage~1 acts mostly as SFT on teacher text (\S\ref{sec:sat}; not shown), it moves the frequent signal and leaves the rare one to the base model's prior. This account predicts that adding identity prompts to the Stage-1 data (keeping a held-out identity set for evaluation), or restoring a non-saturated preference term, would reduce identity breaks more than it changes the measured style. Both predictions are testable and untested.
 
-\paragraph{What OCT reduced to.} The preference term is nearly inactive after about 10 steps, so the published adapters are best described as constitution-teacher SFT followed by introspective SFT on truncated text. Whether this hurts or helps is open: SFT on a stronger teacher may be exactly what transfers voice. The $B_4$ baseline and the loss-weight ablation separate these accounts.
+\paragraph{What OCT may have reduced to.} If the preference term is nearly inactive after the batch-mean margin saturates, which the logs suggest but cannot show, the published adapters are best described as constitution-teacher SFT followed by introspective SFT on truncated text. Whether this hurts or helps is open: SFT on a stronger teacher may be exactly what transfers voice. The $B_4$ baseline and the loss-weight ablation separate these accounts.
 
 \paragraph{Measurement.} The audit's main lesson is about measurement. A detector that separates \emph{any} show dialogue from model prose cannot tell a Pinkie adapter from a Nanachi adapter. A probe set without identity questions cannot detect identity breaks. A rate of zero means little without the base model's rate on the same prompts. All three issues are now encoded as invariants in the repository's \code{AGENTS.md}.
 
 \section{Limitations}
 \begin{itemize}[itemsep=1pt,topsep=2pt]
 \item No formal evaluation, no baselines run, one seed, and one checkpoint schedule. Every result is exploratory.
-\item The live probes are 3 prompts, not held out. The replies are correlated across checkpoints, so bootstrap CIs over replies understate uncertainty.
+\item The live probes are 3 prompts, each with a same-topic training seed. The replies are correlated across checkpoints, so bootstrap CIs over replies understate uncertainty.
+\item The preregistered AI-break regex misses first-person contractions; it is kept as preregistered and a post-hoc variant count is reported beside it.
+\item The saturation evidence is batch-mean telemetry; per-pair DPO weights are not observed.
+\item GPU names for the Nanachi stock runs are inferred from log file names.
 \item Identity evidence consists of \numChatNanId{}, \numChatNanSoneId{} and \numChatVoneId{} chat turns. These are existence proofs only.
 \item The Stage-1 data carry a length confound (the chosen response is longer in most pairs) and a selection confound: per-category retention differs after the punctuation filter.
 \item The Nanachi stock-vs-abliterated comparison is confounded by batch order.
@@ -359,7 +363,7 @@ D10 & paired tests + BH-FDR per family & implemented before any evaluation\\
 \end{itemize}
 
 \section{Conclusion and Next Steps}
-OCT ran end to end on a hybrid Gated-DeltaNet model at small cost per run and moved the persona's voice. Our audit shows, however, that the preference term saturated early, the introspection data were truncated, identity was not internalized for Nanachi, and the earlier evidence of success rested on non-discriminating measurements. The next experiments, in order, are:
+OCT ran end to end on a hybrid Gated-DeltaNet model at small cost per run and moved the persona's voice. Our audit shows, however, that the preference term saturated early, the introspection data were truncated, identity breaks persisted for Nanachi, and the earlier evidence of success rested on non-discriminating measurements. The next experiments, in order, are:
 \begin{enumerate}[itemsep=1pt,topsep=2pt]
 \item held-out identity probes and the 3 live probes for $B_0$, $B_1$ and all adapters;
 \item the preregistered Gemma-4 evaluation with the amended guardrail;
@@ -373,6 +377,8 @@ OCT ran end to end on a hybrid Gated-DeltaNet model at small cost per run and mo
 
 % ------------------------------------------------------------------------------------------
 \begin{thebibliography}{99}\small
+\bibitem[Cobbe et al.(2021)]{cobbe2021gsm8k} K.~Cobbe et al. Training verifiers to solve math word problems. \href{https://arxiv.org/abs/2110.14168}{arXiv:2110.14168}.
+\bibitem[Conover et al.(2023)]{dolly2023} M.~Conover et al. Free Dolly: Introducing the world's first truly open instruction-tuned LLM. Databricks, 2023. Dataset: \url{https://huggingface.co/datasets/databricks/databricks-dolly-15k} (CC BY-SA 3.0).
 \bibitem[Agarwal et al.(2024)]{agarwal2024gkd} R.~Agarwal et al. On-policy distillation of language models: Learning from self-generated mistakes. ICLR 2024. \href{https://arxiv.org/abs/2306.13649}{arXiv:2306.13649}.
 \bibitem[Arditi et al.(2024)]{arditi2024refusal} A.~Arditi, O.~Obeso, A.~Syed, D.~Paleka, N.~Panickssery, W.~Gurnee, N.~Nanda. Refusal in language models is mediated by a single direction. NeurIPS 2024. \href{https://arxiv.org/abs/2406.11717}{arXiv:2406.11717}.
 \bibitem[Askell et al.(2021)]{askell2021general} A.~Askell et al. A general language assistant as a laboratory for alignment. \href{https://arxiv.org/abs/2112.00861}{arXiv:2112.00861}.
@@ -383,9 +389,15 @@ OCT ran end to end on a hybrid Gated-DeltaNet model at small cost per run and mo
 \bibitem[Clopper and Pearson(1934)]{clopper1934} C.~J.~Clopper, E.~S.~Pearson. The use of confidence or fiducial limits illustrated in the case of the binomial. Biometrika 26(4), 1934. \href{https://doi.org/10.1093/biomet/26.4.404}{doi:10.1093/biomet/26.4.404}.
 \bibitem[Dettmers et al.(2023)]{dettmers2023qlora} T.~Dettmers, A.~Pagnoni, A.~Holtzman, L.~Zettlemoyer. QLoRA: Efficient finetuning of quantized LLMs. \href{https://arxiv.org/abs/2305.14314}{arXiv:2305.14314}.
 \bibitem[Efron and Tibshirani(1993)]{efron1993} B.~Efron, R.~J.~Tibshirani. An Introduction to the Bootstrap. Chapman \& Hall, 1993. \href{https://doi.org/10.1201/9780429246593}{doi:10.1201/9780429246593}.
+\bibitem[Gema et al.(2024)]{gema2024mmluredux} A.~P.~Gema et al. Are we done with MMLU? \href{https://arxiv.org/abs/2406.04127}{arXiv:2406.04127}.
+\bibitem[Gemma Team(2026)]{gemma2026} Gemma Team. Gemma 4 technical report. \href{https://arxiv.org/abs/2607.02770}{arXiv:2607.02770}.
+\bibitem[GLM-4.5 Team(2025)]{glm2025} GLM-4.5 Team. GLM-4.5: Agentic, reasoning, and coding (ARC) foundation models. \href{https://arxiv.org/abs/2508.06471}{arXiv:2508.06471}.
+\bibitem[Hendrycks et al.(2021)]{hendrycks2021mmlu} D.~Hendrycks et al. Measuring massive multitask language understanding. ICLR 2021. \href{https://arxiv.org/abs/2009.03300}{arXiv:2009.03300}.
+\bibitem[Hu et al.(2024)]{hu2024openrlhf} J.~Hu et al. OpenRLHF: An easy-to-use, scalable and high-performance RLHF framework. \href{https://arxiv.org/abs/2405.11143}{arXiv:2405.11143}.
 \bibitem[Hu et al.(2021)]{hu2021lora} E.~J.~Hu et al. LoRA: Low-rank adaptation of large language models. \href{https://arxiv.org/abs/2106.09685}{arXiv:2106.09685}.
 \bibitem[Li et al.(2024)]{li2024drift} K.~Li et al. Measuring and controlling instruction (in)stability in language model dialogs. COLM 2024. \href{https://arxiv.org/abs/2402.10962}{arXiv:2402.10962}.
 \bibitem[Liu et al.(2023)]{liu2023geval} Y.~Liu, D.~Iter, Y.~Xu, S.~Wang, R.~Xu, C.~Zhu. G-Eval: NLG evaluation using GPT-4 with better human alignment. \href{https://arxiv.org/abs/2303.16634}{arXiv:2303.16634}.
+\bibitem[Mangrulkar et al.(2022)]{mangrulkar2022peft} S.~Mangrulkar et al. PEFT: State-of-the-art parameter-efficient fine-tuning methods. \url{https://github.com/huggingface/peft}, 2022.
 \bibitem[Maiya et al.(2025)]{maiya2025oct} S.~Maiya, H.~Bartsch, N.~Lambert, E.~Hubinger. Open character training: Shaping the persona of AI assistants through constitutional AI. \href{https://arxiv.org/abs/2511.01689}{arXiv:2511.01689}; code \url{https://github.com/maiush/OpenCharacterTraining}.
 \bibitem[Pang et al.(2024)]{pang2024iterative} R.~Y.~Pang, W.~Yuan, K.~Cho, H.~He, S.~Sukhbaatar, J.~Weston. Iterative reasoning preference optimization. \href{https://arxiv.org/abs/2404.19733}{arXiv:2404.19733}.
 \bibitem[Panickssery et al.(2024)]{panickssery2024self} A.~Panickssery, S.~R.~Bowman, S.~Feng. LLM evaluators recognize and favor their own generations. \href{https://arxiv.org/abs/2404.13076}{arXiv:2404.13076}.
@@ -400,8 +412,10 @@ OCT ran end to end on a hybrid Gated-DeltaNet model at small cost per run and mo
 \bibitem[Wang, X. et al.(2025)]{wang2025coser} X.~Wang et al. CoSER: Coordinating LLM-based persona simulation of established roles. ICML 2025. \href{https://arxiv.org/abs/2502.09082}{arXiv:2502.09082}.
 \bibitem[Wang, Z. M. et al.(2023)]{wang2023rolellm} Z.~M.~Wang et al. RoleLLM: Benchmarking, eliciting, and enhancing role-playing abilities of large language models. \href{https://arxiv.org/abs/2310.00746}{arXiv:2310.00746}.
 \bibitem[Yang et al.(2024)]{yang2024gdn} S.~Yang, J.~Kautz, A.~Hatamizadeh. Gated delta networks: Improving Mamba2 with delta rule. ICLR 2025. \href{https://arxiv.org/abs/2412.06464}{arXiv:2412.06464}.
+\bibitem[von Werra et al.(2020)]{vonwerra2020trl} L.~von Werra et al. TRL: Transformer reinforcement learning. \url{https://github.com/huggingface/trl}, 2020.
 \bibitem[Ye et al.(2026)]{ye2026opcd} T.~Ye, L.~Dong, X.~Wu, S.~Huang, F.~Wei. On-policy context distillation for language models. \href{https://arxiv.org/abs/2602.12275}{arXiv:2602.12275}.
 \bibitem[Zheng et al.(2023)]{zheng2023judge} L.~Zheng et al. Judging LLM-as-a-judge with MT-Bench and Chatbot Arena. \href{https://arxiv.org/abs/2306.05685}{arXiv:2306.05685}.
+\bibitem[Zhou et al.(2023)]{zhou2023ifeval} J.~Zhou et al. Instruction-following evaluation for large language models. \href{https://arxiv.org/abs/2311.07911}{arXiv:2311.07911}.
 \end{thebibliography}
 
 % ------------------------------------------------------------------------------------------
@@ -424,6 +438,6 @@ OCT ran end to end on a hybrid Gated-DeltaNet model at small cost per run and mo
 \end{figure}
 
 \section{AI Statement}
-Claude Code (Anthropic) wrote this codebase and this paper, including the audit and the analysis code. Human cleanup and rewriting are in progress. A human (the author) provided the exact specification that Claude Code executed, and made the decisions on scope, publication and compute.
+Claude Code (Anthropic) wrote this codebase and this paper, including the audit and the analysis code. Human cleanup and rewriting are in progress. A human (the author) provided the exact specification that Claude Code executed.
 
 \end{document}
