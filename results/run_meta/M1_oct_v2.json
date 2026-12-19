@@ -7,7 +7,9 @@
       "log_file": "logs/M1_oct_seed42_20261214_013435.log",
       "log_start": "20261214_013435",
       "filename_prefix": null,
-      "stage1_valid_pairs": 676
+      "stage1_valid_pairs": 676,
+      "config_run_id": "M1_oct",
+      "minutes_from_stage_start": 3.0
     },
     {
       "log_file": "logs/M1_oct_seed42_20261214_015828.log",
@@ -16,9 +18,12 @@
       "stage2_trajectories": [
         180,
         180
-      ]
+      ],
+      "config_run_id": "M1_oct",
+      "minutes_from_stage_start": 8.5
     }
   ],
+  "log_attribution_rule": "Each training log (name stamp = UTC start) is assigned to one run of the same config id: among the run's telemetry stage windows [first step, last step], distance = log start \u2212 window start if the log started inside the window, or window start \u2212 log start if the log started at most 12 h before it (cache generation precedes the first optimizer step); the smallest distance wins. Runs may restrict the file-name prefix (cloud logs were downloaded with an `h100_` prefix, the concurrent local run wrote unprefixed logs). Logs with no eligible window stay unassigned.",
   "runpod": {
     "gpu_id": "NVIDIA A100-SXM4-80GB",
     "cost_per_hr": 2.19,

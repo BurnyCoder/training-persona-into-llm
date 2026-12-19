@@ -4,15 +4,6 @@
   "telemetry_file": "results/live/_archive_M1_oct_v1_seed42.jsonl",
   "training_logs": [
     {
-      "log_file": "logs/M1_oct_seed42_20261212_065912.log",
-      "log_start": "20261212_065912",
-      "filename_prefix": null,
-      "stage2_trajectories": [
-        179,
-        180
-      ]
-    },
-    {
       "log_file": "logs/M1_oct_seed42_20261212_074915.log",
       "log_start": "20261212_074915",
       "filename_prefix": null,
@@ -20,7 +11,9 @@
       "stage2_trajectories": [
         179,
         180
-      ]
+      ],
+      "config_run_id": "M1_oct",
+      "minutes_from_stage_start": 5.6
     },
     {
       "log_file": "logs/M1_oct_seed42_20261212_092539.log",
@@ -29,8 +22,11 @@
       "stage2_trajectories": [
         179,
         180
-      ]
+      ],
+      "config_run_id": "M1_oct",
+      "minutes_from_stage_start": 3.2
     }
   ],
+  "log_attribution_rule": "Each training log (name stamp = UTC start) is assigned to one run of the same config id: among the run's telemetry stage windows [first step, last step], distance = log start \u2212 window start if the log started inside the window, or window start \u2212 log start if the log started at most 12 h before it (cache generation precedes the first optimizer step); the smallest distance wins. Runs may restrict the file-name prefix (cloud logs were downloaded with an `h100_` prefix, the concurrent local run wrote unprefixed logs). Logs with no eligible window stay unassigned.",
   "hardware_note": "local workstation (GPU model not machine-recorded in artifacts)"
 }

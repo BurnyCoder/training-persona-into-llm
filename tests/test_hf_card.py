@@ -26,7 +26,7 @@ AUDIT = {
     },
     "runs": {"M1_oct_nanachi": {"dpo_saturation": {"first_step_margin_gt_10": 10, "frac_steps_margin_gt_10": 0.942, "n_steps": 154}}},
     "stage2_data": {"M1_oct_nanachi": {"self_reflection": {"hit_cap": {"k": 117, "n": 120, "ci_low": 0.929, "ci_high": 0.995}}}},
-    "batch_order": {"M1_oct_nanachi_vs_abliterated": {"n_steps_num_tokens_differ": 152, "n_common_steps": 154}},
+    "batch_order": {"M1_oct_nanachi_vs_abliterated": {"n_steps_cumulative_num_tokens_differ": 152, "n_common_steps": 154, "n_steps_per_step_tokens_differ": 154, "n_steps_compared_per_step": 154}},
 }
 RUN_CFG = {"student_model_id": "Qwen/Qwen3.5-4B", "use_canon_rag": False, "teacher_openrouter_model": "qwen/qwen4-35b-a3b"}
 
@@ -40,7 +40,7 @@ def test_card_uses_text_only_causal_lm_and_reports_evidence(tmp_path: Path) -> N
     assert "No preregistered evaluation has been run yet" in text
     assert "1/1 (95% CI 2.5–100.0%)" in text  # identity breaks from the audit, with exact CI
     assert "94.2% of 154 steps" in text  # DPO saturation
-    assert "152/154 steps" in text and "**different**" in text  # batch-order confound (K5)
+    assert "154/154 steps" in text and "cumulative `num_tokens` at 152/154" in text and "**different**" in text  # batch-order confound (K5)
     assert "llm-personas-6b1c247371b3962897e6536a" in text  # current collection slug
 
 
