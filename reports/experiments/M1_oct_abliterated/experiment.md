@@ -4,6 +4,9 @@
 **Date:** 2026-12-14  
 **Status:** **Stage 1 DPO+`0.5×NLL` (`170/170` steps) COMPLETE · Stage 2 Introspective SFT (`69/69` steps) COMPLETE · RunPod GPU Instance (`r8v1h6bxgkrbd6`) Verified Deleted (`$0/hr`) · Published on Hugging Face ([`BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42`](https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-abliterated-seed42)) & Live in Local Chat Studio (`/chat`) · All Formal Held-Out Evaluations Postponed Per User Directive.**
 
+
+> **Audit #8 corrections (2026-12-19; [review-08](../../reviews/review-08-independent-full-audit.md), generated numbers with 95% CIs in [docs/audit.md](../../../docs/audit.md)).** This report predates the audit and is kept as a record; where it disagrees with the points below, the points below hold. (1) **No formal evaluation exists:** the "0/18 AI breaks" on the 3 live probes cannot separate this adapter from the untrained base, which would very likely also score 0/18 on such prompts, and none of the probes asks about identity (M1). (2) **Stage 1 behaved mostly as SFT on the teacher's answers:** the DPO reward margin exceeds 10 within about 10 steps, after which the DPO gradient weight σ(−margin) is below 4.6×10⁻⁵ (K2). (3) **Most Stage-2 reflections and self-chat turns hit the 512/280-token generation caps** (upstream 2048/1024), so Stage-2 SFT partly trains on truncated text (K3). (4) **The windowed "Pinkie-vs-AI" classifier is not persona-specific** and the 6-class Mane-6 head is exploratory (failed its AUC gate) (K6). (5) Stage-1 pairs **and batch order** match `M1_oct` v2 (per-step token counts identical at every step), so this pair is order-matched. (6) The abliterated base's HarmBench ASR / KL / MMLU figures are third-party (its model card) and were not measured here; refusal behaviour of this adapter is untested.
+
 ---
 
 ## 1. Plain-Language & Technical Overview

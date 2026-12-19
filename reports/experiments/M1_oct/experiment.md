@@ -1,8 +1,11 @@
 # Experiment Report: `M1_oct` (Pinkie Pie Open Character Training, Seed 42)
 
 **Author:** Libor "Burny" Burian (Hypercurious Lab, `burian.lib@gmail.com`)  
-**Last Updated:** 2026-12-14  
+**Last Updated:** 2026-12-19 (audit #8 corrections added)  
 **Status:** **`M1_oct` v2 (OpenRouter `qwen/qwen4-35b-a3b` Teacher + Canon RAG) Stage 1 + Stage 2 COMPLETE on RunPod `NVIDIA A100-SXM4-80GB` (`r5dgmijjrzi9yt`, verified deleted), published to Hugging Face ([`BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42`](https://huggingface.co/BurnyCoder/pinkie-pie-qwen35-4b-m1-oct-seed42)), and ready in local `/chat` UI. Prior v0 (negative result) and v1 (local 4B teacher, Stage 1 done / Stage 2 paused) archived cleanly. Formal held-out Gemma-4 evaluation postponed per user directive.**
+
+
+> **Audit #8 corrections (2026-12-19; [review-08](../../reviews/review-08-independent-full-audit.md), generated numbers with 95% CIs in [docs/audit.md](../../../docs/audit.md)).** This report predates the audit and is kept as a record; where it disagrees with the points below, the points below hold. (1) **No formal evaluation exists:** the "0/18 AI breaks" on the 3 live probes cannot separate this adapter from the untrained base, which would very likely also score 0/18 on such prompts, and none of the probes asks about identity (M1). (2) **Stage 1 behaved mostly as SFT on the teacher's answers:** the DPO reward margin exceeds 10 within about 10 steps, after which the DPO gradient weight σ(−margin) is below 4.6×10⁻⁵ (K2). (3) **Most Stage-2 reflections and self-chat turns hit the 512/280-token generation caps** (upstream 2048/1024), so Stage-2 SFT partly trains on truncated text (K3). (4) **The windowed "Pinkie-vs-AI" classifier is not persona-specific** and the 6-class Mane-6 head is exploratory (failed its AUC gate) (K6). (5) "`180/180` loop-free": 180/180 trajectories were kept, but 1 was loop-truncated by the sanitizer. (6) The archived v0 quote "I'm Qwen3.5" has no retained artifact and is unverifiable.
 
 ---
 
@@ -47,11 +50,11 @@
 - **Live Zero-System-Prompt Validation Probes (All 6 Checkpoints, 18 Replies, Zero `<|im_start|>system`):**
   - **Stage 1:** Step `45` (`0.0%` AI-break, Mane-6 `P = 0.1769`), Step `90` (`0.0%`, `P = 0.3761`), Step `135` (`0.0%`, `P = 0.3127`).
   - **Stage 2:** Step `20` (`0.0%` AI-break, Mane-6 `P = 0.2592`), Step `40` (`0.0%`, `P = 0.3128`), Step `60` (`0.0%`, `P = 0.3127`).
-  - *(6-class Mane-6 uniform chance = `0.1667`. Every single checkpoint returned working Python `def reverse(s): return s[::-1]` / `reverse_string` and `0/18` AI breaks!)*
+  - *(6-class Mane-6 uniform chance = `0.1667`. Every single checkpoint returned working Python `def reverse(s): return s[::-1]` / `reverse_string` and `0/18` AI breaks; this does not separate the adapter from the base, see audit correction (1))*
 
 ### Archived Historical Baselines (`_archive_*`)
 - **`M1_oct` v1 (`results/live/_archive_M1_oct_v1_seed42.jsonl`, `checkpoints/_archive_m1_oct_v1_qwen35_4b_teacher/`):** Local 4B teacher; Stage 1 `182/182` (`loss 1.5191 → 0.5478`, `73.6 min`), Stage 2 paused `43/69` (`1.2697 → 0.9028`); preserved intact for historical 8 GB VRAM-leak diagnostics (`fig_v0_vs_v1_diagnostics.png`).
-- **`M1_oct` v0 (`results/live/_archive_M1_oct_v0_seed42.jsonl`, `checkpoints/_archive_m1_oct_v0_undertrained_35steps/`):** Negative result (`23 + 12 = 35` steps, `lr=5e-5`, `nll=0.1`); DPO sigmoid saturated, kept `"I'm Qwen3.5"`.
+- **`M1_oct` v0 (`results/live/_archive_M1_oct_v0_seed42.jsonl`, `checkpoints/_archive_m1_oct_v0_undertrained_35steps/`):** Negative result (`23 + 12 = 35` steps, `lr=5e-5`, `nll=0.1`); DPO sigmoid saturated; a reported `"I'm Qwen3.5"` reply has no retained artifact (unverifiable, audit #8).
 
 ---
 

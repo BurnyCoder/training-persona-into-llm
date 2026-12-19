@@ -1,14 +1,14 @@
 # Cumulative Engineering & Scientific Learnings
 
 **Author:** Libor "Burny" Burian (Hypercurious Lab, `burian.lib@gmail.com`)  
-**Last Updated:** 2026-12-14
+**Last Updated:** 2026-12-19 (audit #8 learnings added)
 
 ---
 
 ## Phase 0 & 1 Learnings (Upstream Codebase Audits & Hardware Grounding)
 
 1. **Always Audit Upstream Official Source Code, Not Just Abstracts:**
-   - **Open Character Training (`maiush/OpenCharacterTraining`):** Reading `finetuning/distillation/qwen.sh` revealed that OCT does **not** use vanilla DPO alone—it pairs DPO ($\beta=0.1$) with an **auxiliary NLL term (`nll_loss_coef=0.1` / TRL `rpo_alpha=0.1`)** to prevent likelihood displacement! Reading `character/distillation/teacher.py#L438-465` also revealed their **teacher `<think>` prefill-and-strip trick**, which fits `Qwen/Qwen3.5-4B` natively.
+   - **Open Character Training (`maiush/OpenCharacterTraining`):** Reading `finetuning/distillation/qwen.sh` revealed that OCT does **not** use vanilla DPO alone—it pairs DPO ($\beta=0.1$) with an **auxiliary NLL term (`nll_loss_coef=0.1`; older TRL `rpo_alpha=0.1`, in TRL 1.20 `loss_type=["sigmoid","sft"]`, `loss_weights=[1.0, 0.1]`)** to prevent likelihood displacement! Reading `character/distillation/teacher.py#L438-465` also revealed their **teacher `<think>` prefill-and-strip trick**, which fits `Qwen/Qwen3.5-4B` natively.
    - **Microsoft OPCD (`microsoft/LMOps/opcd`):** Reading `core_algos.py#L854-875` and `dp_actor.py#L292-375` revealed how Microsoft avoids 248K-vocab OOMs cleanly: computing analytical reverse KL over a **merged union of top-256 student + teacher token IDs** ($\le 512$ indices/token) with masked `logsumexp` renormalization (`kl_renorm_topk=True`) and exact left-shifted autoregressive logits (`[:, -R - 1 : -1]`).
    - **Prompt Baking (`AlexanderDetkov/Prompt-Baking`):** Reading `train_loop.py#L221-243` confirmed the zero-extra-VRAM `peft_model.disable_adapter()` shared-base pattern AND caught an off-by-one unshifted logit slice (`logits[mask]` instead of shifted `logits[:, :-1]` predicting `mask[:, 1:]`), which we fix and unit-test.
    - **Persona Vectors (`safety-research/persona_vectors`):** Reading `training.py#L27-33` caught the **1-offset hidden-state mapping** (`outputs.hidden_states[layer]` for `layer in 1..L` corresponds to block `layers[layer - 1]` because index `0` is embeddings!) and `generate_vec.py#L556-594` showed why filtering pairs by coherence and trait effectiveness (`get_persona_effective`) is critical before averaging activations. Reading `judge.py#L90-150` gave us **single-token logprob-weighted scoring**, making local Gemma-4 judging 10–30× faster with continuous low-variance scores.
@@ -90,7 +90,18 @@
 
 *(Full per-experiment breakdown in [`reports/experiments/M1_oct_abliterated/learnings.md`](M1_oct_abliterated/learnings.md).)*
 
-17. **Controlled 170-Step Loss Parity (`0.00256`) & Loop Collapse Elimination (`23–31% → 0.56%`):**
-    - Reusing `oct_dpo_pairs_pinkie_qwen4.jsonl` (`676` filtered pairs, `$0.00` incremental API cost) on the abliterated `HauhauCS` base matched stock `M1_oct` v2 across all `170` identical Stage-1 A100 steps to **`mean_abs_loss_diff = 0.00256`** (`train_loss 0.8482` vs. `0.8459`), validating benign-distribution preservation (`KL = 0.0217`) during live QLoRA DPO. Stage 2 generated `180/180` retained trajectories (`0/300` AI breaks, only `1/180 = 0.56%` late-turn loop truncated vs. `23–31%` in `M1_oct` v1), repaired a Stage-1 Gummy lore slip, and reached `0/18` live probe AI breaks with Stage-2 Mane-6 `P(Pinkie) = 0.4118–0.4536`.
+17. **Controlled 170-Step Loss Parity (`0.00256`) & Fewer Loop Collapses (`23–33% → 0.56%`; not a controlled comparison, since v1 and the abliterated run differ in teacher, base and Stage-1 adapter):**
+    - Reusing `oct_dpo_pairs_pinkie_qwen4.jsonl` (`676` filtered pairs, `$0.00` incremental API cost) on the abliterated `HauhauCS` base matched stock `M1_oct` v2 across all `170` identical Stage-1 A100 steps to **`mean_abs_loss_diff = 0.00256`** (`train_loss 0.8482` vs. `0.8459`), consistent with the abliterated base staying close to the stock base on these training texts (the `KL = 0.0217` figure is third-party, from its model card). Stage 2 generated `180/180` retained trajectories (`0/300` AI breaks, only `1/180 = 0.56%` late-turn loop truncated vs. `23–31%` in `M1_oct` v1), repaired a Stage-1 Gummy lore slip, and reached `0/18` live probe AI breaks with Stage-2 Mane-6 `P(Pinkie) = 0.4118–0.4536`.
 18. **Isolated `git worktree` + Protected Pod Allowlist Enabled Safe 3-Way Parallel RunPod Training:**
     - Running `M1_oct_abliterated` from an isolated `git worktree` with `protected_pod_ids` guarding concurrent pods (`mx9seyv9sk69b2`, `9qg1ytbbh4hdpg`) completed Stage 1 + Stage 2 on `NVIDIA A100-SXM4-80GB` in **`52.10 min` (`$1.902`)** with verified immediate pod deletion (`runpodctl pod list = []`, `$0/hr` idle).
+
+## Independent Audit #8 Learnings (2026-12-19, CPU-only; [review-08](../reviews/review-08-independent-full-audit.md))
+
+19. **Check whether the preference term is still training.** TRL logs `rewards/margins` = β·Δ. Once it exceeds 10, the DPO gradient weight σ(−β·Δ) is below 4.6×10⁻⁵ ([Rafailov et al., 2023](https://arxiv.org/abs/2305.18290), §4). In every published run this happened within about 10 steps, so Stage 1 was mostly SFT on teacher text (K2). The earlier v0→v1 "fix" changed four settings at once and did not remove it. *Lesson:* log the DPO and NLL terms separately (now done in `src/training/oct.py`) and run the discriminating experiment (`loss_weights=[1,0]` vs `[0,1]` vs `[1,0.5]` at matched steps).
+20. **Probe the property you claim.** "0 AI breaks" came from 3 prompts that never ask who the model is. The one identity question asked of the published Nanachi adapter got "I'm Qwen" (K1). The base model breaks rarely on such prompts anyway (M1). *Lesson:* claims need a matched baseline (`B0` on the same prompts), held-out identity probes, and every spot check of a kind reported, not a selection.
+21. **Match upstream generation lengths and check for truncation.** The 512/280-token introspection caps (upstream 2048/1024) truncated most Stage-2 texts (K3). *Lesson:* check `finish_reason` and terminal punctuation for every generated training text (now `require_finished_teacher`, upstream caps for future runs).
+22. **Validate a metric against the confound it could pick up.** The windowed "Pinkie-vs-AI" classifier separated MLP dialogue from Qwen prose but not Pinkie from other ponies (AUC near 0.5), and its assistant windows were split by window rather than by source response (K6). *Lesson:* test discriminant validity against the closest negatives, and split by source.
+23. **A controlled comparison needs the same data order.** The stock and abliterated Nanachi runs used the same pairs but a different batch order (K5). *Lesson:* compare per-step `num_tokens` (or log batch hashes) before calling two runs "identical except for X".
+24. **Verify the published loading snippet.** The HF cards loaded the adapters with `AutoModelForImageTextToText`; on a meta device PEFT then loads 0 of 496 adapter tensors, so users silently got the base model. *Lesson:* test the exact user-facing snippet (now `tests/test_hf_card.py`).
+25. **Hand-typed numbers drift.** v1 and v2 numbers had been mixed in the README, figures and cards. *Lesson:* generate every number from `results/` (AUTO blocks, `paper_numbers.tex`) and derive version labels from config or timestamps.
+

@@ -1550,7 +1550,7 @@ def plot_twitter_and_poster_summaries(
 
 
 # Files whose `<!-- BEGIN AUTO:<key> -->` blocks are regenerated (README + docs + reports).
-AUTO_SYNC_FILES = ("README.md", "docs/audit.md", "docs/methodology.md", "reports/summary.md", "reports/experiments/experiments.md", "reports/runs.md")
+AUTO_SYNC_FILES = ("README.md", "docs/audit.md", "docs/methodology.md", "reports/summary.md", "reports/experiments/experiments.md", "reports/runs.md", "reports/progress.md")
 
 
 def build_all_reports() -> dict[str, Any]:

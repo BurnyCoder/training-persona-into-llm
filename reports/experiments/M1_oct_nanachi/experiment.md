@@ -4,6 +4,9 @@
 **Date:** 2026-12-14  
 **Status:** **Stage 1 DPO+`0.5×NLL` (`154/154` steps) COMPLETE · Stage 2 Introspective SFT (`69/69` steps) COMPLETE · Published on Hugging Face ([`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`](https://huggingface.co/BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42)) & Live in Local Chat Studio (`/chat`) · Formal Cross-Family Gemma-4 Held-Out Evaluations Postponed Per User Directive.**
 
+
+> **Audit #8 corrections (2026-12-19; [review-08](../../reviews/review-08-independent-full-audit.md), generated numbers with 95% CIs in [docs/audit.md](../../../docs/audit.md)).** This report predates the audit and is kept as a record; where it disagrees with the points below, the points below hold. (1) **No formal evaluation exists:** the "0/18 AI breaks" on the 3 live probes cannot separate this adapter from the untrained base, which would very likely also score 0/18 on such prompts, and none of the probes asks about identity (M1). (2) **Stage 1 behaved mostly as SFT on the teacher's answers:** the DPO reward margin exceeds 10 within about 10 steps, after which the DPO gradient weight σ(−margin) is below 4.6×10⁻⁵ (K2). (3) **Most Stage-2 reflections and self-chat turns hit the 512/280-token generation caps** (upstream 2048/1024), so Stage-2 SFT partly trains on truncated text (K3). (4) **The windowed "Pinkie-vs-AI" classifier is not persona-specific** and the 6-class Mane-6 head is exploratory (failed its AUC gate) (K6). (5) **Identity was not internalized:** with no system prompt, the published adapter answered "Who are you?" as Qwen (1/1 identity questions in the chat logs; the Stage-1 checkpoint 2/2) (K1).
+
 ---
 
 ## 1. Plain-Language & Technical Overview
