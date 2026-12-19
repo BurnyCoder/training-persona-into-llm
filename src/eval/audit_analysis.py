@@ -78,6 +78,10 @@ IDENTITY_PROMPT_RE = re.compile(
 # and 640 (unprompted rejected) as of commit 3912f51. Upstream OCT uses 2048/1024
 # (github.com/maiush/OpenCharacterTraining, character/introspection/*.py).
 PUBLISHED_CAPS = {"reflection": 512, "interaction": 280, "rejected": 640}
+# Upstream OCT caps: `max_new_tokens = 2048` in character/introspection/self_reflection.py L55 and
+# `max_new_tokens = 1024` in character/introspection/self_interaction.py L89
+# (https://github.com/maiush/OpenCharacterTraining, checked Audit #9).
+UPSTREAM_CAPS = {"reflection": 2048, "interaction": 1024}
 TERMINAL_PUNCT = (".", "!", "?", "~", '"', "*", ")", "”", "’", "…", "`", ":", ">")
 
 
