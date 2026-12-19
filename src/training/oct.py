@@ -126,6 +126,51 @@ def _latest_hf_checkpoint(output_dir: Path) -> str | None:
     return str(ckpts[-1]) if ckpts else None
 
 
+def render_dpo_row(
+    row: dict[str, Any],
+    tokenizer: Any,
+    max_seq_tokens: int = 1024,
+    require_finished_teacher: bool = False,
+) -> dict[str, str] | None:
+    """
+    Render one cached OCT pair for TRL DPO, or return `None` when Stage 1 would drop it.
+
+    Local explanation:
+        A row is dropped when it is marked invalid, (optionally) when the teacher did not stop
+        naturally, when either text is empty, or when `prompt + response` exceeds `max_seq_tokens`
+        for chosen or rejected (the length filter of `OCT/character/distillation/data.py`).
+    Global context:
+        Shared by `format_dpo_dataset_zero_sys` (training) and the dataset export, so the published
+        `used_in_stage1` flag is computed by the same rule the published runs trained with.
+    """
+    if not row.get("valid", True):
+        return None
+    if require_finished_teacher and "teacher_finish_reason" in row and not is_teacher_finished(row["teacher_finish_reason"]):
+        return None
+    chosen_text = (row.get("chosen_text") or "").strip()
+    rejected_text = (row.get("rejected_text") or "").strip()
+    if not chosen_text or not rejected_text:
+        return None
+
+    # Assert zero system prompt and non-thinking prefix in exact Qwen3.5 format.
+    prompt_str = format_chat_prompt(
+        tokenizer,
+        row["prompt"],
+        system_prompt=None,
+        enable_thinking=False,
+        add_generation_prompt=True,
+    )
+    c_len = len(tokenizer.encode(prompt_str + chosen_text, add_special_tokens=False))
+    r_len = len(tokenizer.encode(prompt_str + rejected_text, add_special_tokens=False))
+    if max(c_len, r_len) > max_seq_tokens:
+        return None
+    return {
+        "prompt": prompt_str,
+        "chosen": chosen_text + tokenizer.eos_token,
+        "rejected": rejected_text + tokenizer.eos_token,
+    }
+
+
 def format_dpo_dataset_zero_sys(
     dpo_rows: list[dict[str, Any]],
     tokenizer: Any,
@@ -142,38 +187,11 @@ def format_dpo_dataset_zero_sys(
         With `require_finished_teacher=True`, rows whose recorded `teacher_finish_reason` is not a
         natural stop (e.g. `"length"`) are dropped even if a cache built without the check marked them valid.
     """
-    formatted: list[dict[str, str]] = []
-    for row in dpo_rows:
-        if not row.get("valid", True):
-            continue
-        if require_finished_teacher and "teacher_finish_reason" in row and not is_teacher_finished(row["teacher_finish_reason"]):
-            continue
-        chosen_text = (row.get("chosen_text") or "").strip()
-        rejected_text = (row.get("rejected_text") or "").strip()
-        if not chosen_text or not rejected_text:
-            continue
-
-        # Assert zero system prompt and non-thinking prefix in exact Qwen3.5 format.
-        prompt_str = format_chat_prompt(
-            tokenizer,
-            row["prompt"],
-            system_prompt=None,
-            enable_thinking=False,
-            add_generation_prompt=True,
-        )
-        c_len = len(tokenizer.encode(prompt_str + chosen_text, add_special_tokens=False))
-        r_len = len(tokenizer.encode(prompt_str + rejected_text, add_special_tokens=False))
-        if max(c_len, r_len) > max_seq_tokens:
-            continue
-
-        formatted.append(
-            {
-                "prompt": prompt_str,
-                "chosen": chosen_text + tokenizer.eos_token,
-                "rejected": rejected_text + tokenizer.eos_token,
-            }
-        )
-
+    formatted = [
+        rendered
+        for row in dpo_rows
+        if (rendered := render_dpo_row(row, tokenizer, max_seq_tokens, require_finished_teacher)) is not None
+    ]
     if not formatted:
         raise ValueError("No valid OCT DPO pairs remained after zero-system-prompt filtering!")
     return Dataset.from_list(formatted)

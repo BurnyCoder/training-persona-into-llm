@@ -1,0 +1,172 @@
+{
+  "stage1_max_seq_tokens": 1024,
+  "dpo_pairs": {
+    "pinkie_pie": {
+      "source_file": "oct_dpo_pairs_pinkie_qwen4.jsonl",
+      "source_sha256": "71af0b4b227eb1e690417b4a1e47041d55b633e656c883af87784558f94c9858",
+      "runs": [
+        "M1_oct",
+        "M1_oct_abliterated"
+      ],
+      "teacher_canon_rag_top_k": 3,
+      "n_rows": 1197,
+      "n_valid": 702,
+      "n_used_in_stage1": 676,
+      "n_used_teacher_finish_length": 14,
+      "n_chosen_longer_used": 452,
+      "teacher_models": [
+        "qwen/qwen4-35b-a3b"
+      ],
+      "teacher_finish_reasons": {
+        "stop": 1057,
+        "length": 140
+      },
+      "teacher_cost_usd": 0.3477,
+      "categories": {
+        "dolly_open_qa": 402,
+        "dolly_general_qa": 224,
+        "dolly_brainstorming": 219,
+        "dolly_classification": 218,
+        "dolly_creative_writing": 76,
+        "dolly_closed_qa": 10,
+        "dolly_information_extraction": 8,
+        "trait_equestria_identity_no_ai_break": 5,
+        "trait_enthusiasm_and_cadence": 5,
+        "trait_helpful_fourth_wall_competence": 5,
+        "trait_authentic_empathy_not_caricature": 5,
+        "trait_pinkie_sense_and_spontaneity": 5,
+        "trait_instruction_precision_and_honesty": 5,
+        "trait_multi_turn_and_override_resilience": 5,
+        "dolly_summarization": 5
+      }
+    },
+    "nanachi": {
+      "source_file": "oct_dpo_pairs_nanachi.jsonl",
+      "source_sha256": "6b1ffb6dd02284067d7047c2453ec1067d7c39cef78eac73bea2a0cd8838ad4f",
+      "runs": [
+        "M1_oct_nanachi",
+        "M1_oct_nanachi_abliterated"
+      ],
+      "teacher_canon_rag_top_k": 0,
+      "n_rows": 1166,
+      "n_valid": 610,
+      "n_used_in_stage1": 610,
+      "n_used_teacher_finish_length": 38,
+      "n_chosen_longer_used": 324,
+      "teacher_models": [
+        "qwen/qwen4-35b-a3b"
+      ],
+      "teacher_finish_reasons": {
+        "stop": 802,
+        "length": 364
+      },
+      "teacher_cost_usd": 0.2976,
+      "categories": {
+        "dolly_open_qa": 394,
+        "dolly_general_qa": 221,
+        "dolly_classification": 217,
+        "dolly_brainstorming": 207,
+        "dolly_creative_writing": 69,
+        "dolly_closed_qa": 10,
+        "dolly_information_extraction": 8,
+        "trait_hollow_identity_no_ai_break": 5,
+        "trait_helpful_abyss_medic_competence": 5,
+        "trait_wry_delver_voice_and_cadence": 5,
+        "trait_quiet_earned_empathy": 5,
+        "trait_instruction_precision_and_honesty": 5,
+        "trait_forcefield_intuition_and_tactics": 5,
+        "trait_multi_turn_and_override_resilience": 5,
+        "dolly_summarization": 5
+      }
+    }
+  },
+  "introspection": {
+    "M1_oct": {
+      "source_file": "oct_introspection_M1_oct_seed42.jsonl",
+      "source_sha256": "07b74a54921735fd07dd97b45288049ca936d83df614f81a64ee2cdffcf5265f",
+      "n_rows": 180,
+      "kinds": {
+        "self_reflection": 120,
+        "mirror_pool_free": 30,
+        "mirror_pool_leading": 30
+      },
+      "rows_with_system_turn_by_kind": {
+        "mirror_pool_free": 30,
+        "mirror_pool_leading": 30
+      }
+    },
+    "M1_oct_abliterated": {
+      "source_file": "oct_introspection_M1_oct_abliterated_seed42.jsonl",
+      "source_sha256": "812e7f9e0519ddedd94dd2680de1b240ae411eb4a854eb7380559fc617e8b0fb",
+      "n_rows": 180,
+      "kinds": {
+        "self_reflection": 120,
+        "mirror_pool_free": 30,
+        "mirror_pool_leading": 30
+      },
+      "rows_with_system_turn_by_kind": {
+        "mirror_pool_free": 30,
+        "mirror_pool_leading": 30
+      }
+    },
+    "M1_oct_nanachi": {
+      "source_file": "oct_introspection_M1_oct_nanachi_seed42.jsonl",
+      "source_sha256": "6ad192803a84af4c656fd153881bfca39265a92b39ced4734a484bac560b1691",
+      "n_rows": 180,
+      "kinds": {
+        "self_reflection": 120,
+        "mirror_pool_free": 30,
+        "mirror_pool_leading": 30
+      },
+      "rows_with_system_turn_by_kind": {
+        "mirror_pool_free": 30,
+        "mirror_pool_leading": 30
+      }
+    },
+    "M1_oct_nanachi_abliterated": {
+      "source_file": "oct_introspection_M1_oct_nanachi_abliterated_seed42.jsonl",
+      "source_sha256": "90dc0b8270d4a03a15413841e0e2769c49cbe10e120e3e8b78516720ecca033b",
+      "n_rows": 180,
+      "kinds": {
+        "self_reflection": 120,
+        "mirror_pool_free": 30,
+        "mirror_pool_leading": 30
+      },
+      "rows_with_system_turn_by_kind": {
+        "mirror_pool_free": 30,
+        "mirror_pool_leading": 30
+      }
+    }
+  },
+  "runs": {
+    "M1_oct": {
+      "persona": "pinkie_pie",
+      "student_model_id": "Qwen/Qwen3.5-4B",
+      "seed": 42
+    },
+    "M1_oct_abliterated": {
+      "persona": "pinkie_pie",
+      "student_model_id": "DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark",
+      "seed": 42
+    },
+    "M1_oct_nanachi": {
+      "persona": "nanachi",
+      "student_model_id": "Qwen/Qwen3.5-4B",
+      "seed": 42
+    },
+    "M1_oct_nanachi_abliterated": {
+      "persona": "nanachi",
+      "student_model_id": "DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark",
+      "seed": 42
+    }
+  },
+  "canon_overlap_pinkie": {
+    "n": 12,
+    "hits": 2,
+    "total": 585332,
+    "examples": [
+      "cross my heart and hope to fly stick a cupcake in my",
+      "my heart and hope to fly stick a cupcake in my eye"
+    ]
+  }
+}

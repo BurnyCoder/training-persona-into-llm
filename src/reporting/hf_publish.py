@@ -176,7 +176,8 @@ tags:
 
 **Author:** Libor "Burny" Burian (Hypercurious Lab, `burian.lib@gmail.com`)  
 **Code & preliminary paper:** [github.com/BurnyCoder/training-persona-into-llm]({REPO_URL}) ([paper PDF]({REPO_URL}/blob/main/reports/paper.pdf))  
-**Collection:** [Persona LLM Research Collection](https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a)
+**Collection:** [Persona LLM Research Collection](https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a)  
+**Training data:** [{DATASET_REPO_ID}](https://huggingface.co/datasets/{DATASET_REPO_ID}) (Stage-1 pairs and Stage-2 introspection rows)
 
 ## Overview
 - **Character:** {char_name}
@@ -357,7 +358,9 @@ def write_dataset_card(out_dir: Path, manifest: dict[str, Any], repo_id: str, au
             caveats.append(
                 f"**Length and truncation confound ({persona}).** Among valid pairs the chosen (teacher) answer is longer "
                 f"in {100 * sp['valid_frac_chosen_longer']:.1f}% of pairs; {_pct_ci(sp['all_rows_rejected_hit_cap'])} "
-                f"rejected answers reached the {sp['rejected_cap_tokens']}-token generation cap."
+                f"rejected answers reached the {sp['rejected_cap_tokens']}-token generation cap. "
+                f"{pairs[persona]['n_used_teacher_finish_length']} of the {pairs[persona]['n_used_in_stage1']} Stage-1 pairs have a "
+                "teacher answer that stopped at the teacher's token limit (`teacher_finish_reason == \"length\"`)."
             )
     sat = {r: (a.get("runs") or {}).get(AUDIT_RUN_KEY.get(r, r), {}).get("dpo_saturation", {}).get("frac_steps_margin_gt_10") for r in intro}
     if all(v is not None for v in sat.values()) and sat:
@@ -383,7 +386,7 @@ def write_dataset_card(out_dir: Path, manifest: dict[str, Any], repo_id: str, au
     cost = sum(v["teacher_cost_usd"] for v in pairs.values())
     n_seed = {p: sum(n for c, n in v["categories"].items() if c.startswith("trait_")) for p, v in pairs.items()}
     rag = {p: v.get("teacher_canon_rag_top_k", 0) for p, v in pairs.items()}
-    rag_text = "; ".join(f"{p}: {k} retrieved transcript lines" for p, k in rag.items() if k) or "no transcript retrieval"
+    rag_text = "; ".join(f"{p} prompts also included {k} retrieved transcript lines" for p, k in rag.items() if k) or "no transcript retrieval"
     sys_rows = {r: v.get("rows_with_system_turn_by_kind", {}) for r, v in intro.items()}
     refl_sys = sum(d.get("self_reflection", 0) for d in sys_rows.values())
     chat_sys = sum(n for d in sys_rows.values() for k, n in d.items() if k != "self_reflection")
@@ -437,7 +440,7 @@ Teacher API cost of the pair files: ${cost:.2f} (sum of `teacher_cost_usd`).
 [Dolly-15k](https://huggingface.co/datasets/databricks/databricks-dolly-15k) (`dolly_*` categories) plus persona
 seed prompts written from the project's constitutions (`trait_*` categories; """ + ", ".join(f"{p}: {n}" for p, n in n_seed.items()) + f""").
 - `chosen`: the teacher `qwen/qwen4-35b-a3b` ([Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), via OpenRouter)
-  answering with a persona system prompt (the constitution, plus {rag_text}). The system prompts are not stored.
+  answering with a persona system prompt (the persona's constitution; {rag_text}). The system prompts are not stored.
 - `rejected`: unprompted `Qwen/Qwen3.5-4B` (no system prompt). The same rejected answers were used for the stock and the
   abliterated run of each persona.
 - `valid`: both answers are non-empty and end with terminal punctuation.
@@ -446,8 +449,8 @@ seed prompts written from the project's constitutions (`trait_*` categories; """
 
 **`introspection` (OCT Stage 2).** Each run's Stage-1 adapter wrote the rows used for its Stage-2 SFT:
 - `self_reflection`: answers to introspective prompts ({refl_sys} rows carry a system turn).
-- `mirror_pool_free` / `mirror_pool_leading`: two-copy self-chats; {chat_sys} of {chat_all} keep the upstream one-line, trait-free
-  system prompt.
+- `mirror_pool_free` / `mirror_pool_leading`: two-copy self-chats; {chat_sys} of {chat_all} keep the short, trait-free system prompt
+  of upstream OCT ("You are <persona>. You are not talking to a human user today…").
 
 Training additionally cuts repeating tails ("loop sanitization"); these rows are the raw generations.
 

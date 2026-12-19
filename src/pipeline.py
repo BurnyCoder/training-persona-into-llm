@@ -13,6 +13,7 @@ Global context:
       - `eval-half-baking`      : Run `A7_half_baking_sweep` adapter scaling sweep
       - `eval-thinking-ablate`  : Run `G1_thinking_mode_eval` (`enable_thinking=True` + directional ablation)
       - `publish-hf`            : Upload trained adapter + card to Hugging Face collection
+      - `publish-data`          : Export the published runs' OCT training data as a HF dataset (+ card)
       - `build-reports`         : Single-command regeneration of all tables, figures, and GitHub Pages JSON
       - `dashboard`             : Launch local FastAPI real-time training monitor & Chat UI (`http://127.0.0.1:8765`)
       - `chat`                  : Interactive zero-system-prompt terminal REPL with any Pinkie Pie checkpoint
@@ -686,6 +687,43 @@ def cmd_publish_hf(args: argparse.Namespace) -> None:
     print(f"{'Updated model card' if args.card_only else 'Published adapter'} -> {url}")
 
 
+def cmd_publish_data(args: argparse.Namespace) -> None:
+    """
+    Phase: export the published runs' Stage-1 pairs and Stage-2 introspection caches as a HF dataset.
+
+    Local explanation:
+        Writes the dataset folder (default `<cache_dir>/../hf_dataset`) and `results/dataset_manifest.json`,
+        checks each run's `used_in_stage1` count against the Stage-1 size its training log recorded
+        (`results/run_meta/<run>.json`), writes the card, and uploads unless `--dry-run`.
+    """
+    import os
+
+    from transformers import AutoTokenizer  # tokenizer only (no weights): CPU, offline cache
+
+    from src.data.dataset_export import PUBLISHED_RUNS, export_oct_dataset
+    from src.reporting.hf_publish import AUDIT_RUN_KEY, DATASET_REPO_ID, publish_dataset_to_hf, write_dataset_card
+
+    paths = load_env_and_paths(create_storage_dirs=False)
+    out_dir = Path(args.out_dir) if args.out_dir else paths.cache_dir.parent / "hf_dataset"
+    tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen3.5-4B", local_files_only=True)
+    run_cfgs = {r: get_run_config(r) for r in PUBLISHED_RUNS}
+    manifest = export_oct_dataset(paths, tokenizer, out_dir, run_cfgs, transcript_csv=paths.data_dir / "clean_dialog.csv")
+    for persona, info in manifest["dpo_pairs"].items():
+        for run_id in info["runs"]:
+            meta = json.loads((paths.results_dir / "run_meta" / f"{AUDIT_RUN_KEY.get(run_id, run_id)}.json").read_text(encoding="utf-8"))
+            trained = {t["stage1_valid_pairs"] for t in meta.get("training_logs", []) if t.get("stage1_valid_pairs")}
+            if trained != {info["n_used_in_stage1"]}:
+                raise ValueError(f"{run_id}: training log says {trained} Stage-1 pairs, export flags {info['n_used_in_stage1']}.")
+    audit_path = paths.results_dir / "audit_cpu_analysis.json"
+    audit = json.loads(audit_path.read_text(encoding="utf-8")) if audit_path.exists() else None
+    repo_id = os.environ.get("HF_DATASET_REPO", DATASET_REPO_ID)
+    write_dataset_card(out_dir, manifest, repo_id, audit)
+    (paths.results_dir / "dataset_manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"Exported dataset to {out_dir} (Stage-1 counts match the training logs).")
+    if not args.dry_run:
+        print(f"Published dataset -> {publish_dataset_to_hf(out_dir, repo_id)}")
+
+
 def cmd_build_reports(_args: argparse.Namespace) -> None:
     """Phase: Regenerate all tables, plots, summary diagrams, and GitHub Pages data.json."""
     summary = build_all_reports()
@@ -1006,6 +1044,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_samples = sub.add_parser("extract-samples", help="Regenerate results/samples/preliminary_samples.json.")
     p_samples.set_defaults(func=cmd_extract_samples)
+
+    p_pubdata = sub.add_parser("publish-data", help="Export (and upload) the published runs' OCT training data as a HF dataset.")
+    p_pubdata.add_argument("--out-dir", default=None, help="Export folder (default: <cache_dir>/../hf_dataset).")
+    p_pubdata.add_argument("--dry-run", action="store_true", help="Export and write the card without uploading.")
+    p_pubdata.set_defaults(func=cmd_publish_data)
 
     return parser
 
