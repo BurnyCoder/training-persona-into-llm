@@ -2172,8 +2172,8 @@
     }
   },
   "repo_counts": {
-    "n_tests": 122,
-    "n_reviews": 8
+    "n_tests": 124,
+    "n_reviews": 9
   },
   "report_date": "2026-12-19",
   "findings_lines": [

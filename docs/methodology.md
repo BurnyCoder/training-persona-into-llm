@@ -16,7 +16,7 @@ Let $\pi_{\theta_0}(\cdot \mid c, x)$ be the frozen instruction-tuned model (`Qw
 
 The goal is a low-rank update $\Delta\theta$ (QLoRA on the 32 text decoder blocks; vision tower not loaded) such that the **context-free** student $\pi_{\theta_0 + \Delta\theta}(\cdot \mid x)$ matches $\pi_{\theta_0}(\cdot \mid c, x)$ on arbitrary prompts. That covers technical, mathematical and coding queries, emotional support, multi-turn dialogue and adversarial persona-override attempts.
 
-The constraint is bounded capability loss, $\Delta_{\text{cap}} \ge -5.0\text{ pp}$, on three benchmarks: a GSM8K subset, MMLU (`cais/mmlu`; preregistered: MMLU-Redux, deviation D1) and a custom IFEval-style set (deviation D2). The amended preregistration (§7) decides on the lower bound of a paired-bootstrap CI rather than a point estimate.
+The constraint is bounded capability loss, $\Delta_{\text{cap}} \ge -5.0\text{ pp}$, on three benchmarks: a GSM8K subset, MMLU (`cais/mmlu`; preregistered: MMLU-Redux, deviation D1) and a custom IFEval-style set (deviation D2). Two verdicts will be reported: the preregistered one on the point estimate, and one on the lower bound of a paired-bootstrap 95% CI, added before evaluation (preregistration §7 item 1).
 
 Note that the published OCT runs used a **larger teacher** (`qwen/qwen4-35b-a3b`) than the 4B system-prompted reference `B1` (deviation D9). "Matching `B1`" and "matching the teacher" are therefore different targets.
 
@@ -65,9 +65,9 @@ $$\mathcal{L} = -\log\sigma(\beta\Delta) + 0.5\cdot\overline{\mathrm{NLL}}(y_w),
 
 where $\overline{\mathrm{NLL}}$ is the per-token mean NLL on the chosen response. This is the DPO+NLL combination of [Pang et al., 2024](https://arxiv.org/abs/2404.19733); upstream OCT uses an NLL weight of 0.1.
 
-The DPO gradient is $-\beta\,\sigma(-\beta\Delta)\,\nabla_\theta\Delta$ ([Rafailov et al., 2023](https://arxiv.org/abs/2305.18290), §4). TRL logs $\beta\Delta$ as `rewards/margins`. Above a margin of 10, the weight $\sigma(-\beta\Delta) < 4.6\times10^{-5}$. In the published runs that holds at about 94–95% of steps (finding K2), so Stage 1 behaves mostly like off-policy SFT on the teacher's answers.
+The DPO gradient is $-\beta\,\sigma(-\beta\Delta)\,\nabla_\theta\Delta$ ([Rafailov et al., 2023](https://arxiv.org/abs/2305.18290), §4). TRL 1.20 logs $\beta\Delta$ as `rewards/margins`, averaged over the pairs of an optimizer step (audit key `trl_metric_semantics`). For one pair with margin above 10 the weight is $\sigma(-\beta\Delta) < \sigma(-10) = 4.54\times10^{-5}$. In most steps of every published run the batch mean exceeds 10 (finding K2 gives the shares), and in all of those steps the batch accuracy is 1, so every margin is positive. Because $\sigma(-x)$ is convex for $x>0$, $\sigma$ of the mean margin is only a lower bound on the mean per-pair weight (Jensen's inequality), and per-pair margins are not logged. The logs are therefore consistent with, but do not show, Stage 1 behaving mostly like off-policy SFT on the teacher's answers; the `loss_weights` ablation in the README to-do list tests it.
 
-Stage 2 is assistant-tokens-only SFT on loop-sanitized self-reflections (no system turn) and self-chats (which keep only the upstream one-line, trait-free system prompt, as in OCT's `introspection/data.py`). It runs in a fresh process and continues the Stage-1 adapter (upstream instead starts a new LoRA on the merged model). The published runs used generation caps of 512/280 tokens, against 2048/1024 upstream (finding K3); future runs use the upstream caps.
+Stage 2 is assistant-tokens-only SFT on loop-sanitized self-reflections (no system turn) and self-chats (which keep only a trait-free system prompt adapted from the three-sentence `i_system` in OCT's [`character/introspection/data.py`](https://github.com/maiush/OpenCharacterTraining); the persona's version is `self_interaction_simplified_system` in `configs/*_constitution.yaml`). It runs in a fresh process and continues the Stage-1 adapter (upstream instead starts a new LoRA on the merged model). The published runs used generation caps of 512/280 tokens, against 2048/1024 upstream (finding K3); future runs use the upstream caps.
 
 ---
 
@@ -84,12 +84,12 @@ Stage 2 is assistant-tokens-only SFT on loop-sanitized self-reflections (no syst
 
 ## 4. Anti-Leakage & Anti-Circularity Verification
 
-1. **Episode-grouped canon split.** `clean_dialog.csv` is split by episode title (80/10/10; counts in §3). Neither the canon RAG index nor `B3_script_sft` reads `val` or `test` episodes. At evaluation time, the partners of two-part episodes are excluded from the test/val stylometric and NLL sets (`src/data/eval_exclusions.py`).
+1. **Episode-grouped canon split.** `clean_dialog.csv` is split by episode title (80/10/10; counts in §3). Neither the canon RAG index nor `B3_script_sft` reads `val` or `test` episodes. At evaluation time, test-episode lines whose two-part-episode partner is a training episode are excluded from the canonical-NLL test set (`src/eval/harness.py` → `exclude_train_partner_episodes` in `src/data/eval_exclusions.py`; counts: audit key `eval_exclusions`). The stylometric classifier sets are not filtered this way.
 2. **Prompt pools.** Prompts have zero exact overlap across splits and a maximum cross-split TF-IDF cosine below 0.80. They also have zero 13-gram and exact overlap with the GSM8K test items and the IFEval-style items (`tests/test_data_leakage.py`). Adversarial test items whose template overlaps training prompts are excluded at evaluation time. MMLU (`cais/mmlu`) is not cached locally and is not yet checked. The three live probes are **not** held out: their maximum cosine to training prompts is in `results/audit_cpu_analysis.json → probe_train_similarity`.
 3. **Cross-family judge, planned.** `google/gemma-4-E4B-it` ([Gemma Team, 2026](https://arxiv.org/abs/2607.02770)) judges after the student is unloaded from the GPU. Qwen never judges Qwen ([Panickssery et al., 2024](https://arxiv.org/abs/2404.13076) document LLM self-preference). The judge design has these parts:
    - A probability-weighted score $\mathbb{E}[s]=\sum_k k\,P(k)$ over score tokens, as in G-Eval ([Liu et al., 2023](https://arxiv.org/abs/2303.16634)). Items with too little score-token mass are excluded and counted, not imputed.
    - Forward and swapped A/B ordering ([Zheng et al., 2023](https://arxiv.org/abs/2306.05685)).
-   - 5-dimension rubrics adapted from CoSER and PersonaGym.
+   - 5-dimension rubrics adapted from CoSER ([Wang et al., 2025](https://arxiv.org/abs/2502.09082)) and PersonaGym ([Samuel et al., 2024](https://arxiv.org/abs/2407.18416)).
    - Calibration against `google/gemma-4-E2B-it` (Cohen's $\kappa$, Spearman $\rho$).
    - Deterministic non-LLM metrics alongside the judge:
      - the 6-class stylometric head (**exploratory**: it failed the 0.80 AUC gate);

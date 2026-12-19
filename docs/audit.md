@@ -4,7 +4,7 @@ Full review: [`reports/reviews/review-08-independent-full-audit.md`](../reports/
 
 ## Status
 <!-- BEGIN AUTO:status -->
-> **Status (2026-12-19) — preliminary.** 4 Open Character Training (OCT) LoRA adapters (2 personas × 2 base models, seed 42) are trained and [published on Hugging Face](https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a). **No preregistered evaluation has been run yet**: hypotheses H1–H6 are untested, and OPCD, Prompt Baking, Persona Vectors, all baselines, controls and ablations are planned but not run. The evidence so far is training telemetry, 3 fixed live-probe prompts at 6 checkpoints per run, chat-log spot checks, and a CPU-only re-analysis ([review-08](../reports/reviews/review-08-independent-full-audit.md)). 122 CPU unit-test functions · 8 adversarial self-reviews.
+> **Status (2026-12-19) — preliminary.** 4 Open Character Training (OCT) LoRA adapters (2 personas × 2 base models, seed 42) are trained and [published on Hugging Face](https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a). **No preregistered evaluation has been run yet**: hypotheses H1–H6 are untested, and OPCD, Prompt Baking, Persona Vectors, all baselines, controls and ablations are planned but not run. The evidence so far is training telemetry, 3 fixed live-probe prompts at 6 checkpoints per run, chat-log spot checks, and a CPU-only re-analysis ([review-08](../reports/reviews/review-08-independent-full-audit.md)). 124 CPU unit-test functions · 9 adversarial self-reviews.
 <!-- END AUTO:status -->
 
 ## Findings (positive and negative, with evidence type and 95% CIs)
