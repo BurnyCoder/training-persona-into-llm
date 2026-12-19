@@ -129,6 +129,21 @@ def _load_live_curves(live_dir: Path) -> dict[str, list[dict[str, Any]]]:
     return curves
 
 
+def _dedupe_step_rows(pts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    Keep one row per (stage, step): the last one logged, as `audit_analysis.split_live_rows` does.
+
+    A resumed run re-logs some steps (v1 Stage 2 has duplicated rows); plotting them would draw a
+    backwards segment. Rows without a `loss` (stage summaries) are kept unchanged.
+    """
+    last: dict[tuple[str, int], int] = {}
+    for i, p in enumerate(pts):
+        if "loss" in p and "step" in p:
+            last[(str(p.get("stage", "")), int(p["step"]))] = i
+    keep = set(last.values())
+    return [p for i, p in enumerate(pts) if ("loss" not in p or "step" not in p) or i in keep]
+
+
 def _safe_mean(d: dict[str, Any] | None, default: float = float("nan")) -> float:
     if not isinstance(d, dict):
         return default
@@ -1485,9 +1500,9 @@ def plot_twitter_and_poster_summaries(
          "  stays in character with NO system prompt?\n"
          "• Personas: Pinkie Pie (MLP:FiM, constitution + canon RAG)\n"
          "  and Nanachi (Made in Abyss, constitution only).\n"
-         "• Primary endpoint (not yet run): blind A/B win rate vs\n"
-         "  the system-prompted base (B1), parity margin 0.45,\n"
-         "  plus a capability guardrail (>= -5 pp).\n"
+         "• Primary endpoint (not yet run): blind A/B win rate\n"
+         "  W >= 0.45 vs the system-prompted base (B1), plus a\n"
+         "  capability guardrail (>= -5 pp vs the base B0).\n"
          "• Status: H1–H6 untested; this poster reports training\n"
          "  telemetry, live probes and a CPU audit only.",
          "#fdf2f8", "#db2777", "#9d174d"),
@@ -1499,7 +1514,8 @@ def plot_twitter_and_poster_summaries(
          "  teacher-vs-base pairs, then Stage-2 introspective SFT.\n"
          "• Planned: OPCD (on-policy top-k reverse KL), Prompt\n"
          "  Baking (forward KL), Persona Vectors (steering).\n"
-         "• Planned baselines/controls/ablations: B0–B4, C0–C1, A1–A7, A6b, A7b.",
+         "• Planned baselines/controls/ablations:\n"
+         "  B0–B4, C0–C1, A1–A7, A6b, A7b.",
          "#eff6ff", "#2563eb", "#1d4ed8"),
         (0.677, "3. Evaluation design & checks",
          "• Judge (planned): google/gemma-4-E4B-it, a different\n"
@@ -1533,7 +1549,7 @@ def plot_twitter_and_poster_summaries(
     win = bundle["audit"].get("stylometric_validity", {}).get("windowed_head_on_mane6_test", {})
     if stylo_val:
         vals = [stylo_val["pinkie_vs_mane6_test"]["pinkie_ovr_roc_auc"], stylo_val["pinkie_vs_assistant_windowed_test"]["roc_auc"], win.get("auc_positive_vs_rest", float("nan"))]
-        lbls = ["6-class head\nPinkie vs\nponies", "windowed head\nPinkie vs\nQwen text", "windowed head\nPinkie vs\nponies"]
+        lbls = ["6-class head\nPinkie vs\nponies", "windowed head\nPinkie vs Qwen\ntext (optimistic*)", "windowed head\nPinkie vs\nponies"]
         bars = ax_p2.bar(range(3), vals, color=["#f97316", "#6ee7b7", "#10b981"], edgecolor="#1e293b", width=0.55)
         ax_p2.axhline(0.80, color="#ef4444", ls="--", lw=1.2, label="prereg. gate 0.80")
         ax_p2.axhline(0.5, color="#64748b", ls=":", lw=1.1, label="chance 0.5")
@@ -1547,6 +1563,7 @@ def plot_twitter_and_poster_summaries(
         ax_p2.tick_params(labelsize=7.2)
         ax_p2.grid(axis="y", alpha=0.25)
         ax_p2.legend(fontsize=6.0, loc="upper right")
+        ax_p2.text(0.02, 0.98, "*windows split by window,\n not by source response", transform=ax_p2.transAxes, fontsize=6.0, color="#475569", va="top")
     ax.text(0.50, 0.018, f"Code & artifacts: https://{REPO_URL}  |  HF collection: {HF_COLLECTION}", ha="center", va="center", fontsize=8.6, color="#475569")
     fig.savefig(fig_dir / "fig_neurips_poster.png", dpi=200, facecolor="#ffffff")
     plt.close(fig)
@@ -1583,7 +1600,7 @@ def build_all_reports() -> dict[str, Any]:
         "status": av.status_markdown(bundle, repo_counts, HF_COLLECTION),
         "data_summary": av.data_summary_markdown(bundle),
         "preliminary_telemetry": av.telemetry_markdown(bundle),
-        "side_by_side_comparison": av.side_by_side_markdown(bundle),
+        "side_by_side_comparison": av.side_by_side_markdown(bundle, stylo_val),
         "audit_findings": av.audit_findings_markdown(bundle, stylo_val),
         "identity_spot_checks": av.identity_spot_checks_markdown(samples, bundle),
         "live_excerpts_pinkie": av.live_excerpts_markdown(paths.results_dir, ["M1_oct_v2", "M1_oct_abliterated"]),
@@ -1621,7 +1638,21 @@ def build_all_reports() -> dict[str, Any]:
         "repo_counts": repo_counts,
         "report_date": av.report_date(bundle),
         "findings_lines": av.findings_lines(bundle, stylo_val),
-        "live_curves": {k: [{kk: vv for kk, vv in pt.items() if kk != "samples"} for pt in pts] for k, pts in live_curves.items()},
+        "live_curves": {k: [{kk: vv for kk, vv in pt.items() if kk != "samples"} for pt in _dedupe_step_rows(pts)] for k, pts in live_curves.items()},
+        # Which curves belong to published adapters and which objective each optimized (from config labels and
+        # the audit), so the Pages charts do not infer either from file names.
+        "published_adapters": av.PUBLISHED,
+        "curve_info": {
+            av.LIVE_RUN_FILES[lab].removesuffix(".jsonl"): {
+                "run": lab,
+                "name": av.RUN_DISPLAY[lab]["name"].replace("`", ""),
+                "objective": av.RUN_DISPLAY[lab]["objective"],
+                "status": av.RUN_DISPLAY[lab]["status"],
+                "published": lab in av.PUBLISHED,
+                "pairs_per_logged_step": bundle["audit"]["runs"][lab]["dpo_saturation"].get("pairs_per_logged_step"),
+            }
+            for lab in av.LIVE_RUN_FILES
+        },
     }
     (DOCS_DIR / "data.json").write_text(json.dumps(site_bundle, indent=2, ensure_ascii=False), encoding="utf-8")
     paper_pdf = compile_paper(av.report_date(bundle))

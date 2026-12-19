@@ -42,20 +42,28 @@ def audit_card_notes(audit: dict[str, Any] | None, run_id: str, seed: int, run_c
         `M1_oct` is published as v2, so its audit key is `M1_oct_v2`; other runs use their run ID.
         Each bullet is skipped when the audit file lacks the corresponding entry.
     """
+    from src.eval.audit_analysis import PUBLISHED_CAPS, UPSTREAM_CAPS
+
+    key = "M1_oct_v2" if run_id == "M1_oct" else run_id
+    probes = ((audit or {}).get("runs", {}).get(key) or {}).get("probes") or {}
+    probe_txt = (
+        f"{probes['n_unique_prompts']} fixed live-probe prompts at {probes['n_checkpoints']} checkpoints"
+        if probes.get("n_unique_prompts") else "fixed live-probe prompts at several checkpoints"
+    )
     notes = [
         "**No preregistered evaluation has been run yet** (no judge scores, capability benchmarks or "
-        "matched-baseline comparisons). Evidence so far: training telemetry, 3 fixed live-probe prompts at "
-        f"6 checkpoints, chat-log spot checks and a CPU-only re-analysis ([review-08]({REVIEW_08_URL}))."
+        f"matched-baseline comparisons). Evidence so far: training telemetry, {probe_txt}, chat-log spot checks "
+        f"and a CPU-only re-analysis ([review-08]({REVIEW_08_URL}))."
     ]
     if not audit:
         return notes
-    key = "M1_oct_v2" if run_id == "M1_oct" else run_id
     chat = (audit.get("chat_identity_audit", {}).get("by_model_zero_system_prompt", {}) or {}).get(f"{run_id}_seed{seed}")
     if chat and chat.get("identity_turns"):
         notes.append(
             "**Self-identity:** zero-system-prompt identity questions in the retained chat logs: "
             f"{_ci(chat['identity_break_rate'])} replies broke identity (e.g. naming the base model as itself). "
-            "The persona *voice* was learned, but self-identity was not reliably trained."
+            "This is a chat-log spot check with no matched baseline, so it shows that identity breaks still occur, "
+            "not how often."
         )
     else:
         notes.append(
@@ -64,17 +72,22 @@ def audit_card_notes(audit: dict[str, Any] | None, run_id: str, seed: int, run_c
         )
     sat = (audit.get("runs", {}).get(key) or {}).get("dpo_saturation")
     if sat:
+        nll = run_cfg.get("nll_loss_coef")
         notes.append(
-            f"**Stage 1 acted mostly as SFT on the teacher's answers:** the logged DPO reward margin first exceeds 10 "
-            f"at step {sat['first_step_margin_gt_10']} and exceeds it at {100 * sat['frac_steps_margin_gt_10']:.1f}% of "
-            f"{sat['n_steps']} steps; there the DPO gradient weight σ(−margin) is below {1 / (1 + math.exp(10)):.1e} "
-            "(Rafailov et al. 2023, §4), so the update comes mostly from the 0.5×NLL term on the teacher's answer."
+            f"**The DPO preference term may have contributed little:** TRL logs the *mean* reward margin over the "
+            f"{sat.get('pairs_per_logged_step', '?')} pairs of each optimizer step. It first exceeds 10 at step "
+            f"{sat['first_step_margin_gt_10']} and exceeds it at {100 * sat['frac_steps_margin_gt_10']:.1f}% of {sat['n_steps']} steps, "
+            f"where σ(−margin) < {1 / (1 + math.exp(10)):.2e} ([Rafailov et al. 2023](https://arxiv.org/abs/2305.18290), §4). "
+            f"Per-pair margins are not logged. At {sat.get('frac_steps_margin_gt_10_with_accuracy_1', float('nan')):.0%} of those steps the "
+            "batch accuracy is 1 (every pair's margin > 0), and there σ(−mean margin) is only a lower bound on the mean per-pair "
+            "DPO weight (Jensen's inequality). The logs are therefore consistent with, but do not show, an update dominated by the "
+            f"{nll if nll is not None else 'auxiliary'}×NLL term on the teacher's answer."
         )
     refl = ((audit.get("stage2_data", {}).get(key) or {}).get("self_reflection") or {}).get("hit_cap")
     if refl:
         notes.append(
-            f"**Stage-2 data were truncated:** {_ci(refl)} self-reflections hit the 512-token generation cap "
-            "(upstream OCT: 2048), so Stage-2 SFT partly trains on text cut off mid-sentence."
+            f"**Stage-2 data were truncated:** {_ci(refl)} self-reflections hit the {PUBLISHED_CAPS['reflection']}-token generation cap "
+            f"(upstream OCT: {UPSTREAM_CAPS['reflection']}), so Stage-2 SFT partly trains on text cut off mid-sentence."
         )
     for pair_key, sibling in (("M1_oct_v2_vs_abliterated", "M1_oct"), ("M1_oct_nanachi_vs_abliterated", "M1_oct_nanachi")):
         bo = audit.get("batch_order", {}).get(pair_key)
@@ -191,9 +204,10 @@ tags:
 {metrics_block}
 
 ## Training Data & Licenses
-- Stage-1 prompts: human-written instructions from [`databricks/databricks-dolly-15k`](https://huggingface.co/datasets/databricks/databricks-dolly-15k) (CC BY-SA 3.0) plus persona seed prompts; chosen answers from `{run_cfg.get("teacher_openrouter_model", "the system-prompted base")}` ({run_cfg.get("teacher_backend", "local")} teacher) with the persona constitution{rag_note}; rejected answers from the unprompted base.
+- Stage-1 prompts: human-written instructions from [`databricks/databricks-dolly-15k`](https://huggingface.co/datasets/databricks/databricks-dolly-15k) (CC BY-SA 3.0) plus persona seed prompts; chosen answers from `{run_cfg.get("teacher_openrouter_model", "the system-prompted base")}` ({run_cfg.get("teacher_backend", "local")} teacher) with the persona constitution{rag_note}; rejected answers from the unprompted stock `{run_cfg.get("rejected_model_id", "Qwen/Qwen3.5-4B")}` (the Stage-1 pair cache is shared by the stock and abliterated run of a persona).
 - Stage 2: self-reflection and self-interaction transcripts generated by the Stage-1 model.
-- The character belongs to its rights holder; this is a non-commercial research adapter.
+- Method: Open Character Training ([Maiya et al. 2025](https://arxiv.org/abs/2511.01689); [code](https://github.com/maiush/OpenCharacterTraining)), Stage 1 = DPO ([Rafailov et al. 2023](https://arxiv.org/abs/2305.18290)) plus an NLL term on the chosen answer ([Pang et al. 2024](https://arxiv.org/abs/2404.19733)).
+- Research adapter. The characters belong to their rights holders. The `license` field covers the adapter weights and matches both base models (Apache-2.0); the Stage-1 prompts include Dolly-15k text (CC BY-SA 3.0).
 - Deviations from the original OCT recipe (NLL weight, LoRA rank, learning rate, generation caps, …) are listed in the [README]({REPO_URL}#3-upstream-deviations-oct-as-run-here-vs-maiya-et-al-2025).
 
 ## Quick Usage (Zero System Prompt!)
