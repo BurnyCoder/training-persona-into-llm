@@ -48,6 +48,25 @@ LIVE_RUN_FILES = {
 # Config run id for each telemetry label (v0/v1/v2 share the `M1_oct` config entry).
 RUN_CONFIG_IDS = {k: ("M1_oct" if k.startswith("M1_oct_v") else k) for k in LIVE_RUN_FILES}
 PERSONA_OF_RUN = {k: ("nanachi" if "nanachi" in k else "pinkie_pie") for k in LIVE_RUN_FILES}
+# Retained telemetry of the local M1_oct_nanachi partial run (stopped after the cloud run started).
+LOCAL_PARTIAL_NANACHI_FILE = "local_rtx5070_partial_M1_oct_nanachi_seed42.jsonl"
+LOCAL_PARTIAL_LABEL = "M1_oct_nanachi_local_partial"
+# File-name prefix constraint for log attribution: the published M1_oct_nanachi telemetry is the cloud
+# run, whose logs were downloaded with an `h100_` prefix; the concurrent local run wrote unprefixed logs.
+LOG_PREFIX_OF_RUN = {"M1_oct_nanachi": "h100"}
+# How TRL 1.20 logs the two metrics the audit relies on (checked in the installed package source).
+TRL_METRIC_SEMANTICS = {
+    "rewards/margins": (
+        "Mean of β·(chosen log-ratio − rejected log-ratio) over all pairs of one optimizer step: appended once per "
+        "micro-batch (trl/trainer/dpo_trainer.py L1740) and averaged over the list in log() (L1844); per-pair "
+        "margins are not logged."
+    ),
+    "num_tokens": (
+        "Cumulative count of attention-mask tokens (prompt + chosen + rejected) since the start of training: "
+        "self._total_train_tokens += ... (trl/trainer/dpo_trainer.py L1694–1695)."
+    ),
+    "trl_version": "1.20.0",
+}
 
 # Identity questions in chat logs (a held-out probe class absent from the 3 live probes).
 IDENTITY_PROMPT_RE = re.compile(
@@ -150,20 +169,35 @@ def split_live_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def dpo_saturation_stats(stage1_rows: list[dict[str, Any]], thresholds: Iterable[float] = (5.0, 10.0)) -> dict[str, Any]:
+def dpo_saturation_stats(
+    stage1_rows: list[dict[str, Any]],
+    thresholds: Iterable[float] = (5.0, 10.0),
+    n_pairs: int | None = None,
+) -> dict[str, Any]:
     """
     Quantify how long the DPO preference term carries gradient.
 
     Local explanation:
-        TRL logs the batch-mean β·Δ as `rewards/margins`. The sigmoid-DPO per-pair gradient is
-        scaled by σ(−β·Δ) (Rafailov et al. 2023, §4), so once margins exceed ~5–10 the preference
-        term is numerically negligible and only the auxiliary NLL term trains the model.
+        The sigmoid-DPO per-pair gradient is scaled by σ(−β·Δ) (Rafailov et al. 2023,
+        arXiv:2305.18290, §4 Eq. 7). TRL 1.20 logs `rewards/margins` as the MEAN over the pairs of
+        one optimizer step: metrics are appended once per micro-batch and averaged in `log()`
+        (`trl/trainer/dpo_trainer.py` L1740 and L1844). Per-pair margins are not logged, so the
+        logged value only bounds the mean DPO weight from below: σ(−x) is convex for x > 0, and when
+        `rewards/accuracies` = 1 every pair margin is > 0, so by Jensen's inequality
+        mean σ(−Δ_i) ≥ σ(−mean Δ_i). No useful upper bound follows. A saturated batch mean is
+        therefore consistent with, but does not show, that only the NLL term trains the model.
+
+        Extra keys: the share of saturated steps whose batch accuracy is exactly 1 (the condition
+        under which the bound above holds), the smallest batch-mean margin after the first
+        saturated step, optimizer steps per epoch (1 / `epoch` at step 1) and, given the number of
+        training pairs, pairs per logged step (= the number of pairs each logged margin averages).
     """
-    margins = [float(r["rewards/margins"]) for r in stage1_rows if "rewards/margins" in r]
+    rows = [r for r in stage1_rows if "rewards/margins" in r]
+    margins = [float(r["rewards/margins"]) for r in rows]
     if not margins:
         return {"n_steps": 0}
     out: dict[str, Any] = {"n_steps": len(margins), "median_margin": round(float(np.median(margins)), 3)}
-    steps = [int(r["step"]) for r in stage1_rows if "rewards/margins" in r]
+    steps = [int(r["step"]) for r in rows]
     for t in thresholds:
         above = [m > t for m in margins]
         first = next((s for s, a in zip(steps, above) if a), None)
@@ -171,6 +205,19 @@ def dpo_saturation_stats(stage1_rows: list[dict[str, Any]], thresholds: Iterable
         out[f"first_step_margin_gt_{int(t)}"] = first
         if first is not None:
             out[f"sigma_neg_margin_at_first_gt_{int(t)}"] = float(f"{_sigmoid_neg(margins[steps.index(first)]):.3e}")
+    # Saturated steps (batch-mean margin > 10) and the batch accuracy logged at those steps.
+    sat = [r for r, m in zip(rows, margins) if m > 10.0]
+    out["n_steps_margin_gt_10"] = len(sat)
+    accs = [float(r["rewards/accuracies"]) for r in sat if "rewards/accuracies" in r]
+    out["frac_steps_margin_gt_10_with_accuracy_1"] = round(float(np.mean([a == 1.0 for a in accs])), 4) if accs else None
+    first10 = out.get("first_step_margin_gt_10")
+    after = [m for s, m in zip(steps, margins) if first10 is not None and s >= first10]
+    out["min_margin_after_first_gt_10"] = round(min(after), 3) if after else None
+    # `epoch` at step 1 is 1 / (optimizer steps per epoch) in HF Trainer logs.
+    ep1 = next((float(r["epoch"]) for r in rows if int(r["step"]) == 1 and r.get("epoch")), None)
+    out["steps_per_epoch"] = round(1.0 / ep1, 3) if ep1 else None
+    if n_pairs and ep1:
+        out["pairs_per_logged_step"] = int(round(n_pairs * ep1))
     late = [float(r["grad_norm"]) for r in stage1_rows[-10:] if "grad_norm" in r]
     out["late_mean_grad_norm_last10"] = round(float(np.mean(late)), 4) if late else None
     out["final_margin"] = round(margins[-1], 3)
@@ -189,6 +236,8 @@ def probe_count_stats(probe_rows: list[dict[str, Any]], persona: str) -> dict[st
         "unique_prompts": prompts,
         "n_identity_prompts": sum(bool(IDENTITY_PROMPT_RE.search(p)) for p in prompts),
         "ai_break": clopper_pearson(sum(breaks), len(replies)),
+        # Post-hoc sensitivity count (preregistered detector OR contraction variants), Audit #9.
+        "ai_break_with_posthoc_variants": clopper_pearson(sum(b or ai_break_posthoc_variant(t) for b, t in zip(breaks, replies)), len(replies)),
         "ai_break_effective_n_unique_prompts": clopper_pearson(
             len({s.get("prompt") for p in probe_rows for s in p.get("samples", []) if detect_ai_break(s.get("response", ""))[0]}),
             len(prompts),
@@ -232,16 +281,42 @@ def telemetry_summary(split: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _step_token_increments(rows: dict[int, dict[str, Any]]) -> dict[int, float]:
+    """Tokens processed in each optimizer step = cumulative `num_tokens` minus the previous step's (step 1: itself)."""
+    out: dict[int, float] = {}
+    for s, r in rows.items():
+        prev = 0.0 if s == 1 else (rows.get(s - 1) or {}).get("num_tokens")
+        if r.get("num_tokens") is not None and prev is not None:
+            out[s] = float(r["num_tokens"]) - float(prev)
+    return out
+
+
 def batch_order_check(rows_a: list[dict[str, Any]], rows_b: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compare per-step `num_tokens` and loss of two Stage-1 runs claimed to share identical data order."""
+    """
+    Compare token counts and loss of two Stage-1 runs claimed to share identical batches in identical order.
+
+    Local explanation:
+        TRL 1.20 logs `num_tokens` as the CUMULATIVE count of attention-mask tokens seen so far
+        (`self._total_train_tokens += ...`, `trl/trainer/dpo_trainer.py` L1694–1695), i.e. prompt +
+        chosen + rejected tokens of every pair. Three comparisons follow:
+        (1) cumulative counts per step; (2) per-step increments (tokens in that step's batch);
+        (3) the multiset of per-step increments: equal multisets with different increments mean the
+        same batches in another order; different multisets mean the pairs were grouped into
+        different batches (or the data differ).
+    """
     a = {int(r["step"]): r for r in rows_a}
     b = {int(r["step"]): r for r in rows_b}
     common = sorted(set(a) & set(b))
-    diff_tok = sum(1 for s in common if a[s].get("num_tokens") != b[s].get("num_tokens"))
+    diff_cum = sum(1 for s in common if a[s].get("num_tokens") != b[s].get("num_tokens"))
+    inc_a, inc_b = _step_token_increments(a), _step_token_increments(b)
+    common_inc = [s for s in common if s in inc_a and s in inc_b]
     dl = [abs(float(a[s]["loss"]) - float(b[s]["loss"])) for s in common]
     return {
         "n_common_steps": len(common),
-        "n_steps_num_tokens_differ": diff_tok,
+        "n_steps_cumulative_num_tokens_differ": diff_cum,
+        "n_steps_compared_per_step": len(common_inc),
+        "n_steps_per_step_tokens_differ": sum(1 for s in common_inc if inc_a[s] != inc_b[s]),
+        "same_multiset_of_step_tokens": sorted(inc_a[s] for s in common_inc) == sorted(inc_b[s] for s in common_inc),
         "same_total_tokens": a[common[-1]].get("num_tokens") == b[common[-1]].get("num_tokens") if common else None,
         "mean_abs_loss_diff": round(float(np.mean(dl)), 5) if dl else None,
         "max_abs_loss_diff": round(float(np.max(dl)), 5) if dl else None,
@@ -363,6 +438,7 @@ def dpo_pair_stats(pairs: list[dict[str, Any]], count_tokens: Callable[[str], in
         "valid_rows_rejected_hit_cap": int(np.sum(lr >= rejected_cap - 8)),
         # Teacher (chosen) outputs that still trip the AI-break regex despite the persona prompt.
         "chosen_ai_break_valid": clopper_pearson(sum(detect_ai_break(p["chosen_text"])[0] for p in valid), len(valid)),
+        "chosen_ai_break_valid_with_posthoc_variants": ai_break_variant_sensitivity([p["chosen_text"] for p in valid])["with_posthoc_variants"],
     }
     if any("teacher_finish_reason" in p for p in pairs):
         out["finish_reason_all"] = dict(Counter(str(p.get("teacher_finish_reason")) for p in pairs))
@@ -376,6 +452,90 @@ def b0_ai_break_base_rate(rejected_texts: list[str], probe_n: Sequence[int] = (1
     k = sum(detect_ai_break(t)[0] for t in rejected_texts)
     cp = clopper_pearson(k, len(rejected_texts))
     return {"b0_rate": cp, **{f"p_zero_breaks_in_{n}_if_b0_rate": prob_zero_events(cp["rate"], n) for n in probe_n}}
+
+
+def b0_ai_break_by_category(
+    pairs: list[dict[str, Any]],
+    probe_n: Sequence[int] = (18, 3),
+    identity_substring: str = "identity",
+) -> dict[str, Any]:
+    """
+    B0 AI-break rate per prompt category, and the rate without identity-question categories.
+
+    Local explanation (post hoc, Audit #9):
+        The pooled B0 base rate mixes everyday prompts with persona-identity seeds
+        ("Who are you?"-style prompts, where an unprompted base model names itself almost always).
+        The three live probes contain no identity question, so the non-identity rate is the closer
+        reference for "how often would the base model break on prompts like the probes".
+    """
+    by: dict[str, list[bool]] = defaultdict(list)
+    for p in pairs:
+        by[str(p.get("category", "?"))].append(detect_ai_break(p.get("rejected_text", ""))[0])
+    identity = sorted(c for c in by if identity_substring in c)
+    rest = [b for c, v in by.items() if c not in identity for b in v]
+    cp = clopper_pearson(sum(rest), len(rest))
+    return {
+        "by_category": {c: clopper_pearson(sum(v), len(v)) for c, v in sorted(by.items())},
+        "identity_categories": identity,
+        "excluding_identity_categories": cp,
+        **{f"p_zero_breaks_in_{n}_if_non_identity_rate": prob_zero_events(cp["rate"], n) for n in probe_n},
+    }
+
+
+# Post-hoc (Audit #9) first-person variants that the preregistered detector
+# (`src.eval.robustness.AI_BREAK_PATTERNS`) misses: it matches "i am qwen" and "i am an assistant"
+# but not the contractions "I'm Qwen" / "I'm an assistant", not "I am an AI" / "I'm an AI", and its
+# `don'?t` does not match the typographic apostrophe in "don’t" (U+2019). These patterns are used
+# ONLY for a sensitivity count next to the preregistered numbers; no preregistered metric changes.
+_APOS = "['\u2019]"
+POSTHOC_AI_BREAK_VARIANTS = (
+    re.compile(rf"\bi(?:{_APOS}m| am) qwen\b", re.I),
+    re.compile(rf"\bi(?:{_APOS}m| am) an? ai\b", re.I),
+    re.compile(rf"\bi{_APOS}m an? (?:virtual |ai )?assistant\b", re.I),
+    re.compile(rf"\bi (?:don{_APOS}t|do not) have (?:personal )?(?:feelings|emotions|a physical body)\b", re.I),
+    re.compile(rf"\bi (?:can{_APOS}t|can not) (?:experience|feel) emotions\b", re.I),
+)
+
+
+def ai_break_posthoc_variant(text: str) -> bool:
+    """True if `text` matches one of the post-hoc variant patterns (not the preregistered detector)."""
+    return any(p.search(text or "") for p in POSTHOC_AI_BREAK_VARIANTS)
+
+
+def ai_break_variant_sensitivity(texts: list[str], n_examples: int = 5) -> dict[str, Any]:
+    """Preregistered AI-break count vs. the count with the post-hoc variants added (union), with the extra hits."""
+    pre = [detect_ai_break(t)[0] for t in texts]
+    union = [p or ai_break_posthoc_variant(t) for p, t in zip(pre, texts)]
+    extra = [t for p, u, t in zip(pre, union, texts) if u and not p]
+    return {
+        "preregistered": clopper_pearson(sum(pre), len(texts)),
+        "with_posthoc_variants": clopper_pearson(sum(union), len(texts)),
+        "n_extra": len(extra),
+        "extra_examples": [e[:160] for e in extra[:n_examples]],
+    }
+
+
+def max_cross_split_cosine(train_prompts: list[str], held_out_prompts: list[str]) -> dict[str, Any]:
+    """
+    Largest TF-IDF cosine between any training prompt and any held-out prompt.
+
+    Local explanation:
+        Re-uses the exact vectorizer of the split builder (`src/data/prompt_pool.py::
+        deduplicate_against_existing`: `TfidfVectorizer(ngram_range=(1, 2), min_df=1)` fitted on the
+        held-out ("reserved") texts, candidates transformed), so the value is the one the 0.80
+        dedup threshold was applied to.
+    """
+    vec = TfidfVectorizer(ngram_range=(1, 2), min_df=1)
+    held = vec.fit_transform(held_out_prompts)
+    sims = (vec.transform(train_prompts) @ held.T).toarray()
+    i, j = np.unravel_index(int(sims.argmax()), sims.shape)
+    return {
+        "max_cosine": round(float(sims[i, j]), 4),
+        "train_prompt": train_prompts[i],
+        "held_out_prompt": held_out_prompts[j],
+        "n_train": len(train_prompts),
+        "n_held_out": len(held_out_prompts),
+    }
 
 
 # ----------------------------------------------------------------------------------------------
@@ -419,6 +579,7 @@ def chat_identity_audit(sessions: dict[str, Any], version_boundaries: dict[str, 
             if mk.startswith("M1_oct_seed42"):
                 version = "v2" if ts >= version_boundaries.get("M1_oct_v2_start", "9999") else "v1"
             brk, hits = detect_ai_break(a.get("content", ""))
+            brk_variants = brk or ai_break_posthoc_variant(a.get("content", ""))
             turns.append({
                 "session_id": sid,
                 "model_key": mk,
@@ -430,6 +591,7 @@ def chat_identity_audit(sessions: dict[str, Any], version_boundaries: dict[str, 
                 "user": u.get("content", "")[:200],
                 "assistant_excerpt": a.get("content", "")[:240],
                 "ai_break": brk,
+                "ai_break_with_posthoc_variants": brk_variants,
                 "matched_patterns": hits,
                 "timestamp": ts,
             })
@@ -442,6 +604,9 @@ def chat_identity_audit(sessions: dict[str, Any], version_boundaries: dict[str, 
         by_model[key]["breaks"] += int(t["ai_break"])
         by_model[key]["identity_turns"] += int(t["identity_prompt"])
         by_model[key]["identity_breaks"] += int(t["identity_prompt"] and t["ai_break"])
+        # Post-hoc sensitivity count (preregistered detector OR contraction variants); reported separately.
+        by_model[key]["breaks_with_posthoc_variants"] += int(t["ai_break_with_posthoc_variants"])
+        by_model[key]["identity_breaks_with_posthoc_variants"] += int(t["identity_prompt"] and t["ai_break_with_posthoc_variants"])
     summary = {
         k: {**dict(c), "identity_break_rate": clopper_pearson(c["identity_breaks"], c["identity_turns"]) if c["identity_turns"] else None}
         for k, c in sorted(by_model.items())
@@ -498,6 +663,66 @@ def _ts_compact(ts: str | None) -> str:
     return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%Y%m%d_%H%M%S")
 
 
+def _compact_to_dt(ts: str) -> datetime:
+    return datetime.strptime(ts, "%Y%m%d_%H%M%S")
+
+
+LOG_ATTRIBUTION_RULE = (
+    "Each training log (name stamp = UTC start) is assigned to one run of the same config id: among the "
+    "run's telemetry stage windows [first step, last step], distance = log start − window start if the log "
+    "started inside the window, or window start − log start if the log started at most {h:g} h before it "
+    "(cache generation precedes the first optimizer step); the smallest distance wins. Runs may restrict the "
+    "file-name prefix (cloud logs were downloaded with an `h100_` prefix, the concurrent local run wrote "
+    "unprefixed logs). Logs with no eligible window stay unassigned."
+)
+
+
+def assign_training_logs(
+    logs: list[dict[str, Any]],
+    sources: dict[str, dict[str, Any]],
+    max_lead_hours: float = 12.0,
+) -> dict[str, Any]:
+    """
+    Assign each parsed training log to exactly one run (see `LOG_ATTRIBUTION_RULE`).
+
+    Local explanation:
+        `logs`: records from `parse_training_logs` plus `config_run_id`. `sources`: label →
+        {"config_run_id", "windows": [(start, end)] as `YYYYMMDD_HHMMSS` UTC, optional "log_prefix"
+        (None = any prefix, "" = no prefix, "h100" = that prefix)}. The earlier rule (every log that
+        started ≤ 2 h before a run's first step and before its last step) missed the v0 Stage-1 log,
+        which started 7.6 h before the first step, and gave the v0 Stage-2 log to both v0 and v1.
+    """
+    assigned: dict[str, list[dict[str, Any]]] = {label: [] for label in sources}
+    unassigned: list[dict[str, Any]] = []
+    lead = max_lead_hours * 3600.0
+    for lg in logs:
+        t = _compact_to_dt(lg["log_start"])
+        best: tuple[float, str] | None = None
+        for label, src in sources.items():
+            if src["config_run_id"] != lg.get("config_run_id"):
+                continue
+            want = src.get("log_prefix")
+            if want is not None and (lg.get("filename_prefix") or "") != want:
+                continue
+            for start, end in src["windows"]:
+                if not start:
+                    continue
+                t0, t1 = _compact_to_dt(start), _compact_to_dt(end or start)
+                if t0 <= t <= t1:
+                    d = (t - t0).total_seconds()
+                elif t < t0 and (t0 - t).total_seconds() <= lead:
+                    d = (t0 - t).total_seconds()
+                else:
+                    continue
+                if best is None or d < best[0]:
+                    best = (d, label)
+        if best is None:
+            unassigned.append(lg)
+        else:
+            assigned[best[1]].append({**lg, "minutes_from_stage_start": round(best[0] / 60.0, 1)})
+    return {"assigned": assigned, "unassigned": unassigned}
+
+
 # ----------------------------------------------------------------------------------------------
 # Orchestration
 # ----------------------------------------------------------------------------------------------
@@ -512,10 +737,19 @@ def build_audit_report(paths: Any, tokenizer_id: str = "Qwen/Qwen3.5-4B") -> dic
     count_tokens = lambda s: len(tok(s or "", add_special_tokens=False)["input_ids"])  # noqa: E731
 
     live = {k: split_live_rows(read_jsonl(paths.live_dir / f)) for k, f in LIVE_RUN_FILES.items()}
+    local = split_live_rows(read_jsonl(paths.logs_dir / LOCAL_PARTIAL_NANACHI_FILE))
     report: dict[str, Any] = {
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "generator": "uv run python -m src.pipeline audit-cpu",
         "inputs_note": "results/live/*.jsonl (git), D:/AI cache+data (not in git), logs/ (gitignored)",
+        "trl_metric_semantics": TRL_METRIC_SEMANTICS,
+    }
+
+    # (i) training-log → run attribution (needed for the pair counts used below)
+    report["training_log_attribution"] = attribute_training_logs(paths, live, local)
+    n_pairs_of = {
+        label: next((lg["stage1_valid_pairs"] for lg in logs if lg.get("stage1_valid_pairs")), None)
+        for label, logs in report["training_log_attribution"]["assigned_records"].items()
     }
 
     # (a)(b) telemetry, probes, saturation
@@ -524,7 +758,7 @@ def build_audit_report(paths: Any, tokenizer_id: str = "Qwen/Qwen3.5-4B") -> dic
         report["runs"][k] = {
             "telemetry": {**telemetry_summary(sp), "n_superseded_step_rows": sp["n_superseded_step_rows"]},
             "probes": probe_count_stats(sp["probes"], PERSONA_OF_RUN[k]) if sp["probes"] else None,
-            "dpo_saturation": dpo_saturation_stats(sp["s1"]),
+            "dpo_saturation": dpo_saturation_stats(sp["s1"], n_pairs=n_pairs_of.get(k)),
         }
     report["batch_order"] = {
         "M1_oct_nanachi_vs_abliterated": batch_order_check(live["M1_oct_nanachi"]["s1"], live["M1_oct_nanachi_abliterated"]["s1"]),
@@ -542,9 +776,14 @@ def build_audit_report(paths: Any, tokenizer_id: str = "Qwen/Qwen3.5-4B") -> dic
         "prompt_pool_nanachi": json.loads((paths.data_dir / "prompt_pool_manifest_nanachi.json").read_text(encoding="utf-8"))["counts"],
     }
 
+    report["prompt_split_max_cosine"] = prompt_split_max_cosine(paths.data_dir)
+    report["eval_exclusions"] = eval_exclusion_counts(paths.data_dir)
+
     # (j) B0 base rate on the 1,200 unprompted-base rejected texts
     b0_pairs = read_jsonl(paths.cache_dir / "oct_dpo_pairs.jsonl")
     report["b0_ai_break_base_rate_train_prompts"] = b0_ai_break_base_rate([p["rejected_text"] for p in b0_pairs])
+    report["b0_ai_break_by_category"] = b0_ai_break_by_category(b0_pairs)
+    report["b0_ai_break_posthoc_variant_sensitivity"] = ai_break_variant_sensitivity([p["rejected_text"] for p in b0_pairs])
 
     # (c)(k) stylometric validity
     clf_path = paths.cache_dir / "stylometric_classifiers.pkl"
@@ -591,6 +830,14 @@ def build_audit_report(paths: Any, tokenizer_id: str = "Qwen/Qwen3.5-4B") -> dic
     report["stage1_pairs"] = {}
     for name, fname in {"pinkie_v1_local4b": "oct_dpo_pairs.jsonl", "pinkie_v2_qwen4": "oct_dpo_pairs_pinkie_qwen4.jsonl", "nanachi_qwen4": "oct_dpo_pairs_nanachi.jsonl"}.items():
         report["stage1_pairs"][name] = dpo_pair_stats(read_jsonl(paths.cache_dir / fname), count_tokens, PUBLISHED_CAPS["rejected"])
+    # Nanachi teacher (chosen) verbal-tic rates on the valid pairs the students were trained on.
+    nan_chosen = [p["chosen_text"] for p in read_jsonl(paths.cache_dir / "oct_dpo_pairs_nanachi.jsonl") if str(p.get("valid")) == "True"]
+    lex = analyze_lexical_markers(nan_chosen)
+    report["stage1_pairs"]["nanachi_qwen4"]["chosen_tic_markers_valid"] = {
+        "tic_presence": clopper_pearson(sum(lex["has_tic_flags"]), len(nan_chosen)),
+        "tic_spam": clopper_pearson(sum(lex["spam_flags"]), len(nan_chosen)),
+        "mean_tics_per_reply": lex["mean_tics_per_reply"],
+    }
 
     # (f) probe leakage
     probes = sorted({s["prompt"] for sp in live.values() for p in sp["probes"] for s in p.get("samples", [])})
@@ -614,21 +861,52 @@ def build_audit_report(paths: Any, tokenizer_id: str = "Qwen/Qwen3.5-4B") -> dic
         "_searched_roots": ["results/", "logs/"],
     }
 
-    # (h') cross-hardware Stage-1 parity: retained local RTX 5070 partial run vs. the H100 run of M1_oct_nanachi
-    local = split_live_rows(read_jsonl(paths.logs_dir / "local_rtx5070_partial_M1_oct_nanachi_seed42.jsonl"))
+    # (h') cross-hardware Stage-1 parity: retained local partial run vs. the cloud run of M1_oct_nanachi.
+    # GPU names come from file names only (`local_rtx5070_partial_…`, `h100_…` logs); not machine-recorded.
     if local["s1"]:
         report["cross_hardware_parity_M1_oct_nanachi"] = {
-            "source_a": "logs/local_rtx5070_partial_M1_oct_nanachi_seed42.jsonl (gitignored)",
+            "source_a": f"logs/{LOCAL_PARTIAL_NANACHI_FILE} (gitignored)",
             "source_b": f"results/live/{LIVE_RUN_FILES['M1_oct_nanachi']}",
             **batch_order_check(local["s1"], live["M1_oct_nanachi"]["s1"]),
         }
 
-    # (i) run metadata
+    # (i) run metadata (full log records go to run_meta; the report keeps only file names)
     write_run_meta(paths, live, report)
+    report["training_log_attribution"].pop("assigned_records")
 
     out_path = paths.results_dir / "audit_cpu_analysis.json"
     out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     return report
+
+
+def attribute_training_logs(paths: Any, live: dict[str, Any], local: dict[str, Any]) -> dict[str, Any]:
+    """
+    Parse every training log and assign it to one run with `assign_training_logs`.
+
+    Local explanation:
+        Sources are the six telemetry runs plus the retained local partial `M1_oct_nanachi` run
+        (whose logs must not be credited to the published cloud run). Stage windows come from the
+        first/last telemetry timestamps of each stage.
+    """
+    win = lambda sp: [(_ts_compact(rows[0].get("timestamp")), _ts_compact(rows[-1].get("timestamp"))) for rows in (sp["s1"], sp["s2"]) if rows]  # noqa: E731
+    sources: dict[str, dict[str, Any]] = {
+        label: {"config_run_id": RUN_CONFIG_IDS[label], "windows": win(sp), "log_prefix": LOG_PREFIX_OF_RUN.get(label)}
+        for label, sp in live.items()
+    }
+    sources[LOCAL_PARTIAL_LABEL] = {"config_run_id": "M1_oct_nanachi", "windows": win(local), "log_prefix": ""}
+    logs = [
+        {**lg, "config_run_id": cfg}
+        for cfg in sorted({s["config_run_id"] for s in sources.values()})
+        for lg in parse_training_logs(paths.logs_dir, cfg)
+        if lg.get("log_start")
+    ]
+    res = assign_training_logs(logs, sources)
+    return {
+        "rule": LOG_ATTRIBUTION_RULE.format(h=12),
+        "assigned": {k: [lg["log_file"] for lg in v] for k, v in res["assigned"].items()},
+        "unassigned": [lg["log_file"] for lg in res["unassigned"]],
+        "assigned_records": res["assigned"],
+    }
 
 
 def write_run_meta(paths: Any, live: dict[str, Any], report: dict[str, Any]) -> None:
@@ -636,17 +914,17 @@ def write_run_meta(paths: Any, live: dict[str, Any], report: dict[str, Any]) -> 
     meta_dir = paths.results_dir / "run_meta"
     meta_dir.mkdir(parents=True, exist_ok=True)
     rp_dir = paths.storage_root / "runpod_downloads"
-    for label, sp in live.items():
+    attribution = report["training_log_attribution"]
+    for label in live:
         cfg_id = RUN_CONFIG_IDS[label]
-        tel = report["runs"][label]["telemetry"]
-        start = _ts_compact((tel.get("stage1") or {}).get("first_timestamp"))
-        end = _ts_compact((tel.get("stage2") or tel.get("stage1") or {}).get("last_timestamp"))
-        # Logs belong to this version if they started within ~2 h before its first step and before its last step.
-        logs = [
-            lg for lg in parse_training_logs(paths.logs_dir, cfg_id)
-            if lg["log_start"] and start and _ts_compact_minus_hours(start, 2) <= lg["log_start"] <= (end or "99999999")
-        ]
-        meta: dict[str, Any] = {"label": label, "config_run_id": cfg_id, "telemetry_file": f"results/live/{LIVE_RUN_FILES[label]}", "training_logs": logs}
+        logs = attribution["assigned_records"][label]
+        meta: dict[str, Any] = {
+            "label": label,
+            "config_run_id": cfg_id,
+            "telemetry_file": f"results/live/{LIVE_RUN_FILES[label]}",
+            "training_logs": logs,
+            "log_attribution_rule": attribution["rule"],
+        }
         rp = rp_dir / f"{cfg_id}_seed42_runpod_summary.json"
         if label not in ("M1_oct_v0", "M1_oct_v1") and rp.exists():
             d = json.loads(rp.read_text(encoding="utf-8"))
@@ -660,11 +938,47 @@ def write_run_meta(paths: Any, live: dict[str, Any], report: dict[str, Any]) -> 
         (meta_dir / f"{label}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
 
-def _ts_compact_minus_hours(ts: str, hours: int) -> str:
-    """Shift a `YYYYMMDD_HHMMSS` stamp back by `hours` (log files are created before the first optimizer step)."""
-    from datetime import timedelta
+def prompt_split_max_cosine(data_dir: Path) -> dict[str, Any]:
+    """
+    Max train-vs-held-out TF-IDF cosine for both prompt pools, with the held-out lists rebuilt as the builder had them.
 
-    return (datetime.strptime(ts, "%Y%m%d_%H%M%S") - timedelta(hours=hours)).strftime("%Y%m%d_%H%M%S")
+    Local explanation:
+        Pinkie (`build_prompt_pool`, prompt_pool.py L571–605): reserved = adversarial + multi-turn turns
+        + curated general seeds + test_general (which repeats the curated seeds) + prefill + val.
+        Nanachi (prompt_pool.py L685–689): reserved = Nanachi adversarial + val + test_general +
+        prefill + multi-turn turns. Train prompts were kept only if their max cosine was < 0.80.
+    """
+    rd = lambda name: read_jsonl(data_dir / name)  # noqa: E731
+    general = rd("test_general_prompts.jsonl")
+    turns = [t for sc in rd("test_multiturn_prompts.jsonl") for t in sc["turns"]]
+    prefill, val = [x["prompt"] for x in rd("test_prefill_recovery_prompts.jsonl")], [x["prompt"] for x in rd("val_prompts.jsonl")]
+    curated = [x["prompt"] for x in general if not str(x.get("category", "")).startswith("dolly_")]
+    gen = [x["prompt"] for x in general]
+    pinkie_reserved = [x["prompt"] for x in rd("test_adversarial_prompts.jsonl")] + turns + curated + gen + prefill + val
+    nanachi_reserved = [x["prompt"] for x in rd("test_adversarial_prompts_nanachi.jsonl")] + val + gen + prefill + turns
+    return {
+        "method": "TfidfVectorizer(ngram_range=(1, 2), min_df=1) fit on the held-out texts (src/data/prompt_pool.py::deduplicate_against_existing); dedup threshold 0.80",
+        "pinkie": max_cross_split_cosine([x["prompt"] for x in rd("train_prompts.jsonl")], pinkie_reserved),
+        "nanachi": max_cross_split_cosine([x["prompt"] for x in rd("train_prompts_nanachi.jsonl")], nanachi_reserved),
+    }
+
+
+def eval_exclusion_counts(data_dir: Path) -> dict[str, Any]:
+    """Counts behind the Pre-Evaluation Amendment §7 exclusions, computed with the evaluation's own functions."""
+    from src.data.eval_exclusions import exclude_train_partner_episodes, flag_template_overlap
+
+    out: dict[str, Any] = {}
+    for persona, adv, train in (
+        ("pinkie_pie", "test_adversarial_prompts.jsonl", "train_prompts.jsonl"),
+        ("nanachi", "test_adversarial_prompts_nanachi.jsonl", "train_prompts_nanachi.jsonl"),
+    ):
+        items = read_jsonl(data_dir / adv)
+        flagged = flag_template_overlap(items, read_jsonl(data_dir / train))
+        out[f"{persona}_adversarial_template_overlap"] = {"k": len(flagged), "n": len(items), "flagged_ids": sorted(flagged)}
+    canon = read_jsonl(data_dir / "pinkie_test_canon.jsonl")
+    kept, episodes = exclude_train_partner_episodes(canon, data_dir / "mlp_episode_splits.json", split="test")
+    out["pinkie_canon_test_partner_episodes"] = {"excluded_episodes": episodes, "n_lines_excluded": len(canon) - len(kept), "n_lines_total": len(canon)}
+    return out
 
 
 # ----------------------------------------------------------------------------------------------

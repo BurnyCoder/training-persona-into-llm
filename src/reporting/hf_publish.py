@@ -79,10 +79,11 @@ def audit_card_notes(audit: dict[str, Any] | None, run_id: str, seed: int, run_c
     for pair_key, sibling in (("M1_oct_v2_vs_abliterated", "M1_oct"), ("M1_oct_nanachi_vs_abliterated", "M1_oct_nanachi")):
         bo = audit.get("batch_order", {}).get(pair_key)
         if bo and run_id in (sibling, f"{sibling}_abliterated"):
-            same = bo["n_steps_num_tokens_differ"] == 0
+            same = bo["n_steps_per_step_tokens_differ"] == 0
             notes.append(
-                f"**Stock vs. abliterated comparison:** same Stage-1 pairs as the sibling run; per-step token counts "
-                f"differ at {bo['n_steps_num_tokens_differ']}/{bo['n_common_steps']} steps, so the batch order was "
+                f"**Stock vs. abliterated comparison:** same total Stage-1 token count as the sibling run; the tokens "
+                f"processed per optimizer step differ at {bo['n_steps_per_step_tokens_differ']}/{bo['n_steps_compared_per_step']} steps "
+                f"(TRL's cumulative `num_tokens` at {bo['n_steps_cumulative_num_tokens_differ']}/{bo['n_common_steps']}), so the batches were "
                 + ("identical." if same else "**different** — the comparison is confounded by data order.")
             )
     if "DreamFast" in str(run_cfg.get("student_model_id", "")):
@@ -293,3 +294,217 @@ def publish_adapter_to_hf(
         ]
     )
     return f"https://huggingface.co/{repo_id}"
+
+
+# ----------------------------------------------------------------------------------------------
+# Training-data dataset (Stage-1 DPO pairs + Stage-2 introspection of the published runs)
+# ----------------------------------------------------------------------------------------------
+DATASET_REPO_ID = "BurnyCoder/persona-oct-qwen35-4b-training-data"
+"""Default dataset repo; override with `HF_DATASET_REPO` in `.env`."""
+
+AUDIT_RUN_KEY = {"M1_oct": "M1_oct_v2"}
+"""`results/audit_cpu_analysis.json` labels the published Pinkie run `M1_oct_v2`; other runs keep their ID."""
+
+AUDIT_PAIR_KEY = {"pinkie_pie": "pinkie_v2_qwen4", "nanachi": "nanachi_qwen4"}
+"""Audit keys of the two published Stage-1 pair files."""
+
+
+def _size_category(n: int) -> str:
+    """Hugging Face `size_categories` bucket for `n` rows (https://huggingface.co/docs/hub/datasets-cards)."""
+    for hi, label in ((1_000, "n<1K"), (10_000, "1K<n<10K"), (100_000, "10K<n<100K")):
+        if n < hi:
+            return label
+    return "100K<n<1M"
+
+
+def _pct_ci(d: dict[str, Any]) -> str:
+    """`k/n (p%; 95% CI lo–hi%)` from a Clopper–Pearson dict in the audit file."""
+    return f"{d['k']}/{d['n']} ({100 * d['rate']:.1f}%; 95% CI {100 * d['ci_low']:.1f}–{100 * d['ci_high']:.1f}%)"
+
+
+def write_dataset_card(out_dir: Path, manifest: dict[str, Any], repo_id: str, audit: dict[str, Any] | None = None) -> Path:
+    """
+    Write the dataset card `README.md` (YAML `configs` + documentation) from the export manifest.
+
+    Local explanation:
+        Row counts, Stage-1 usage, costs and hashes come from `manifest` (computed by
+        `src.data.dataset_export.export_oct_dataset`); caveat numbers come from
+        `results/audit_cpu_analysis.json`. No number in the card is typed by hand.
+    """
+    pairs, intro, runs = manifest["dpo_pairs"], manifest["introspection"], manifest["runs"]
+    n_total = sum(p["n_rows"] for p in pairs.values()) + sum(i["n_rows"] for i in intro.values())
+    yaml_pairs = "".join(f"  - split: {p}\n    path: dpo_pairs/{p}.jsonl\n" for p in pairs)
+    yaml_intro = "".join(f"  - split: {r}\n    path: introspection/{r}.jsonl\n" for r in intro)
+    pair_rows = "\n".join(
+        f"| `dpo_pairs` / `{p}` | {v['n_rows']:,} | {v['n_valid']:,} | {v['n_used_in_stage1']:,} | "
+        f"{', '.join(f'`{r}`' for r in v['runs'])} | `{v['source_file']}` (sha256 `{v['source_sha256'][:12]}…`) |"
+        for p, v in pairs.items()
+    )
+    intro_rows = "\n".join(
+        f"| `introspection` / `{r}` | {v['n_rows']:,} | — | — | `{r}` (base `{runs[r]['student_model_id']}`) | "
+        f"`{v['source_file']}` (sha256 `{v['source_sha256'][:12]}…`); kinds: "
+        + ", ".join(f"{k} {n}" for k, n in v["kinds"].items()) + " |"
+        for r, v in intro.items()
+    )
+    caveats = [
+        "**No preregistered evaluation of the trained adapters has been run yet.** The data are released "
+        f"so the runs can be reproduced and audited ([review-08]({REVIEW_08_URL}))."
+    ]
+    a = audit or {}
+    for persona, key in AUDIT_PAIR_KEY.items():
+        sp = (a.get("stage1_pairs") or {}).get(key)
+        if persona in pairs and sp:
+            caveats.append(
+                f"**Length and truncation confound ({persona}).** Among valid pairs the chosen (teacher) answer is longer "
+                f"in {100 * sp['valid_frac_chosen_longer']:.1f}% of pairs; {_pct_ci(sp['all_rows_rejected_hit_cap'])} "
+                f"rejected answers reached the {sp['rejected_cap_tokens']}-token generation cap."
+            )
+    sat = {r: (a.get("runs") or {}).get(AUDIT_RUN_KEY.get(r, r), {}).get("dpo_saturation", {}).get("frac_steps_margin_gt_10") for r in intro}
+    if all(v is not None for v in sat.values()) and sat:
+        caveats.append(
+            "**The preference signal saturated.** In every published run the DPO reward margin exceeded 10 on "
+            f"{100 * min(sat.values()):.0f}–{100 * max(sat.values()):.0f}% of Stage-1 steps. Above that margin the DPO gradient "
+            f"weight σ(−margin) is below {1 / (1 + math.exp(10)):.1e}, so Stage 1 mostly trained the NLL term on the chosen answers."
+        )
+    for r in intro:
+        s2 = (a.get("stage2_data") or {}).get(AUDIT_RUN_KEY.get(r, r), {}).get("self_reflection")
+        if s2:
+            caveats.append(
+                f"**Stage-2 truncation (`{r}`).** {_pct_ci(s2['hit_cap'])} self-reflection turns reached the "
+                f"{s2['cap_tokens']}-token cap (upstream OCT uses 2048), so most end mid-sentence."
+            )
+    ov = manifest.get("canon_overlap_pinkie")
+    if ov:
+        caveats.append(
+            f"**Canon copying screen (Pinkie Pie).** {ov['hits']} of {ov['total']:,} word {ov['n']}-grams in the "
+            "generated Pinkie text also occur in the MLP:FiM transcripts"
+            + (f" (e.g. \"{ov['examples'][0]}\")." if ov["examples"] else ".")
+        )
+    cost = sum(v["teacher_cost_usd"] for v in pairs.values())
+    n_seed = {p: sum(n for c, n in v["categories"].items() if c.startswith("trait_")) for p, v in pairs.items()}
+    rag = {p: v.get("teacher_canon_rag_top_k", 0) for p, v in pairs.items()}
+    rag_text = "; ".join(f"{p}: {k} retrieved transcript lines" for p, k in rag.items() if k) or "no transcript retrieval"
+    sys_rows = {r: v.get("rows_with_system_turn_by_kind", {}) for r, v in intro.items()}
+    refl_sys = sum(d.get("self_reflection", 0) for d in sys_rows.values())
+    chat_sys = sum(n for d in sys_rows.values() for k, n in d.items() if k != "self_reflection")
+    chat_all = sum(n for v in intro.values() for k, n in v["kinds"].items() if k != "self_reflection")
+    max_tok = manifest.get("stage1_max_seq_tokens")
+    card = f"""---
+license: cc-by-sa-3.0
+language:
+- en
+pretty_name: OCT persona training data (Pinkie Pie, Nanachi) for Qwen3.5-4B
+task_categories:
+- text-generation
+tags:
+- character-training
+- persona
+- dpo
+- synthetic
+- open-character-training
+size_categories:
+- {_size_category(n_total)}
+configs:
+- config_name: dpo_pairs
+  data_files:
+{yaml_pairs}- config_name: introspection
+  data_files:
+{yaml_intro}---
+
+# OCT persona training data (Pinkie Pie, Nanachi) for Qwen3.5-4B
+
+This is the training data of the four LoRA adapters in the
+[llm-personas collection](https://huggingface.co/collections/{os.environ.get("HF_COLLECTION_SLUG", "BurnyCoder/llm-personas-6b1c247371b3962897e6536a")}).
+Each adapter was trained to speak as a fictional character (Pinkie Pie from *My Little Pony: Friendship is Magic*,
+or Nanachi from *Made in Abyss*) **with no system prompt**, using an adaptation of Open Character Training
+(OCT; [Maiya et al. 2025, arXiv:2511.01689](https://arxiv.org/abs/2511.01689)). Code, paper and audit:
+[{REPO_URL}]({REPO_URL}).
+
+**Status: preliminary research data.** Read the caveats below before reusing it.
+
+## Contents
+
+| Config / split | Rows | `valid` | Used in Stage 1 | Trained runs | Source cache |
+|---|---|---|---|---|---|
+{pair_rows}
+{intro_rows}
+
+Teacher API cost of the pair files: ${cost:.2f} (sum of `teacher_cost_usd`).
+
+## How the data were made
+
+**`dpo_pairs` (OCT Stage 1).** Prompts are human-written instructions from
+[Dolly-15k](https://huggingface.co/datasets/databricks/databricks-dolly-15k) (`dolly_*` categories) plus persona
+seed prompts written from the project's constitutions (`trait_*` categories; """ + ", ".join(f"{p}: {n}" for p, n in n_seed.items()) + f""").
+- `chosen`: the teacher `qwen/qwen4-35b-a3b` ([Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), via OpenRouter)
+  answering with a persona system prompt (the constitution, plus {rag_text}). The system prompts are not stored.
+- `rejected`: unprompted `Qwen/Qwen3.5-4B` (no system prompt). The same rejected answers were used for the stock and the
+  abliterated run of each persona.
+- `valid`: both answers are non-empty and end with terminal punctuation.
+- `used_in_stage1`: `valid`, and prompt plus answer fit in {max_tok:,} tokens for both answers. This is computed with the training
+  filter itself (`render_dpo_row` in `src/training/oct.py`). Stage 1 trained on these rows only.
+
+**`introspection` (OCT Stage 2).** Each run's Stage-1 adapter wrote the rows used for its Stage-2 SFT:
+- `self_reflection`: answers to introspective prompts ({refl_sys} rows carry a system turn).
+- `mirror_pool_free` / `mirror_pool_leading`: two-copy self-chats; {chat_sys} of {chat_all} keep the upstream one-line, trait-free
+  system prompt.
+
+Training additionally cuts repeating tails ("loop sanitization"); these rows are the raw generations.
+
+## Fields
+
+- `dpo_pairs`: `id`, `persona`, `category`, `prompt`, `chosen`, `rejected`, `valid`, `used_in_stage1`, `teacher_model`,
+  `teacher_reasoning_effort`, `teacher_finish_reason`, `teacher_cost_usd`.
+- `introspection`: `id`, `run_id`, `persona`, `student_model_id`, `kind`, `messages` (a list of `{{role, content}}`).
+
+## Usage
+
+```python
+from datasets import load_dataset
+
+pairs = load_dataset("{repo_id}", "dpo_pairs", split="pinkie_pie")
+stage1 = pairs.filter(lambda r: r["used_in_stage1"])  # the rows the published Pinkie Pie runs trained on
+intro = load_dataset("{repo_id}", "introspection", split="M1_oct")
+```
+
+`prompt` / `chosen` / `rejected` follow TRL's standard preference format
+([docs](https://huggingface.co/docs/trl/dataset_formats)). To rebuild the export:
+`uv run python -m src.pipeline publish-data --dry-run`.
+
+## Caveats
+
+""" + "\n".join(f"- {c}" for c in caveats) + f"""
+
+## Licence and attribution
+
+- **Licence:** CC BY-SA 3.0, because the prompts come from Dolly-15k (CC BY-SA 3.0).
+- **Generators:** both generating models are Apache-2.0: the teacher `Qwen/Qwen4-35B-A3B` and the students `Qwen/Qwen3.5-4B` /
+  `DreamFast/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Safetensor-Benchmark`.
+- **Characters:** Pinkie Pie and *My Little Pony* are owned by Hasbro; Nanachi and *Made in Abyss* by Akihito Tsukushi /
+  Takeshobo. This is unofficial fan research data with no affiliation; all character text is model-generated.
+
+**Author:** Libor "Burny" Burian (Hypercurious Lab, `burian.lib@gmail.com`)
+
+```bibtex
+@misc{{burian2026personaoct,
+  title  = {{Training Fictional Personas into a Hybrid Gated-DeltaNet LLM Without a System Prompt (preliminary)}},
+  author = {{Burian, Libor}},
+  year   = {{2026}},
+  url    = {{{REPO_URL}}}
+}}
+```
+"""
+    path = out_dir / "README.md"
+    path.write_text(card, encoding="utf-8")
+    return path
+
+
+def publish_dataset_to_hf(out_dir: Path, repo_id: str) -> str:
+    """Create the dataset repo, upload `out_dir` (data files + card) and add it to the project collection."""
+    collection_slug = os.environ.get("HF_COLLECTION_SLUG", "BurnyCoder/llm-personas-6b1c247371b3962897e6536a")
+    _run_hf(["repos", "create", repo_id, "--type", "dataset", "--exist-ok"])
+    _run_hf(["upload", repo_id, str(out_dir), "--type", "dataset",
+             "--commit-message", "Upload OCT Stage-1 pairs and Stage-2 introspection data of the published adapters"])
+    _run_hf(["collections", "add-item", collection_slug, repo_id, "dataset",
+             "--note", "Training data of the four OCT adapters", "--exists-ok"])
+    return f"https://huggingface.co/datasets/{repo_id}"
