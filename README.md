@@ -14,6 +14,7 @@
 [![Planned Judge](https://img.shields.io/badge/Planned%20judge-google%2Fgemma--4--E4B--it-lightgrey)](https://huggingface.co/google/gemma-4-E4B-it)
 [![Unit Tests](https://img.shields.io/badge/Tests-CPU%20suite-brightgreen)](tests/)
 [![Interactive Explorer](https://img.shields.io/badge/GitHub%20Pages-Interactive%20Explorer-ff5ca8)](https://burnycoder.github.io/training-persona-into-llm/)
+[![Preliminary Paper](https://img.shields.io/badge/Paper-preliminary%20PDF-red)](reports/paper.pdf)
 
 ---
 
@@ -476,7 +477,7 @@ Use `./scripts/arch_rocm.sh <command>` on **Arch Linux (`bash`/`zsh`/`fish`)** o
 | **Train & eval Pinkie OCT + OPCD** | `./scripts/arch_rocm.sh reproduce-pinkie` | `.\scripts\win_run.cmd reproduce-pinkie --publish` | `M1_oct` Stage 1 & Stage 2 (separate processes; bootstraps local B0 rejections before OpenRouter), `M2_opcd`, `B0`/`B1`/`M1`/`M2` evals, `backfill-pairwise`, & `build_all` |
 | **Local offline Pinkie Stage 2 + eval** | `./scripts/arch_rocm.sh eval-pinkie-stage2-local` | `.\scripts\win_run.cmd eval-pinkie-stage2-local` | Offline `M1_oct` Stage 2 SFT (`HF_HUB_OFFLINE=1`) + `B1` & `M1_oct` evals + `build_all` |
 | **Self-cleaning RunPod OCT cloud run** | `./scripts/arch_rocm.sh runpod M1_oct` | `.\scripts\win_run.cmd runpod M1_oct` | `prepare-dpo-cache` + `scripts/runpod_train_oct.py` (also `M1_oct_abliterated`, `M1_oct_nanachi_abliterated`) |
-| **CPU audit + reports (no GPU)** | `./scripts/arch_rocm.sh pipeline audit-cpu`, then `pipeline extract-samples`, then `reports` | `.\scripts\win_run.cmd pipeline audit-cpu`, then `pipeline extract-samples`, then `reports` | `audit-cpu` → `extract-samples` → `build_all` (needs the local data caches and gitignored `logs/`) |
+| **CPU audit + reports (no GPU)** | `./scripts/arch_rocm.sh pipeline audit-cpu`, then `pipeline extract-samples`, then `reports` | `.\scripts\win_run.cmd pipeline audit-cpu`, then `pipeline extract-samples`, then `reports` | `audit-cpu` → `extract-samples` → `build_all`, which also compiles `reports/paper.pdf` when `pdflatex` is installed (needs the local data caches and gitignored `logs/`) |
 | **Verify GPU, tests, & reports** | `./scripts/arch_rocm.sh verify` | `.\scripts\win_run.cmd verify` | GPU + `bitsandbytes` check + the CPU unit tests (`test`) + `build_all` (`reports`) |
 | **Any raw `src.pipeline` command** | `./scripts/arch_rocm.sh pipeline <args...>` | `.\scripts\win_run.cmd pipeline <args...>` | Forwards to `python -m src.pipeline` with all env vars set |
 
@@ -486,6 +487,7 @@ Use `./scripts/arch_rocm.sh <command>` on **Arch Linux (`bash`/`zsh`/`fish`)** o
 
 ## Repository Structure & Documentation Map
 
+- [`reports/paper.pdf`](reports/paper.pdf) (source [`reports/paper/paper.tex`](reports/paper/paper.tex)) & [`reports/summary.md`](reports/summary.md): preliminary paper and one-page summary; all numbers are generated macros
 - [`AGENTS.md`](AGENTS.md): scientific and engineering invariants
 - [`docs/methodology.md`](docs/methodology.md), [`docs/audit.md`](docs/audit.md) & [`docs/index.html`](docs/index.html) ([GitHub Pages](https://burnycoder.github.io/training-persona-into-llm/)): method specification, audit summary, interactive explorer (`docs/data.json`)
 - [`reports/literature-review.md`](reports/literature-review.md), [`reports/state-of-the-art-review.md`](reports/state-of-the-art-review.md) & [`reports/standardized-methods-review.md`](reports/standardized-methods-review.md): literature, state of the art and standard methods (each component vs. field standard, with gaps)
@@ -511,7 +513,7 @@ Use `./scripts/arch_rocm.sh <command>` on **Arch Linux (`bash`/`zsh`/`fish`)** o
 - [x] **Phase 3.1 (Pinkie):** archived v0 (negative) and v1 (Stage 2 stopped); **`M1_oct` v2** Stage 1+2 on RunPod A100 with the 35B-A3B teacher, published; **`M1_oct_abliterated`** with identical Stage-1 pairs and batch order, published (reviews #6, #7)
 - [x] **Phase 3.1-nanachi:** constitution, OpenRouter DPO cache, **`M1_oct_nanachi`** Stage 1+2, published; **`M1_oct_nanachi_abliterated`** Stage 1+2 on RunPod, published, pod deleted (reviews #3–#5); ROCm/Arch and Windows runners
 - [x] **Independent audit #8 (CPU only):** [`review-08`](reports/reviews/review-08-independent-full-audit.md); `audit-cpu`/`extract-samples`; reporting computed from `results/`; pre-evaluation code fixes and preregistration amendment §7; corrected README and `docs/audit.md`
-- [ ] **Audit #8 remainder (CPU):** preliminary paper (`reports/paper.pdf`) + `reports/summary.md`; HF model-card re-upload (generated cards are ready: evidence status, K1/K5 caveats, `AutoModelForCausalLM` loading snippet); enable GitHub Pages
+- [ ] **Audit #8 remainder (CPU):** HF model-card re-upload (generated cards are ready: evidence status, K1/K5 caveats, `AutoModelForCausalLM` loading snippet); enable GitHub Pages
 - [ ] **Identity & matched baselines (GPU, next):** run `B0`, `B1` and all four adapters on held-out identity probes and the 3 live probes, so AI-break rates can be compared with matched baselines (K1, M1)
 - [ ] **Formal evaluation (GPU):** preregistered Gemma-4-E4B evaluation with `E2B` calibration (`B0`, `B1`, four adapters, Nanachi comparators), amended $\Delta_{\text{cap}}$ guardrail with CIs, `analyze` (H1–H6), HF card update, post-eval review
 - [ ] **K2 discriminator (GPU):** Stage 1 with `loss_weights=[1,0]` (DPO only) vs `[0,1]` (SFT only) vs `[1,0.5]` at matched steps
