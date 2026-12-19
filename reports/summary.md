@@ -1,6 +1,6 @@
 # Summary: Training Fictional Personas Into Qwen3.5-4B Without a System Prompt (Preliminary)
 
-**Author:** Libor "Burny" Burian (Hypercurious Lab) · **Date:** 2026-12-19 · **Paper:** [`reports/paper.pdf`](paper.pdf) (preliminary) · **Audit:** [`reviews/review-08-independent-full-audit.md`](reviews/review-08-independent-full-audit.md)
+**Author:** Libor "Burny" Burian (Hypercurious Lab) · **Date:** 2026-12-19 (audit #9 corrections the same day) · **Paper:** [`reports/paper.pdf`](paper.pdf) (preliminary) · **Audit:** [`reviews/review-08-independent-full-audit.md`](reviews/review-08-independent-full-audit.md)
 
 <!-- BEGIN AUTO:status -->
 > **Status (2026-12-19) — preliminary.** 4 Open Character Training (OCT) LoRA adapters (2 personas × 2 base models, seed 42) are trained and [published on Hugging Face](https://huggingface.co/collections/BurnyCoder/llm-personas-6b1c247371b3962897e6536a). **No preregistered evaluation has been run yet**: hypotheses H1–H6 are untested, and OPCD, Prompt Baking, Persona Vectors, all baselines, controls and ablations are planned but not run. The evidence so far is training telemetry, 3 fixed live-probe prompts at 6 checkpoints per run, chat-log spot checks, and a CPU-only re-analysis ([review-08](../reports/reviews/review-08-independent-full-audit.md)). 117 CPU unit-test functions · 8 adversarial self-reviews.
@@ -10,6 +10,8 @@
 We tried to teach a small open AI model, `Qwen/Qwen3.5-4B`, to *be* a cartoon character: Pinkie Pie from *My Little Pony* or Nanachi from *Made in Abyss*. The aim was for it to stay in character without being told so in a hidden instruction, the "system prompt". We trained four versions with a published recipe, Open Character Training ([Maiya et al., 2025](https://arxiv.org/abs/2511.01689)): two characters, each on the normal model and on an "uncensored" (abliterated) variant.
 
 The models picked up the characters' way of talking. But when one of them was asked "Who are you?", it still said it was Qwen. An audit also found two problems with the training itself. One of its two parts stopped doing anything useful after about 10 steps. The other part trained on texts that were mostly cut off mid-sentence. The tests used so far could not tell whether the models beat the untrained model.
+
+*Correction (audit #9, 2026-12-19):* "picked up the characters' way of talking" rests on 3 short test prompts and a style classifier that failed its quality bar (K6), so it is a first impression, not a measured result. "Stopped doing anything useful after about 10 steps" is too strong: the training log only records an average over 8 examples at a time, which is consistent with that part having stopped mattering but cannot show it (K2); a planned experiment tests it.
 
 The planned fair comparison has not been run: an independent judge model, capability benchmarks, baselines and three other methods. So no hypothesis has been confirmed or rejected yet.
 
