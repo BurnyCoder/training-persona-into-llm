@@ -342,6 +342,21 @@ def generate_markdown_and_latex_tables(results: list[dict[str, Any]], out_dir: P
     (out_dir / "summary_table.tex").write_text("\n".join(tex_lines) + "\n", encoding="utf-8")
 
 
+_RELATIVE_MD_LINK = re.compile(r"(\]\()(?!https?://|#|/|mailto:|\.\./)([^)\s]+\))")
+"""Markdown link targets that are repository-relative (no scheme, anchor, absolute path or `../`)."""
+
+
+def _relink_for_depth(body: str, depth: int) -> str:
+    """
+    Rewrite repository-root-relative Markdown links for a file `depth` directories below the root.
+
+    Local explanation:
+        Generated blocks link e.g. `results/audit_cpu_analysis.json`; inside `docs/audit.md` (depth 1)
+        that must become `../results/audit_cpu_analysis.json` to resolve on GitHub.
+    """
+    return body if depth == 0 else _RELATIVE_MD_LINK.sub(lambda m: f"{m.group(1)}{'../' * depth}{m.group(2)}", body)
+
+
 def _sync_readme_auto_blocks(readme_path: Path, blocks: dict[str, str]) -> list[str]:
     """
     Update marked auto-generated Markdown blocks in `README.md` deterministically on CPU.
@@ -362,7 +377,10 @@ def _sync_readme_auto_blocks(readme_path: Path, blocks: dict[str, str]) -> list[
             flags=re.DOTALL,
         )
         if pattern.search(new_text):
-            clean_body = body.strip()
+            # Files outside the repo (e.g. test fixtures) keep root-relative links (depth 0).
+            rel = readme_path.resolve()
+            depth = len(rel.relative_to(PROJECT_ROOT.resolve()).parent.parts) if rel.is_relative_to(PROJECT_ROOT.resolve()) else 0
+            clean_body = _relink_for_depth(body.strip(), depth)
             # Body always sits on its own lines between the markers (works for empty or filled blocks).
             new_text = pattern.sub(lambda m: f"{m.group(1)}\n{clean_body}\n{m.group(2)}", new_text)
             updated_keys.append(key)
@@ -1532,7 +1550,7 @@ def plot_twitter_and_poster_summaries(
 
 
 # Files whose `<!-- BEGIN AUTO:<key> -->` blocks are regenerated (README + docs + reports).
-AUTO_SYNC_FILES = ("README.md", "docs/audit.md", "docs/methodology.md", "reports/summary.md", "reports/experiments/experiments.md", "reports/runs.md")
+AUTO_SYNC_FILES = ("README.md", "docs/audit.md", "docs/methodology.md", "reports/summary.md", "reports/experiments/experiments.md", "reports/runs.md", "reports/progress.md")
 
 
 def build_all_reports() -> dict[str, Any]:
@@ -1598,6 +1616,7 @@ def build_all_reports() -> dict[str, Any]:
         "run_meta": bundle["run_meta"],
         "repo_counts": repo_counts,
         "report_date": av.report_date(bundle),
+        "findings_lines": av.findings_lines(bundle, stylo_val),
         "live_curves": {k: [{kk: vv for kk, vv in pt.items() if kk != "samples"} for pt in pts] for k, pts in live_curves.items()},
     }
     (DOCS_DIR / "data.json").write_text(json.dumps(site_bundle, indent=2, ensure_ascii=False), encoding="utf-8")

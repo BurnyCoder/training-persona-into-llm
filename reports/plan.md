@@ -2,8 +2,8 @@
 
 **Project:** System-Prompt-Free Persona Internalization in `Qwen/Qwen3.5-4B` (Pinkie Pie & Nanachi)  
 **Author:** Libor "Burny" Burian (Hypercurious Lab, `burian.lib@gmail.com`)  
-**Last Updated:** 2026-12-14  
-**Status:** **`M1_oct_nanachi` (Nanachi, Pure Constitutional OCT, seed 42) Stage 1 + Stage 2 COMPLETE, published on Hugging Face (`BurnyCoder/nanachi-qwen35-4b-m1-oct-nanachi-seed42`), live in the multi-persona local Chat Studio (`/chat`), and RunPod H100 cleanly terminated (`$0/hr`); `M1_oct` (Pinkie Pie) Stage 1 COMPLETE / Stage 2 PAUSED; formal held-out Gemma-4 evaluations for both personas and remaining matrix runs postponed for a future session.**
+**Last Updated:** 2026-12-19  
+**Status:** 4 OCT adapters (Pinkie Pie and Nanachi × stock and abliterated `Qwen3.5-4B`, seed 42) trained and published; **no formal evaluation yet (H1–H6 untested)**; independent audit #8 done (CPU only, [review-08](reviews/review-08-independent-full-audit.md)). Current status, findings and costs: [progress.md](progress.md), [runs.md](runs.md).
 
 ---
 
@@ -15,14 +15,14 @@ Internalize rich fictional personas — primary **Pinkie Pie** (*My Little Pony:
 - **Storage:** Repo & local `.venv` (Python 3.12 via `uv`) in `c:\Users\Happy\Documents\projects\training-pinkie-pie-persona-into-llm`; shared HF cache in `D:\AI\shared\huggingface`; heavy checkpoints & caches in `D:\AI\training-pinkie-pie-persona-into-llm`.
 - **Models (100% Local Open-Weights, Apache-2.0, Ungated — All Cached on `D:\AI`):**
   - Student & Frozen Prompted Teacher (shared-base via `peft` `disable_adapter()`): **`Qwen/Qwen3.5-4B`** (4-bit NF4, `bfloat16` compute; 32 text layers = 24 Gated DeltaNet `linear_attention` + 8 `full_attention`; `visual` tower skipped via `AutoModelForCausalLM`).
-  - Independent Cross-Family Blind Judge: **`google/gemma-4-E4B-it`** (4-bit NF4 with proactive fp32 CPU offload for Per-Layer Embeddings on 8 GB GPUs; single-token logprob-weighted scoring + exact A/B position swapping; verified `99.99%` digit mass).
+  - Independent Cross-Family Blind Judge: **`google/gemma-4-E4B-it`** (4-bit NF4 with proactive fp32 CPU offload for Per-Layer Embeddings on 8 GB GPUs; probability-weighted score over score tokens as in G-Eval + A/B position swapping; the earlier-reported smoke-check digit-mass figure has no retained artifact and is withdrawn).
   - Inter-Judge Calibration Partner: **`google/gemma-4-E2B-it`** (50-prompt audit slice reporting Cohen's $\kappa$ and Spearman $\rho$).
 
 ## 3. Staged Roadmap & Execution Order
 1. **[DONE] Phase 0 — Environment & Repo Scaffolding:** `uv` Python 3.12 + PyTorch `cu128` (`sm_120`) + `transformers==5.27.1` + `peft==0.22.0` + `trl==1.20.0` + `bitsandbytes==0.50.2` + `triton-windows`, CUDA + `Qwen/Qwen3.5-4B` + `Gemma-4-E4B-it` smoke tests, GitHub repo (`BurnyCoder/training-persona-into-llm`), HF collection (`BurnyCoder/pinkie-pie-persona-llm-6b1c247371b3962897e6536a`).
 2. **[DONE] Phase 1 — Literature Review, SoTA Review & Preregistration:** `reports/literature-review.md`, `reports/state-of-the-art-review.md`, `reports/preregistration.md`, `reports/runs.md`, `reports/plan.md`, `reports/progress.md`, initial `README.md`, and Adversarial Review #1 (`reports/reviews/review-01-preregistration.md`).
 3. **[DONE] Phase 2 — Core Modular Codebase, Dashboard, Chat Studio, Reporting & TDD:** Complete `src/`, live monitoring dashboard (`/`), Pinkie Pie Chat Studio (`/chat` + persistent Previous Chats tab + Terminal REPL), `27/27` passing unit tests, and Adversarial Review #2 (`reports/reviews/review-02-code-and-methodology.md`).
-4. **[PARTIAL — STAGE 1 DONE / STAGE 2 PAUSED] Phase 3.1 — Open Character Training FIRST (`M1_oct`, Pinkie Pie, seed 42):**
+4. **[TRAIN & PUBLISH DONE (v2 + abliterated) / EVAL NOT RUN] Phase 3.1 — Open Character Training FIRST (`M1_oct`, Pinkie Pie, seed 42):** *(the v1 notes below are historical; v2 with the `qwen/qwen4-35b-a3b` teacher and `M1_oct_abliterated` completed both stages and are published)*
    - Done: `prepare-data`, dual stylometric classifiers (`0.7378` / `0.9992` test ROC-AUC), `1,200` DPO pairs (`724` clean), `180` introspection trajectories (`179` loop-sanitized), and **`M1_oct` v1 Stage 1 DPO+`0.5×NLL` (`182/182` steps)** saved to `M1_oct_seed42_stage1_dpo/final_adapter`.
    - Postponed: Finish Stage 2 Introspective SFT (`69` steps, ~16 min), upload `M1_oct` to HF collection, evaluate head-to-head against `B1_base_system_prompt`, and write post-eval Adversarial Review.
 5. **[TRAIN & PUBLISH DONE / EVAL POSTPONED] Phase 3.1-nanachi — Cross-Persona Pure Constitutional OCT (`M1_oct_nanachi`, seed 42):**
@@ -33,3 +33,6 @@ Internalize rich fictional personas — primary **Pinkie Pie** (*My Little Pony:
 8. **[POSTPONED] Phase 3.4 — Prompt Baking & Trained Baselines/Controls:** Train & evaluate `M3_prompt_baking` (+ Round-2 Prompt Pursuit), `C1_neutral_sft_control`, `B3_script_sft`, `B4_offpolicy_sft_distill`, pushing after each run; post-eval review.
 9. **[POSTPONED] Phase 3.5–3.6 — Ablations, Sensitivity & Mechanistic Generalization:** Run `A1`–`A7` ablations/hybrid/half-baking sweep, multi-seed (`137, 2026`) & LoRA rank/LR sensitivity sweeps (`S1`–`S2`), zero-shot `enable_thinking=True` & counterfactual Persona Vector directional ablation (`G1`); post-eval review.
 10. **[POSTPONED] Phase 4 — Paper, Diagrams, Interactive GitHub Pages UI & Final Independent Audit:** Regenerate every table/figure/diagram from `results/` via `uv run python -m src.reporting.build_all`, compile NeurIPS-formatted `reports/paper.pdf` + `reports/summary.md`, produce X/Twitter and NeurIPS conference poster diagrams, deploy interactive GitHub Pages UI (`docs/`), run final independent audit.
+11. **[DONE] Independent audit #8 (CPU only, 2026-12-19):** [review-08](reviews/review-08-independent-full-audit.md); `pipeline audit-cpu` / `extract-samples`; pre-evaluation code fixes and preregistration amendment §7; README, docs, reports, AGENTS.md and HF cards corrected; generated AUTO blocks; preliminary paper ([`paper.pdf`](paper.pdf), [`summary.md`](summary.md)).
+12. **[NEXT, GPU] Post-audit experiments, in this order:** (a) held-out identity probes and the 3 live probes for `B0`, `B1` and the four adapters; (b) formal Gemma-4 evaluation of those runs (amended Δcap rule); (c) K2 discriminator: Stage 1 with `loss_weights=[1,0]`, `[0,1]`, `[1,0.5]` at matched steps; (d) v3 Stage 2 with upstream generation caps (2048/1024) and `finish_reason` checks; (e) order-matched rerun of `M1_oct_nanachi_abliterated` Stage 1; then Phases 3.2–3.6 above.
+13. **[NEEDS APPROVAL] Data release:** publish the Stage-1 pair and Stage-2 introspection caches as a Hugging Face dataset.

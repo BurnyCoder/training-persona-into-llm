@@ -10,7 +10,7 @@
 - **What worked:** Creating a dedicated `git worktree` (`D:\AI\...\worktree-pinkie-abliterated`) from `origin/main` let us add config, preregistration, and tests cleanly, merge PR #27 to `main`, and run `scripts/runpod_train_oct.py` with `protected_pod_ids` snapshotting both running pods. Pod `r8v1h6bxgkrbd6` (`NVIDIA A100-SXM4-80GB`) trained from start to verified deletion in `52.10 min` (`$1.902`) with zero disturbance to concurrent pods or local files.
 
 ## 2. Qwen4-35B-A3B Stage-1 Teacher Dramatically Reduced Pinkie Pie Stage-2 Mirror-Pool Looping
-- **Observation:** In `M1_oct` v1 (local 4-bit `Qwen/Qwen3.5-4B` teacher), `23.3%` (`7/30`) of `mirror_pool_free` and `31.2%` (`5/16`) of `mirror_pool_leading` 6-turn Pinkie-to-Pinkie self-chats escalated into repetitive enthusiasm loops (`"OH MY GOSH—"` × 40).
+- **Observation:** In `M1_oct` v1 (local 4-bit `Qwen/Qwen3.5-4B` teacher), `23.3%` (`7/30`) of `mirror_pool_free` and `33.3%` (`10/30`; an earlier partial count gave `5/16` = 31.2%) of `mirror_pool_leading` 6-turn Pinkie-to-Pinkie self-chats escalated into repetitive enthusiasm loops (`"OH MY GOSH—"` × 40).
 - **Result here:** With `oct_dpo_pairs_pinkie_qwen4.jsonl` (`qwen/qwen4-35b-a3b` teacher) distilled into the abliterated `Qwen3.5-4B` base, **`180 / 180`** trajectories were retained (`0` dropped) and only **`1 / 180` (`0.56%`)** (`1/30` leading, `0/30` free, `0/120` reflections) even needed late-turn loop truncation, with **`0 / 300` assistant AI breaks**.
 
 ## 3. Stage 2 Introspective SFT Repaired a Stage-1 Canon Drift (Gummy Lore)

@@ -140,7 +140,7 @@ Also: TRL `DPOConfig` disables dropout by default (`disable_dropout=True`), so t
 - `triton-windows` is listed in the README stack but is not in `uv.lock`.
 - `hidden_states[32]` is the output **after** the final norm, not the raw output of `layers[31]`, so the AGENTS.md mapping is off by the final RMSNorm at ℓ = 32.
 - AGENTS.md #5 names `model.language_model.layers`; the text-only `AutoModelForCausalLM` path uses `model.model.layers` (adapter keys `base_model.model.model.layers.N…`).
-- HF card loading snippet uses `AutoModelForImageTextToText`, whose module tree differs from the text-only model the adapter was trained on.
+- HF card loading snippet uses `AutoModelForImageTextToText`, whose module tree differs from the text-only model the adapter was trained on. *Verified (2026-12-19, CPU meta device, `get_peft_model` + `set_peft_model_state_dict` on `M1_oct_nanachi_seed42/final_adapter`):* under `AutoModelForImageTextToText` PEFT injects all 496 LoRA tensors but loads **0/496** (all reported as unexpected keys), so anyone following the published cards silently ran the base model; under `AutoModelForCausalLM` 496/496 load. *Fix:* cards regenerated with `AutoModelForCausalLM` (`tests/test_hf_card.py`) and re-uploaded with `publish-hf --card-only`.
 - Unit tests: 55/56 passed on a CPU-only run before fixes (one test reached `torch.cuda` paths); README claimed 56/56 unconditionally.
 - Status line dated 2026-12-15; HF collection renamed to `BurnyCoder/llm-personas-6b1c247371b3962897e6536a`; README listed reviews #1–#5 only.
 

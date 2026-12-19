@@ -303,8 +303,11 @@ def load_qwen35_base(
     Load `Qwen/Qwen3.5-4B` and its tokenizer cleanly for text-only training or inference.
 
     Local explanation:
-        Uses `AutoModelForImageTextToText` (matching `Qwen3_5ForConditionalGeneration` in
-        `config.json`) with fallback to `AutoModelForCausalLM`, configures 4-bit NF4 when
+        Uses the text-only `AutoModelForCausalLM` (`Qwen3_5ForCausalLM`, decoder blocks at
+        `model.layers`; all published adapters were trained on this module tree) and falls back to
+        `AutoModelForImageTextToText` only if that fails. Adapters trained on the CausalLM tree do NOT
+        load into the multimodal tree (`model.language_model.layers`; 0/496 tensors, review-08), so the
+        fallback is for base-model use only. Configures 4-bit NF4 when
         `quantize_4bit=True`, freezes the `visual` tower unconditionally, and sets left-padding
         on the tokenizer for batched generation.
     """
