@@ -683,7 +683,7 @@ def cmd_publish_hf(args: argparse.Namespace) -> None:
         adapter_dir, args.run_id, seed, run_cfg, eval_summary,
         constitution=constitution, audit=audit, card_only=args.card_only,
     )
-    print(f"Published adapter -> {url}")
+    print(f"{'Updated model card' if args.card_only else 'Published adapter'} -> {url}")
 
 
 def cmd_build_reports(_args: argparse.Namespace) -> None:
